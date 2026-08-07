@@ -500,7 +500,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
           importNote(conn, context, receivedMessage);
           break;
         case CONVERT_NOTE_NBFORMAT:
-          convertNote(conn, receivedMessage);
+          convertNote(conn, context, receivedMessage);
           break;
         case COMMIT_PARAGRAPH:
           updateParagraph(conn, context, receivedMessage);
@@ -1352,19 +1352,24 @@ public class NotebookServer implements AngularObjectRegistryListener,
         });
   }
 
-  protected void convertNote(NotebookSocket conn, Message fromMessage) throws IOException {
+  protected void convertNote(NotebookSocket conn, ServiceContext context, Message fromMessage)
+      throws IOException {
     String noteId = fromMessage.get("noteId").toString();
     getNotebook().processNote(noteId,
       note -> {
         if (note == null) {
           throw new IOException("No such note: " + noteId);
-        } else {
-          Message resp = new Message(OP.CONVERTED_NOTE_NBFORMAT)
-              .put("nbformat", new JupyterUtil().getNbformat(note.toJson()))
-              .put("noteName", fromMessage.get("noteName"));
-          conn.send(serializeMessage(resp));
+        }
+        if (!authorizationService.isReader(noteId, context.getUserAndRoles())) {
+          permissionError(conn, "convert", context.getAutheInfo().getUser(),
+              context.getUserAndRoles(), authorizationService.getReaders(noteId));
           return null;
         }
+        Message resp = new Message(OP.CONVERTED_NOTE_NBFORMAT)
+            .put("nbformat", new JupyterUtil().getNbformat(note.toJson()))
+            .put("noteName", fromMessage.get("noteName"));
+        conn.send(serializeMessage(resp));
+        return null;
       });
   }
 
