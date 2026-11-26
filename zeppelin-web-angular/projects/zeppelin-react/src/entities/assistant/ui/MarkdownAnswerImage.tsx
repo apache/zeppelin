@@ -202,7 +202,7 @@ const LoadableImage = ({ url, alt, title, occurrence }: LoadableImageProps) => {
   }, [failed]);
 
   return (
-    <span ref={placeholderRef} className={styles.imagePlaceholder}>
+    <span ref={placeholderRef} className={styles.imagePlaceholder} data-assistant-image={JSON.stringify([href, alt])}>
       <span ref={descriptionRef} tabIndex={-1} className={styles.loadableImageDescription}>
         Image description: {alt || 'No description provided.'}
       </span>
@@ -256,7 +256,7 @@ export const MarkdownAnswerImage = ({ node, src, alt, title }: ComponentPropsWit
   );
   if (!url) {
     return (
-      <span className={styles.imagePlaceholder}>
+      <span className={styles.imagePlaceholder} data-assistant-image={JSON.stringify([src, alt])}>
         <span className={styles.imageDescription}>Image description: {alt || 'No description provided.'}</span>
         <span>Image unavailable: only HTTP(S) image URLs can be loaded.</span>
       </span>

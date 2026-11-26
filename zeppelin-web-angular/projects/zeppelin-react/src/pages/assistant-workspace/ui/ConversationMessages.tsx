@@ -11,9 +11,10 @@
  */
 
 import { useMemo } from 'react';
+import { answerText } from '@/entities/assistant/model/messageHistory';
 import { AssistantAnswer } from '@/entities/assistant/ui/AssistantAnswer';
 import { AssistantMessageItem } from '@/entities/assistant/ui/AssistantMessageItem';
-import type { AssistantContentRenderer } from '@/entities/assistant/ui/answerView';
+import type { AssistantAnswerView, AssistantContentRenderer } from '@/entities/assistant/ui/answerView';
 import { note } from '@/shared/ui/assistant-theme/AssistantScope.css';
 import { useConversationScroll } from '../lib/useConversationScroll';
 import type { AssistantPanelEntry } from '../model/assistantPanelState';
@@ -27,6 +28,12 @@ interface ConversationMessagesProps {
   onRetry?: () => void;
   renderAnswer?: AssistantContentRenderer;
 }
+
+const viewText = (view: AssistantAnswerView) => {
+  if (view.status === 'done') return answerText(view.message);
+  if ('content' in view) return view.content;
+  return undefined;
+};
 
 export const ConversationMessages = ({
   scope,
@@ -77,40 +84,77 @@ export const ConversationMessages = ({
     return segments;
   }, [messages, messageKeys, answerKey, completedMessage]);
 
-  const { viewport, content, onScroll } = useConversationScroll({
+  const latestAnswer = useMemo(() => {
+    // Trailing whitespace does not add a new passage to read.
+    const activeText = answer && viewText(answer)?.trimEnd();
+    if (answerKey && activeText) {
+      return { key: answerKey, text: activeText, firstSegment: completedMessage?.segments[0]?.id };
+    }
+
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index];
+      if (message.role !== 'assistant') continue;
+
+      const view = localAnswerViews.get(message.id) ?? { status: 'done', message };
+      const text = viewText(view)?.trimEnd();
+      if (text) {
+        return { key: messageKeys.get(message.id) ?? message.id, text, firstSegment: message.segments[0]?.id };
+      }
+    }
+    return undefined;
+  }, [answer, answerKey, completedMessage, localAnswerViews, messageKeys, messages]);
+
+  const { viewport, content, onScroll, jumpAvailable, jumpToLatest } = useConversationScroll({
     scope,
     conversationKey: entry.key,
     rowSegments,
+    latestAnswer,
+    renderedRows: messageItems,
+    renderAnswer,
+    loadingEarlier: entry.loadingEarlier,
+    phase: entry.phase,
     visible,
     loadEarlier
   });
+  const noMessages = messages.length === 0 && !answer;
 
   return (
-    <div
-      ref={viewport}
-      className={styles.messages}
-      role="region"
-      aria-label="Conversation messages"
-      aria-busy={entry.loading || entry.loadingEarlier || undefined}
-      tabIndex={0}
-      onScroll={onScroll}
-    >
-      <div ref={content} className={styles.messageStack}>
-        {entry.loadingEarlier && (
-          <p className={note} role="status">
-            Loading earlier messages…
-          </p>
-        )}
-        {entry.loading && messages.length === 0 && !answer && (
-          <p className={note} role="status">
-            Loading conversation…
-          </p>
-        )}
-        {!entry.loading && entry.loaded && messages.length === 0 && !answer && (
-          <p className={styles.empty}>Ask a question about this notebook to start a conversation.</p>
-        )}
-        {messageItems}
+    // Reset message-local UI on selection, but keep the scroll owner's logical positions.
+    <div key={entry.key} className={styles.messagesArea}>
+      <div
+        ref={viewport}
+        className={styles.messages}
+        role="region"
+        aria-label="Conversation messages"
+        aria-busy={entry.loading || entry.loadingEarlier || undefined}
+        tabIndex={0}
+        onScroll={onScroll}
+      >
+        <div ref={content} className={styles.messageStack}>
+          {entry.loadingEarlier && (
+            <p className={note} role="status">
+              Loading earlier messages…
+            </p>
+          )}
+          {entry.loading && noMessages && (
+            <p className={note} role="status">
+              Loading conversation…
+            </p>
+          )}
+          {!entry.loading && entry.loaded && noMessages && (
+            <p className={styles.empty}>Ask a question about this notebook to start a conversation.</p>
+          )}
+          {messageItems}
+        </div>
       </div>
+      <button
+        type="button"
+        className={styles.jumpToLatest}
+        data-available={jumpAvailable || undefined}
+        onClick={jumpToLatest}
+      >
+        Jump to latest
+      </button>
     </div>
   );
 };

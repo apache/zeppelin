@@ -10,210 +10,276 @@
  * limitations under the License.
  */
 
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import type { AssistantContentRenderer } from '@/entities/assistant/ui/answerView';
+import type { AssistantPanelEntry } from '../model/assistantPanelState';
+import {
+  anchorDrift,
+  captureAnchor,
+  extendsBelow,
+  getMessageRow,
+  readPassage,
+  wasPrepended,
+  type ConversationRowSegments,
+  type PassageRange,
+  type ReadingAnchor,
+  type RenderedPassage
+} from './conversationPassage';
 
-export type ConversationRowSegments = ReadonlyMap<string, readonly { id: string }[]>;
-
-interface Anchor {
-  row: HTMLElement;
-  block: HTMLElement;
-  text: string;
-  blockIndex: number;
-  blockCount: number;
-  firstSegment?: string;
-  blockOffset: number;
-  rowOffset: number;
-  neighbors: Array<{ row: HTMLElement; offset: number }>;
-}
-
-interface ScrollState {
-  scope: object;
+interface LatestAnswer {
   key: string;
-  follow: boolean;
-  anchor?: Anchor;
-  expectedTop?: number;
-  interacting: boolean;
-  top: number;
-  height: number;
-  width: number;
-  contentHeight: number;
+  text: string;
+  firstSegment?: string;
 }
 
-const contentBlocks =
-  '[data-assistant-content] p, [data-assistant-content] pre, ' +
-  '[data-assistant-content] table, [data-assistant-content] li, ' +
-  '[data-assistant-content] h1, [data-assistant-content] h2, ' +
-  '[data-assistant-content] h3, [data-assistant-content] blockquote';
+interface AnswerSnapshot {
+  source: LatestAnswer;
+  text: string;
+  unread?: PassageRange;
+}
 
-const captureAnchor = (
-  viewport: HTMLElement,
-  content: HTMLElement,
-  rows: ConversationRowSegments
-): Anchor | undefined => {
-  const top = viewport.getBoundingClientRect().top;
-  const bottom = top + viewport.clientHeight;
+interface ReadingPosition {
+  follow: boolean;
+  anchor?: ReadingAnchor;
+  answer?: AnswerSnapshot;
+}
 
-  for (const row of Array.from(content.querySelectorAll<HTMLElement>('[data-message-key]'))) {
-    const rect = row.getBoundingClientRect();
-    if (rect.bottom <= top || rect.top >= bottom) continue;
+const unreadAfterChange = (previous: AnswerSnapshot | undefined, text: string, added: boolean, sameSource: boolean) => {
+  const before = previous?.text ?? '';
+  if (before === text) return previous?.unread;
 
-    // Anchor within an answer because older pages can extend that same row.
-    const blocks = Array.from(row.querySelectorAll<HTMLElement>(contentBlocks));
-    const block =
-      blocks.find(element => {
-        const bounds = element.getBoundingClientRect();
-        return bounds.bottom > top && bounds.top < bottom;
-      }) ?? row;
-
-    const neighbors = [row.nextElementSibling, row.previousElementSibling]
-      .filter(
-        (element): element is HTMLElement => element instanceof HTMLElement && element.hasAttribute('data-message-key')
-      )
-      .map(element => ({ row: element, offset: element.getBoundingClientRect().top - top }));
-
-    return {
-      row,
-      block,
-      text: block.textContent ?? '',
-      blockIndex: blocks.indexOf(block),
-      blockCount: blocks.length,
-      firstSegment: rows.get(row.dataset.messageKey!)?.[0]?.id,
-      blockOffset: block.getBoundingClientRect().top - top,
-      rowOffset: rect.top - top,
-      neighbors
-    };
+  let start = 0;
+  let oldEnd = before.length;
+  let end = text.length;
+  while (start < oldEnd && start < end && before[start] === text[start]) start++;
+  while (oldEnd > start && end > start && before[oldEnd - 1] === text[end - 1]) {
+    oldEnd--;
+    end--;
   }
 
-  return undefined;
+  const earlier = previous?.unread;
+  // A renderer can replace unread text (for example, a paragraph reference reverting to plain text).
+  const replacesUnread = sameSource && earlier && earlier.start < oldEnd && earlier.end > start;
+  let unread = (added || replacesUnread) && start < end ? { start, end } : undefined;
+  const retain = (start: number, end: number) => {
+    unread = unread ? { start: Math.min(unread.start, start), end: Math.max(unread.end, end) } : { start, end };
+  };
+  if (earlier && earlier.start < start) retain(earlier.start, Math.min(earlier.end, start));
+  if (earlier && earlier.end > oldEnd) retain(Math.max(earlier.start, oldEnd) + end - oldEnd, earlier.end + end - oldEnd);
+  return unread;
 };
 
-/** Keeps the reader's position when rendered messages or viewport dimensions change. */
+const addedSource = (answer: LatestAnswer, previous: LatestAnswer | undefined, rows: ConversationRowSegments) => {
+  if (!previous) return true;
+  if (previous.text.startsWith(answer.text)) return false;
+  return !answer.text.endsWith(previous.text) || !wasPrepended(rows, answer.key, previous.firstSegment);
+};
+
+/** Restores logical positions within this open panel and tracks unread answer content. */
 export const useConversationScroll = ({
   scope,
   conversationKey,
   rowSegments,
+  latestAnswer,
+  renderedRows,
+  renderAnswer,
+  loadingEarlier,
+  phase,
   visible,
   loadEarlier
 }: {
   scope: object;
   conversationKey: string;
   rowSegments: ConversationRowSegments;
+  latestAnswer?: LatestAnswer;
+  renderedRows: readonly ReactNode[];
+  renderAnswer?: AssistantContentRenderer;
+  loadingEarlier: boolean;
+  phase: AssistantPanelEntry['phase'];
   visible: boolean;
   loadEarlier: () => Promise<boolean>;
 }) => {
   const viewport = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const state = useRef<ScrollState | undefined>(undefined);
+  const positions = useRef<{ scope: object; byKey: Map<string, ReadingPosition> }>(undefined);
+  const latest = useRef({ rowSegments, latestAnswer, renderAnswer, loadEarlier });
+  const handlers = useRef<{ reconcile: (contentChanged: boolean) => void; onScroll: () => void; jumpToLatest: () => void }>(
+    undefined
+  );
+  const [jumpAvailable, setJumpAvailable] = useState(false);
 
-  const latest = useRef({ rowSegments, loadEarlier });
-  latest.current = { rowSegments, loadEarlier };
-
-  const reconcile = useRef<() => void>(() => undefined);
-  const schedule = useRef<() => void>(() => undefined);
+  // A send can invalidate pagination without changing the rendered history.
+  useLayoutEffect(() => {
+    latest.current = { rowSegments, latestAnswer, renderAnswer, loadEarlier };
+    handlers.current?.reconcile(true);
+  }, [rowSegments, latestAnswer, renderedRows, renderAnswer, loadingEarlier, phase, loadEarlier]);
 
   useLayoutEffect(() => {
-    if (!state.current || state.current.scope !== scope || state.current.key !== conversationKey) {
-      state.current = {
-        scope,
-        key: conversationKey,
-        follow: true,
-        interacting: false,
-        top: 0,
-        height: 0,
-        width: 0,
-        contentHeight: 0
-      };
-    }
+    if (positions.current?.scope !== scope) positions.current = { scope, byKey: new Map() };
 
-    const current = state.current;
     const element = viewport.current;
     const stack = content.current;
     if (!visible || !element || !stack) return;
 
-    let disposed = false;
-    let frame: number | undefined;
+    const { byKey } = positions.current;
+    const current: ReadingPosition = byKey.get(conversationKey) ?? { follow: true };
+    byKey.set(conversationKey, current);
 
-    const writeTop = (top: number) => {
-      const target = Math.max(0, Math.min(top, element.scrollHeight - element.clientHeight));
+    // Rendered nodes and viewport measurements belong to this mount, not the saved position.
+    let rendered: RenderedPassage | undefined;
+    let mappedRenderer: AssistantContentRenderer | undefined;
+    let anchorRow: HTMLElement | undefined;
+    let top: number | undefined;
+    let expectedTop: number | undefined;
+    let width = 0;
+    let height = 0;
+    let contentHeight = 0;
+    let interacting = false;
+
+    const bottomTop = () => Math.max(0, element.scrollHeight - element.clientHeight);
+    const geometryChanged = () =>
+      height !== element.clientHeight || width !== element.clientWidth || contentHeight !== element.scrollHeight;
+
+    const writeTop = (scrollTop: number) => {
+      const target = Math.max(0, Math.min(scrollTop, bottomTop()));
       if (Math.abs(element.scrollTop - target) <= 1) return;
 
       element.scrollTop = target;
-      current.expectedTop = element.scrollTop;
+      expectedTop = element.scrollTop;
     };
 
-    const update = () => {
-      if (disposed || element.clientHeight === 0 || element.clientWidth === 0) return;
+    const loadIfAtStart = () => {
+      if (element.scrollTop <= 16) void latest.current.loadEarlier();
+    };
 
-      const geometryChanged =
-        current.height !== element.clientHeight ||
-        current.width !== element.clientWidth ||
-        current.contentHeight !== element.scrollHeight;
+    const syncAnswer = (baseline = false) => {
+      const { latestAnswer: source, rowSegments, renderAnswer } = latest.current;
+      if (!source) {
+        current.answer = undefined;
+        rendered = undefined;
+        return;
+      }
+      const previous = current.answer?.source.key === source.key ? current.answer : undefined;
+      const sameSource = previous?.source.text === source.text;
+      if (
+        rendered &&
+        mappedRenderer === renderAnswer &&
+        sameSource &&
+        previous.source.firstSegment === source.firstSegment
+      ) {
+        return;
+      }
+
+      const body = getMessageRow(stack, source.key)?.querySelector<HTMLElement>('[data-assistant-content]');
+      if (!body) {
+        rendered = undefined;
+        return;
+      }
+
+      rendered = readPassage(body);
+      mappedRenderer = renderAnswer;
+      // Compare visible Markdown, not source whitespace, generated IDs or interactive widget state.
+      current.answer = {
+        source,
+        text: rendered.text,
+        unread: baseline
+          ? undefined
+          : unreadAfterChange(previous, rendered.text, addedSource(source, previous?.source, rowSegments), sameSource)
+      };
+    };
+
+    const refreshJump = () => {
+      const answer = current.answer;
+      if (!rendered || !answer?.unread) {
+        setJumpAvailable(false);
+        return false;
+      }
+
+      const bottom = element.getBoundingClientRect().top + element.clientHeight;
+      const below = extendsBelow(rendered, answer.unread, bottom + 1);
+      if (!below) answer.unread = undefined;
+      setJumpAvailable(below);
+      return below;
+    };
+
+    const reconcile = (contentChanged: boolean) => {
+      if (!element.clientHeight || !element.clientWidth || (!contentChanged && !geometryChanged())) return;
 
       if (current.follow) {
-        if (geometryChanged) writeTop(element.scrollHeight);
-      } else if (current.anchor) {
-        const { row, block, text, blockIndex, blockCount, firstSegment, rowOffset, blockOffset, neighbors } =
-          current.anchor;
-        const blocks = stack.contains(row) ? Array.from(row.querySelectorAll<HTMLElement>(contentBlocks)) : [];
-
-        // Repeated paragraphs need segment identity, not text matching alone.
-        const prepended =
-          firstSegment &&
-          (latest.current.rowSegments.get(row.dataset.messageKey!)?.findIndex(segment => segment.id === firstSegment) ??
-            -1) > 0;
-        const index = blockIndex + (prepended ? blocks.length - blockCount : 0);
-        const indexed = blocks[index]?.textContent?.startsWith(text) ? blocks[index] : undefined;
-        const retainedBlock =
-          prepended && indexed
-            ? indexed
-            : stack.contains(block) && block.textContent?.startsWith(text)
-              ? block
-              : (indexed ?? blocks.find(candidate => candidate.textContent === text));
-
-        const fallback = stack.contains(row)
-          ? { row, offset: rowOffset }
-          : neighbors.find(candidate => stack.contains(candidate.row));
-        const target = retainedBlock ?? fallback?.row;
-
-        if (target) {
-          const offset = retainedBlock ? blockOffset : fallback!.offset;
-
-          // Exclude resize clamping so anchor correction preserves native scrolling.
-          const clampedTop = Math.max(0, Math.min(current.top, element.scrollHeight - element.clientHeight));
-          const readerMovement = element.scrollTop - clampedTop;
-          writeTop(
-            element.scrollTop +
-              target.getBoundingClientRect().top -
-              element.getBoundingClientRect().top -
-              offset +
-              readerMovement
-          );
+        writeTop(bottomTop());
+        setJumpAvailable(false);
+      } else {
+        if (current.anchor) {
+          // Ignore resize clamping but preserve user movement whose scroll event has not been delivered yet.
+          const measuredTop = Math.min(top ?? element.scrollTop, bottomTop());
+          const readerMovement = element.scrollTop - measuredTop;
+          const { key } = current.anchor.row;
+          if (anchorRow?.parentElement !== stack || anchorRow.dataset.messageKey !== key) {
+            anchorRow = getMessageRow(stack, key);
+          }
+          const drift = anchorDrift(element, stack, current.anchor, anchorRow, latest.current.rowSegments);
+          writeTop(element.scrollTop + drift + readerMovement);
+          // Keep the same character through successive reflows unless the reader has actually moved.
+          if (Math.abs(readerMovement) > 1) {
+            current.anchor = captureAnchor(element, stack, latest.current.rowSegments) ?? current.anchor;
+          }
         }
+        syncAnswer();
+        refreshJump();
       }
 
-      current.anchor = current.follow ? undefined : captureAnchor(element, stack, latest.current.rowSegments);
-      current.height = element.clientHeight;
-      current.width = element.clientWidth;
-      current.contentHeight = element.scrollHeight;
-      current.top = element.scrollTop;
+      height = element.clientHeight;
+      width = element.clientWidth;
+      contentHeight = element.scrollHeight;
+      top = element.scrollTop;
+      loadIfAtStart();
+    };
 
-      if (element.scrollHeight <= element.clientHeight + 1 || element.scrollTop <= 16) {
-        void latest.current.loadEarlier().then(loaded => {
-          if (loaded && !disposed) schedule.current();
-        });
+    const onScroll = () => {
+      if (!element.clientHeight) return;
+
+      if (!interacting && expectedTop !== undefined && Math.abs(element.scrollTop - expectedTop) <= 1) {
+        expectedTop = undefined;
+        return;
       }
+
+      expectedTop = undefined;
+      if (!interacting && geometryChanged()) {
+        reconcile(false);
+        return;
+      }
+
+      interacting = false;
+      const scrollTop = element.scrollTop;
+      const nearLatest = scrollTop >= (top ?? 0) - 1 && bottomTop() - scrollTop <= 48;
+      if (current.follow && !nearLatest) syncAnswer(true);
+      const unread = refreshJump();
+      current.follow = nearLatest && !unread;
+      if (current.follow) {
+        current.answer = undefined;
+        rendered = undefined;
+        current.anchor = undefined;
+      } else {
+        current.anchor = captureAnchor(element, stack, latest.current.rowSegments);
+      }
+      top = scrollTop;
+      loadIfAtStart();
     };
 
-    const queue = () => {
-      if (disposed || frame !== undefined) return;
-      frame = requestAnimationFrame(() => {
-        frame = undefined;
-        update();
-      });
+    const jumpToLatest = () => {
+      interacting = false;
+      current.follow = true;
+      current.answer = undefined;
+      rendered = undefined;
+      current.anchor = undefined;
+      writeTop(bottomTop());
+      top = element.scrollTop;
+      element.focus({ preventScroll: true });
+      setJumpAvailable(false);
     };
 
-    reconcile.current = update;
-    schedule.current = queue;
+    handlers.current = { reconcile, onScroll, jumpToLatest };
+    reconcile(true);
 
     const interaction = (event: Event) => {
       if (event instanceof KeyboardEvent) {
@@ -226,8 +292,8 @@ export const useConversationScroll = ({
       }
       if (event.type === 'pointerdown' && event.target !== element) return;
 
-      current.interacting = true;
-      current.expectedTop = undefined;
+      interacting = true;
+      expectedTop = undefined;
     };
 
     element.addEventListener('wheel', interaction, { passive: true });
@@ -235,62 +301,25 @@ export const useConversationScroll = ({
     element.addEventListener('keydown', interaction);
     element.addEventListener('pointerdown', interaction);
 
-    const observer = new ResizeObserver(queue);
+    const observer = new ResizeObserver(() => reconcile(false));
     observer.observe(element);
     observer.observe(stack);
-    update();
 
     return () => {
-      disposed = true;
       observer.disconnect();
       element.removeEventListener('wheel', interaction);
       element.removeEventListener('touchmove', interaction);
       element.removeEventListener('keydown', interaction);
       element.removeEventListener('pointerdown', interaction);
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      reconcile.current = () => undefined;
-      schedule.current = () => undefined;
+      handlers.current = undefined;
     };
   }, [scope, conversationKey, visible]);
 
-  useLayoutEffect(() => {
-    if (visible) reconcile.current();
-  });
-
-  const onScroll = () => {
-    const element = viewport.current;
-    const stack = content.current;
-    const current = state.current;
-    if (!visible || !element || !stack || !current || element.clientHeight === 0) return;
-
-    if (
-      !current.interacting &&
-      current.expectedTop !== undefined &&
-      Math.abs(element.scrollTop - current.expectedTop) <= 1
-    ) {
-      current.expectedTop = undefined;
-      return;
-    }
-
-    current.expectedTop = undefined;
-    // Resize-generated scroll events must not change follow mode.
-    if (
-      !current.interacting &&
-      (current.height !== element.clientHeight ||
-        current.width !== element.clientWidth ||
-        current.contentHeight !== element.scrollHeight)
-    ) {
-      schedule.current();
-      return;
-    }
-
-    current.interacting = false;
-    current.follow =
-      element.scrollTop >= current.top - 1 && element.scrollHeight - element.scrollTop - element.clientHeight <= 48;
-    current.top = element.scrollTop;
-    current.anchor = current.follow ? undefined : captureAnchor(element, stack, latest.current.rowSegments);
-    schedule.current();
+  return {
+    viewport,
+    content,
+    jumpAvailable,
+    onScroll: () => handlers.current?.onScroll(),
+    jumpToLatest: () => handlers.current?.jumpToLatest()
   };
-
-  return { viewport, content, onScroll };
 };
