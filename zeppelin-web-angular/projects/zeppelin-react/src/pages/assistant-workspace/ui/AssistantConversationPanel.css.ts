@@ -42,6 +42,15 @@ export const conversation = style({
 
 export const hidden = style({ display: 'none' });
 
+export const messagesArea = style({
+  position: 'relative',
+  display: 'flex',
+  flexDirection: 'column',
+  flex: '1 1 0',
+  minWidth: 0,
+  minHeight: 0
+});
+
 export const messages = style({
   flex: '1 1 0',
   minWidth: 0,
@@ -103,6 +112,26 @@ export const listView = style({
 });
 
 export const listNavigation = style({ paddingBottom: vars.space2 });
+
+export const jumpToLatest = style([
+  action,
+  {
+    position: 'absolute',
+    zIndex: 1,
+    insetInline: 0,
+    insetBlockEnd: vars.space2,
+    marginInline: 'auto',
+    width: 'max-content',
+    maxWidth: `calc(100% - 2 * ${vars.space3})`,
+    selectors: {
+      // Keep messages from showing through the floating button on hover.
+      '&:hover:not(:disabled)': { background: `linear-gradient(${vars.fill}, ${vars.fill}), ${vars.bg}` },
+      '&:not([data-available]):not(:focus)': { display: 'none' },
+      // Do not cover a focused message control; the button can still receive focus on the next Tab.
+      [`${messages}:has(:focus) + &`]: { opacity: 0, pointerEvents: 'none' }
+    }
+  }
+]);
 
 export const primaryAction = style([
   action,
