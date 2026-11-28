@@ -10,15 +10,17 @@
  * limitations under the License.
  */
 
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { AssistantContentRenderer } from '@/entities/assistant/ui/answerView';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { answerText } from '@/entities/assistant/model/messageHistory';
+import type { AssistantAnswerView, AssistantContentRenderer } from '@/entities/assistant/ui/answerView';
 import type { AssistantPanelEntry } from '../model/assistantPanelState';
 import {
-  anchorDrift,
   captureAnchor,
   extendsBelow,
   getMessageRow,
   readPassage,
+  refreshAnchorFallbacks,
+  resolveReadingAnchor,
   wasPrepended,
   type ConversationRowSegments,
   type PassageRange,
@@ -65,7 +67,9 @@ const unreadAfterChange = (previous: AnswerSnapshot | undefined, text: string, a
     unread = unread ? { start: Math.min(unread.start, start), end: Math.max(unread.end, end) } : { start, end };
   };
   if (earlier && earlier.start < start) retain(earlier.start, Math.min(earlier.end, start));
-  if (earlier && earlier.end > oldEnd) retain(Math.max(earlier.start, oldEnd) + end - oldEnd, earlier.end + end - oldEnd);
+  if (earlier && earlier.end > oldEnd) {
+    retain(Math.max(earlier.start, oldEnd) + end - oldEnd, earlier.end + end - oldEnd);
+  }
   return unread;
 };
 
@@ -75,251 +79,359 @@ const addedSource = (answer: LatestAnswer, previous: LatestAnswer | undefined, r
   return !answer.text.endsWith(previous.text) || !wasPrepended(rows, answer.key, previous.firstSegment);
 };
 
-/** Restores logical positions within this open panel and tracks unread answer content. */
-export const useConversationScroll = ({
-  scope,
-  conversationKey,
-  rowSegments,
-  latestAnswer,
-  renderedRows,
-  renderAnswer,
-  loadingEarlier,
-  phase,
-  visible,
-  loadEarlier
-}: {
+interface ScrollOptions {
   scope: object;
-  conversationKey: string;
-  rowSegments: ConversationRowSegments;
-  latestAnswer?: LatestAnswer;
-  renderedRows: readonly ReactNode[];
-  renderAnswer?: AssistantContentRenderer;
-  loadingEarlier: boolean;
-  phase: AssistantPanelEntry['phase'];
   visible: boolean;
   loadEarlier: () => Promise<boolean>;
-}) => {
+  renderAnswer?: AssistantContentRenderer;
+}
+
+interface ScrollContent {
+  rowSegments: ConversationRowSegments;
+  latestAnswer?: LatestAnswer;
+}
+
+const answerViewText = (view: AssistantAnswerView) => {
+  if (view.status === 'done') return answerText(view.message);
+  if ('content' in view) return view.content;
+  return undefined;
+};
+
+const useScrollContent = ({ messages, messageKeys, answerKey, answer, localAnswerViews }: AssistantPanelEntry) => {
+  const completed = answer?.status === 'done' ? answer.message : undefined;
+  const rowSegments = useMemo(() => {
+    const segments = new Map<string, readonly { id: string }[]>();
+    for (const message of messages) {
+      if (message.role === 'assistant') {
+        segments.set(messageKeys.get(message.id) ?? message.id, message.segments);
+      }
+    }
+    if (answerKey && completed) {
+      segments.set(answerKey, completed.segments);
+    }
+    return segments;
+  }, [messages, messageKeys, answerKey, completed]);
+
+  return useMemo<ScrollContent>(() => {
+    // Trailing whitespace does not add a new passage to read.
+    const activeText = answer && answerViewText(answer)?.trimEnd();
+    if (answerKey && activeText) {
+      return {
+        rowSegments,
+        latestAnswer: { key: answerKey, text: activeText, firstSegment: completed?.segments[0]?.id }
+      };
+    }
+
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index];
+      if (message.role !== 'assistant') continue;
+
+      const view = localAnswerViews.get(message.id);
+      const text = (view ? answerViewText(view) : answerText(message))?.trimEnd();
+      if (text) {
+        const key = messageKeys.get(message.id) ?? message.id;
+        return { rowSegments, latestAnswer: { key, text, firstSegment: message.segments[0]?.id } };
+      }
+    }
+    return { rowSegments };
+  }, [answer, answerKey, completed, localAnswerViews, messageKeys, messages, rowSegments]);
+};
+
+type CommittedContent = ScrollContent & Pick<ScrollOptions, 'renderAnswer' | 'loadEarlier'>;
+
+const trackUnreadAnswer = (viewport: HTMLElement, stack: HTMLElement, position: ReadingPosition) => {
+  let rendered: RenderedPassage | undefined;
+  let mappedRenderer: AssistantContentRenderer | undefined;
+
+  const clear = () => {
+    position.answer = undefined;
+    rendered = undefined;
+  };
+
+  const sync = ({ latestAnswer: source, rowSegments, renderAnswer }: CommittedContent, mode?: 'baseline') => {
+    if (!source) {
+      clear();
+      return;
+    }
+    const previous = position.answer?.source.key === source.key ? position.answer : undefined;
+    const sameSource = previous?.source.text === source.text;
+    if (
+      rendered &&
+      mappedRenderer === renderAnswer &&
+      sameSource &&
+      previous.source.firstSegment === source.firstSegment
+    ) {
+      return;
+    }
+
+    const body = getMessageRow(stack, source.key)?.querySelector<HTMLElement>('[data-assistant-content]');
+    if (!body) {
+      rendered = undefined;
+      return;
+    }
+
+    rendered = readPassage(body);
+    mappedRenderer = renderAnswer;
+    // Compare visible Markdown, not source whitespace, generated IDs or interactive widget state.
+    position.answer = {
+      source,
+      text: rendered.text,
+      unread:
+        mode === 'baseline'
+          ? undefined
+          : unreadAfterChange(previous, rendered.text, addedSource(source, previous?.source, rowSegments), sameSource)
+    };
+  };
+
+  const updateVisibility = () => {
+    const answer = position.answer;
+    if (!rendered || !answer?.unread) return false;
+
+    const bottom = viewport.getBoundingClientRect().top + viewport.clientHeight;
+    const below = extendsBelow(rendered, answer.unread, bottom + 1);
+    if (!below) answer.unread = undefined;
+    return below;
+  };
+
+  return { sync, clear, updateVisibility };
+};
+
+const NEAR_LATEST_PX = 48;
+const LOAD_EARLIER_PX = 16;
+
+interface ScrollSession {
+  reconcile(reason: 'content' | 'resize'): void;
+  onScroll(): void;
+  jumpToLatest(): void;
+  noteScrollInput(): void;
+}
+
+const createScrollSession = (
+  viewport: HTMLElement,
+  stack: HTMLElement,
+  position: ReadingPosition,
+  latest: { current: CommittedContent },
+  setJumpAvailable: (available: boolean) => void
+): ScrollSession => {
+  const unread = trackUnreadAnswer(viewport, stack, position);
+  let anchorRow: HTMLElement | undefined;
+  let measuredTop: number | undefined;
+  let expectedTop: number | undefined;
+  let width = 0;
+  let height = 0;
+  let contentHeight = 0;
+  let interacting = false;
+
+  const bottomTop = () => Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+  const geometryChanged = () =>
+    height !== viewport.clientHeight || width !== viewport.clientWidth || contentHeight !== viewport.scrollHeight;
+
+  const writeTop = (scrollTop: number) => {
+    const target = Math.max(0, Math.min(scrollTop, bottomTop()));
+    if (Math.abs(viewport.scrollTop - target) < 0.5) return;
+
+    viewport.scrollTop = target;
+    expectedTop = viewport.scrollTop;
+  };
+
+  const loadIfAtStart = () => {
+    if (viewport.scrollTop <= LOAD_EARLIER_PX) void latest.current.loadEarlier();
+  };
+
+  const capturePosition = () => captureAnchor(viewport, stack, latest.current.rowSegments);
+
+  const restorePosition = (anchor: ReadingAnchor, bottom: number) => {
+    // Ignore browser clamping, but retain reader movement whose scroll event has not arrived yet.
+    const previousTop = Math.min(measuredTop ?? viewport.scrollTop, bottom);
+    const movement = viewport.scrollTop - previousTop;
+    const { key } = anchor.row;
+    if (anchorRow?.parentElement !== stack || anchorRow.dataset.messageKey !== key) {
+      anchorRow = getMessageRow(stack, key);
+    }
+    const restored = resolveReadingAnchor(viewport, stack, anchor, anchorRow, latest.current.rowSegments);
+    if (restored) writeTop(viewport.scrollTop + restored.drift + movement);
+    const nextAnchor = restored?.anchor ?? anchor;
+    if (Math.abs(movement) > 1) {
+      position.anchor = capturePosition() ?? nextAnchor;
+    } else if (restored?.kind === 'block' && anchorRow) {
+      position.anchor = refreshAnchorFallbacks(viewport, anchorRow, nextAnchor);
+    }
+  };
+
+  const resumeFollowing = () => {
+    position.follow = true;
+    position.anchor = undefined;
+    unread.clear();
+  };
+
+  const reconcile = (reason: 'content' | 'resize') => {
+    if (!viewport.clientHeight || !viewport.clientWidth || (reason === 'resize' && !geometryChanged())) return;
+
+    const bottom = bottomTop();
+    const scrolledUp = measuredTop !== undefined && viewport.scrollTop < Math.min(measuredTop, bottom) - 1;
+    if (position.follow && scrolledUp) {
+      // A commit can run after the viewport moves but before the browser delivers scroll.
+      position.follow = false;
+      position.anchor = capturePosition();
+      if (!interacting && !position.answer) unread.sync(latest.current, 'baseline');
+      measuredTop = viewport.scrollTop;
+      expectedTop = measuredTop;
+      interacting = false;
+    }
+
+    if (position.follow) {
+      writeTop(bottom);
+      if (interacting) unread.sync(latest.current, 'baseline');
+      setJumpAvailable(false);
+    } else {
+      if (position.anchor) restorePosition(position.anchor, bottom);
+      unread.sync(latest.current);
+      setJumpAvailable(unread.updateVisibility());
+    }
+
+    height = viewport.clientHeight;
+    width = viewport.clientWidth;
+    contentHeight = viewport.scrollHeight;
+    measuredTop = viewport.scrollTop;
+    loadIfAtStart();
+  };
+
+  const onScroll = () => {
+    if (!viewport.clientHeight) return;
+
+    const scrollTop = viewport.scrollTop;
+    const expected = expectedTop !== undefined && Math.abs(scrollTop - expectedTop) <= 1;
+    expectedTop = undefined;
+    if (!interacting && expected) return;
+    if (!interacting && geometryChanged()) {
+      reconcile('resize');
+      return;
+    }
+
+    interacting = false;
+    const scrollingUp = scrollTop < (measuredTop ?? 0) - 1;
+    const nearLatest = !scrollingUp && bottomTop() - scrollTop <= NEAR_LATEST_PX;
+    if (position.follow && !nearLatest && !position.answer) unread.sync(latest.current, 'baseline');
+    const jumpAvailable = unread.updateVisibility();
+    setJumpAvailable(jumpAvailable);
+    if (nearLatest && !jumpAvailable) {
+      resumeFollowing();
+    } else {
+      position.follow = false;
+      position.anchor = capturePosition();
+    }
+    measuredTop = scrollTop;
+    loadIfAtStart();
+  };
+
+  const jumpToLatest = () => {
+    interacting = false;
+    resumeFollowing();
+    writeTop(bottomTop());
+    measuredTop = viewport.scrollTop;
+    viewport.focus({ preventScroll: true });
+    setJumpAvailable(false);
+  };
+
+  const noteScrollInput = () => {
+    // A racing delta needs the visible answer as it was before this scroll.
+    if (position.follow && !interacting) unread.sync(latest.current, 'baseline');
+    interacting = true;
+    expectedTop = undefined;
+  };
+
+  return { reconcile, onScroll, jumpToLatest, noteScrollInput };
+};
+
+const SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '];
+
+const observeScrollViewport = (
+  viewport: HTMLElement,
+  stack: HTMLElement,
+  { reconcile, noteScrollInput }: ScrollSession
+) => {
+  const onInput = (event: Event) => {
+    if (event instanceof KeyboardEvent) {
+      if (!SCROLL_KEYS.includes(event.key)) return;
+      if (
+        event.target instanceof Element &&
+        event.target.closest('input, textarea, select, button, summary, [contenteditable]')
+      ) {
+        return;
+      }
+    }
+    if (event.type === 'pointerdown' && event.target !== viewport) return;
+    noteScrollInput();
+  };
+
+  viewport.addEventListener('wheel', onInput, { passive: true });
+  viewport.addEventListener('touchmove', onInput, { passive: true });
+  viewport.addEventListener('keydown', onInput);
+  viewport.addEventListener('pointerdown', onInput);
+
+  const observer = new ResizeObserver(() => reconcile('resize'));
+  observer.observe(viewport);
+  observer.observe(stack);
+
+  return () => {
+    observer.disconnect();
+    viewport.removeEventListener('wheel', onInput);
+    viewport.removeEventListener('touchmove', onInput);
+    viewport.removeEventListener('keydown', onInput);
+    viewport.removeEventListener('pointerdown', onInput);
+  };
+};
+
+const useViewportSession = (
+  { key, loadingEarlier, phase, answerRecovery }: AssistantPanelEntry,
+  { scope, visible, loadEarlier, renderAnswer }: ScrollOptions,
+  scrollContent: ScrollContent
+) => {
   const viewport = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const positions = useRef<{ scope: object; byKey: Map<string, ReadingPosition> }>(undefined);
-  const latest = useRef({ rowSegments, latestAnswer, renderAnswer, loadEarlier });
-  const handlers = useRef<{ reconcile: (contentChanged: boolean) => void; onScroll: () => void; jumpToLatest: () => void }>(
-    undefined
-  );
+  const latest = useRef<CommittedContent>({ ...scrollContent, renderAnswer, loadEarlier });
+  const session = useRef<ScrollSession>(undefined);
   const [jumpAvailable, setJumpAvailable] = useState(false);
 
-  // A send can invalidate pagination without changing the rendered history.
+  // A phase change can re-enable pagination; answer recovery changes the row's controls.
   useLayoutEffect(() => {
-    latest.current = { rowSegments, latestAnswer, renderAnswer, loadEarlier };
-    handlers.current?.reconcile(true);
-  }, [rowSegments, latestAnswer, renderedRows, renderAnswer, loadingEarlier, phase, loadEarlier]);
+    latest.current = { ...scrollContent, renderAnswer, loadEarlier };
+    session.current?.reconcile('content');
+  }, [scrollContent, renderAnswer, loadEarlier, loadingEarlier, phase, answerRecovery]);
 
   useLayoutEffect(() => {
     if (positions.current?.scope !== scope) positions.current = { scope, byKey: new Map() };
-
     const element = viewport.current;
     const stack = content.current;
     if (!visible || !element || !stack) return;
 
     const { byKey } = positions.current;
-    const current: ReadingPosition = byKey.get(conversationKey) ?? { follow: true };
-    byKey.set(conversationKey, current);
+    const position = byKey.get(key) ?? { follow: true };
+    byKey.set(key, position);
 
-    // Rendered nodes and viewport measurements belong to this mount, not the saved position.
-    let rendered: RenderedPassage | undefined;
-    let mappedRenderer: AssistantContentRenderer | undefined;
-    let anchorRow: HTMLElement | undefined;
-    let top: number | undefined;
-    let expectedTop: number | undefined;
-    let width = 0;
-    let height = 0;
-    let contentHeight = 0;
-    let interacting = false;
-
-    const bottomTop = () => Math.max(0, element.scrollHeight - element.clientHeight);
-    const geometryChanged = () =>
-      height !== element.clientHeight || width !== element.clientWidth || contentHeight !== element.scrollHeight;
-
-    const writeTop = (scrollTop: number) => {
-      const target = Math.max(0, Math.min(scrollTop, bottomTop()));
-      if (Math.abs(element.scrollTop - target) <= 1) return;
-
-      element.scrollTop = target;
-      expectedTop = element.scrollTop;
-    };
-
-    const loadIfAtStart = () => {
-      if (element.scrollTop <= 16) void latest.current.loadEarlier();
-    };
-
-    const syncAnswer = (baseline = false) => {
-      const { latestAnswer: source, rowSegments, renderAnswer } = latest.current;
-      if (!source) {
-        current.answer = undefined;
-        rendered = undefined;
-        return;
-      }
-      const previous = current.answer?.source.key === source.key ? current.answer : undefined;
-      const sameSource = previous?.source.text === source.text;
-      if (
-        rendered &&
-        mappedRenderer === renderAnswer &&
-        sameSource &&
-        previous.source.firstSegment === source.firstSegment
-      ) {
-        return;
-      }
-
-      const body = getMessageRow(stack, source.key)?.querySelector<HTMLElement>('[data-assistant-content]');
-      if (!body) {
-        rendered = undefined;
-        return;
-      }
-
-      rendered = readPassage(body);
-      mappedRenderer = renderAnswer;
-      // Compare visible Markdown, not source whitespace, generated IDs or interactive widget state.
-      current.answer = {
-        source,
-        text: rendered.text,
-        unread: baseline
-          ? undefined
-          : unreadAfterChange(previous, rendered.text, addedSource(source, previous?.source, rowSegments), sameSource)
-      };
-    };
-
-    const refreshJump = () => {
-      const answer = current.answer;
-      if (!rendered || !answer?.unread) {
-        setJumpAvailable(false);
-        return false;
-      }
-
-      const bottom = element.getBoundingClientRect().top + element.clientHeight;
-      const below = extendsBelow(rendered, answer.unread, bottom + 1);
-      if (!below) answer.unread = undefined;
-      setJumpAvailable(below);
-      return below;
-    };
-
-    const reconcile = (contentChanged: boolean) => {
-      if (!element.clientHeight || !element.clientWidth || (!contentChanged && !geometryChanged())) return;
-
-      if (current.follow) {
-        writeTop(bottomTop());
-        setJumpAvailable(false);
-      } else {
-        if (current.anchor) {
-          // Ignore resize clamping but preserve user movement whose scroll event has not been delivered yet.
-          const measuredTop = Math.min(top ?? element.scrollTop, bottomTop());
-          const readerMovement = element.scrollTop - measuredTop;
-          const { key } = current.anchor.row;
-          if (anchorRow?.parentElement !== stack || anchorRow.dataset.messageKey !== key) {
-            anchorRow = getMessageRow(stack, key);
-          }
-          const drift = anchorDrift(element, stack, current.anchor, anchorRow, latest.current.rowSegments);
-          writeTop(element.scrollTop + drift + readerMovement);
-          // Keep the same character through successive reflows unless the reader has actually moved.
-          if (Math.abs(readerMovement) > 1) {
-            current.anchor = captureAnchor(element, stack, latest.current.rowSegments) ?? current.anchor;
-          }
-        }
-        syncAnswer();
-        refreshJump();
-      }
-
-      height = element.clientHeight;
-      width = element.clientWidth;
-      contentHeight = element.scrollHeight;
-      top = element.scrollTop;
-      loadIfAtStart();
-    };
-
-    const onScroll = () => {
-      if (!element.clientHeight) return;
-
-      if (!interacting && expectedTop !== undefined && Math.abs(element.scrollTop - expectedTop) <= 1) {
-        expectedTop = undefined;
-        return;
-      }
-
-      expectedTop = undefined;
-      if (!interacting && geometryChanged()) {
-        reconcile(false);
-        return;
-      }
-
-      interacting = false;
-      const scrollTop = element.scrollTop;
-      const nearLatest = scrollTop >= (top ?? 0) - 1 && bottomTop() - scrollTop <= 48;
-      if (current.follow && !nearLatest) syncAnswer(true);
-      const unread = refreshJump();
-      current.follow = nearLatest && !unread;
-      if (current.follow) {
-        current.answer = undefined;
-        rendered = undefined;
-        current.anchor = undefined;
-      } else {
-        current.anchor = captureAnchor(element, stack, latest.current.rowSegments);
-      }
-      top = scrollTop;
-      loadIfAtStart();
-    };
-
-    const jumpToLatest = () => {
-      interacting = false;
-      current.follow = true;
-      current.answer = undefined;
-      rendered = undefined;
-      current.anchor = undefined;
-      writeTop(bottomTop());
-      top = element.scrollTop;
-      element.focus({ preventScroll: true });
-      setJumpAvailable(false);
-    };
-
-    handlers.current = { reconcile, onScroll, jumpToLatest };
-    reconcile(true);
-
-    const interaction = (event: Event) => {
-      if (event instanceof KeyboardEvent) {
-        if (!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) return;
-        if (
-          event.target instanceof Element &&
-          event.target.closest('input, textarea, select, button, summary, [contenteditable]')
-        )
-          return;
-      }
-      if (event.type === 'pointerdown' && event.target !== element) return;
-
-      interacting = true;
-      expectedTop = undefined;
-    };
-
-    element.addEventListener('wheel', interaction, { passive: true });
-    element.addEventListener('touchmove', interaction, { passive: true });
-    element.addEventListener('keydown', interaction);
-    element.addEventListener('pointerdown', interaction);
-
-    const observer = new ResizeObserver(() => reconcile(false));
-    observer.observe(element);
-    observer.observe(stack);
+    const mounted = createScrollSession(element, stack, position, latest, setJumpAvailable);
+    session.current = mounted;
+    mounted.reconcile('content');
+    const disconnect = observeScrollViewport(element, stack, mounted);
 
     return () => {
-      observer.disconnect();
-      element.removeEventListener('wheel', interaction);
-      element.removeEventListener('touchmove', interaction);
-      element.removeEventListener('keydown', interaction);
-      element.removeEventListener('pointerdown', interaction);
-      handlers.current = undefined;
+      disconnect();
+      session.current = undefined;
     };
-  }, [scope, conversationKey, visible]);
+  }, [scope, key, visible]);
 
   return {
     viewport,
     content,
     jumpAvailable,
-    onScroll: () => handlers.current?.onScroll(),
-    jumpToLatest: () => handlers.current?.jumpToLatest()
+    onScroll: () => session.current?.onScroll(),
+    jumpToLatest: () => session.current?.jumpToLatest()
   };
+};
+
+/** Restores logical positions within this open panel and tracks unread answer content. */
+export const useConversationScroll = (entry: AssistantPanelEntry, options: ScrollOptions) => {
+  const scrollContent = useScrollContent(entry);
+  return useViewportSession(entry, options, scrollContent);
 };

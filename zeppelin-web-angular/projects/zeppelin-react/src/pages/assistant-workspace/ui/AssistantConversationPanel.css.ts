@@ -126,9 +126,7 @@ export const jumpToLatest = style([
     selectors: {
       // Keep messages from showing through the floating button on hover.
       '&:hover:not(:disabled)': { background: `linear-gradient(${vars.fill}, ${vars.fill}), ${vars.bg}` },
-      '&:not([data-available]):not(:focus)': { display: 'none' },
-      // Do not cover a focused message control; the button can still receive focus on the next Tab.
-      [`${messages}:has(:focus) + &`]: { opacity: 0, pointerEvents: 'none' }
+      '&:not([data-available]):not(:focus)': { display: 'none' }
     }
   }
 ]);

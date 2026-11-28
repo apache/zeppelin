@@ -31,6 +31,24 @@ export class NotebookAssistantPage extends BasePage {
     this.messages = this.panel.getByRole('region', { name: 'Conversation messages' });
   }
 
+  async measurePassage<T>(
+    passage: Locator,
+    measure: (input: { element: Element; viewport: Element; options: Record<string, number> }) => T | Promise<T>,
+    options: Record<string, number> = {}
+  ): Promise<T> {
+    const element = await passage.elementHandle();
+    try {
+      const viewport = await this.messages.elementHandle();
+      try {
+        return await this.page.evaluate(measure, { element: element!, viewport: viewport!, options });
+      } finally {
+        await viewport?.dispose();
+      }
+    } finally {
+      await element?.dispose();
+    }
+  }
+
   async selectConversation(title: string): Promise<void> {
     await this.panel.getByRole('button', { name: 'Open conversations' }).click();
     await this.panel

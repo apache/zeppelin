@@ -248,34 +248,64 @@ test.describe('Notebook AI Assistant conversations over REST and WebSocket', () 
     ' '
   )}`;
 
-  const streamRevenue = async () => {
+  const streamRevenue = async (reference?: string) => {
     await assistant.selectConversation('Revenue analysis');
     await assistant.sendQuestion('Give me a detailed regional revenue analysis.');
     await expect.poll(() => wire.sent.length).toBe(1);
-    wire.appendRunDelta(0, `\n\n${sections.join('\n\n')}`);
-    const passage = assistant.messages.getByText(sections[7], { exact: true });
+    const paragraphs = reference
+      ? sections.map((text, index) => (index <= 7 ? `${reference} ${text}` : text))
+      : sections;
+    wire.appendRunDelta(0, `\n\n${paragraphs.join('\n\n')}`);
+    const passage = assistant.messages.getByText(paragraphs[7], { exact: true });
     await expect(passage).toBeAttached();
     await expect.poll(distanceFromBottom).toBeLessThanOrEqual(1);
     return passage;
   };
+
+  const sendWhileAway = async (delta: string, marker: string) => {
+    wire.appendRunDelta(0, delta);
+    wire.appendRunDelta(1, `\n\n${marker}`);
+    await expect(assistant.messages.getByText(marker, { exact: true })).toBeVisible();
+    await assistant.selectConversation('Revenue analysis');
+  };
+
+  test('resumes following an active answer after switching away and back', async ({ page }) => {
+    await streamRevenue();
+    await assistant.selectConversation('Notebook summary');
+    await assistant.sendQuestion('Keep the summary selected while the revenue answer streams.');
+    await expect.poll(() => wire.sent.length).toBe(2);
+    const whileAway = 'Revenue arrived while the summary conversation was open.';
+    await sendWhileAway(`\n\n${whileAway}`, 'Summary advanced while revenue was in the background.');
+    await expect(assistant.messages.getByText(whileAway, { exact: true })).toBeInViewport();
+    await expect.poll(distanceFromBottom).toBeLessThanOrEqual(1);
+
+    const afterReturn = 'Revenue continued after returning to the active answer.';
+    wire.appendRunDelta(0, `\n\n${afterReturn}`);
+    await expect(assistant.messages.getByText(afterReturn, { exact: true })).toBeInViewport();
+    await expect.poll(distanceFromBottom).toBeLessThanOrEqual(1);
+    await expect(page.getByRole('button', { name: 'Jump to latest', exact: true })).not.toBeVisible();
+  });
 
   test('keeps the centered Jump action over the viewport and resumes following on Enter', async ({ page }) => {
     const jump = page.getByRole('button', { name: 'Jump to latest', exact: true });
     const passage = await streamRevenue();
     const original = (await assistant.messages.boundingBox())!;
     const passageOffset = () =>
-      passage.evaluate(
-        element =>
-          element.getBoundingClientRect().top -
-          element.closest('[aria-label="Conversation messages"]')!.getBoundingClientRect().top
+      assistant.measurePassage(
+        passage,
+        ({ element, viewport }) => element.getBoundingClientRect().top - viewport.getBoundingClientRect().top,
+        undefined
       );
-    await passage.evaluate(async element => {
-      const viewport = element.closest('[aria-label="Conversation messages"]')!;
-      const { promise, resolve } = Promise.withResolvers<void>();
-      viewport.addEventListener('scroll', () => resolve(), { once: true });
-      viewport.scrollTop += element.getBoundingClientRect().top - viewport.getBoundingClientRect().top + 4;
-      await promise;
-    });
+    await assistant.measurePassage(
+      passage,
+      async ({ element, viewport }) => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        viewport.addEventListener('scroll', () => resolve(), { once: true });
+        viewport.scrollTop += element.getBoundingClientRect().top - viewport.getBoundingClientRect().top + 4;
+        await promise;
+      },
+      undefined
+    );
     const offset = await passageOffset();
     expect(await distanceFromBottom()).toBeGreaterThan(48);
     await expect(jump).not.toBeVisible();
@@ -288,6 +318,10 @@ test.describe('Notebook AI Assistant conversations over REST and WebSocket', () 
     await expect(paragraph).not.toBeInViewport();
     await expect(jump).toBeVisible();
     await expect(assistant.question).toBeFocused();
+    await assistant.messages.focus();
+    await expect(jump).toHaveCSS('opacity', '1');
+    await expect(jump).toHaveCSS('pointer-events', 'auto');
+    await assistant.question.focus();
     await expect.poll(() => passageOffset().then(top => Math.abs(top - offset))).toBeLessThanOrEqual(1);
     const button = (await jump.boundingBox())!;
     const viewport = (await assistant.messages.boundingBox())!;
@@ -300,19 +334,22 @@ test.describe('Notebook AI Assistant conversations over REST and WebSocket', () 
     }, button);
     expect(sidesOpen).toBe(true);
 
-    const clipped = await paragraph.evaluate(async element => {
-      const viewport = element.closest('[aria-label="Conversation messages"]')!;
-      const text = element.lastChild as Text;
-      const range = document.createRange();
-      range.setStart(text, text.length - 1);
-      range.setEnd(text, text.length);
-      const bottom = viewport.getBoundingClientRect().top + viewport.clientHeight;
-      const { promise, resolve } = Promise.withResolvers<void>();
-      viewport.addEventListener('scroll', () => resolve(), { once: true });
-      viewport.scrollTop += range.getBoundingClientRect().bottom - bottom - 4;
-      await promise;
-      return range.getBoundingClientRect().bottom - bottom;
-    });
+    const clipped = await assistant.measurePassage(
+      paragraph,
+      async ({ element, viewport }) => {
+        const text = element.lastChild as Text;
+        const range = document.createRange();
+        range.setStart(text, text.length - 1);
+        range.setEnd(text, text.length);
+        const bottom = viewport.getBoundingClientRect().top + viewport.clientHeight;
+        const { promise, resolve } = Promise.withResolvers<void>();
+        viewport.addEventListener('scroll', () => resolve(), { once: true });
+        viewport.scrollTop += range.getBoundingClientRect().bottom - bottom - 4;
+        await promise;
+        return range.getBoundingClientRect().bottom - bottom;
+      },
+      undefined
+    );
     expect(clipped).toBeGreaterThan(1);
     expect(await distanceFromBottom()).toBeLessThanOrEqual(48);
     await expect(jump).toBeVisible();
@@ -339,7 +376,9 @@ test.describe('Notebook AI Assistant conversations over REST and WebSocket', () 
     const resize = page.getByRole('separator', { name: 'Resize AI Assistant panel' });
     const jump = page.getByRole('button', { name: 'Jump to latest', exact: true });
     await resize.press('Home');
-    const passage = await streamRevenue();
+    const referenceId = 'regional order volume and average order value for this notebook report';
+    const reference = `[Report][${referenceId}]`;
+    const passage = await streamRevenue(reference);
     const imageUrl = 'https://example.com/reading-position-chart.svg';
     await page.route(imageUrl, route =>
       route.fulfill({
@@ -352,40 +391,37 @@ test.describe('Notebook AI Assistant conversations over REST and WebSocket', () 
     const image = assistant.messages.getByRole('img', { name: 'Revenue chart' });
     await loadImage.click();
     await expect.poll(() => image.evaluate(element => (element as HTMLImageElement).naturalWidth)).toBe(20);
-    const anchor = await passage.evaluate(async element => {
-      const viewport = element.closest('[aria-label="Conversation messages"]')!;
-      const text = element.firstChild as Text;
-      const range = document.createRange();
-      const topAt = (offset: number) => {
-        range.setStart(text, offset);
-        range.setEnd(text, offset + 1);
-        return range.getBoundingClientRect().top;
-      };
-      let character = Math.floor(text.length / 2);
-      const line = topAt(character);
-      while (character > 0 && topAt(character - 1) === line) character--;
-      const { promise, resolve } = Promise.withResolvers<void>();
-      viewport.addEventListener('scroll', () => resolve(), { once: true });
-      viewport.scrollTop += line - viewport.getBoundingClientRect().top + 4;
-      await promise;
-      return {
-        character,
-        offset: topAt(character) - viewport.getBoundingClientRect().top,
-        width: viewport.clientWidth,
-        height: element.getBoundingClientRect().height
-      };
-    });
+    const anchor = await assistant.measurePassage(
+      passage,
+      async ({ element, viewport }) => {
+        const text = element.firstChild as Text;
+        const range = document.createRange();
+        const topAt = (offset: number) => {
+          range.setStart(text, offset);
+          range.setEnd(text, offset + 1);
+          return range.getBoundingClientRect().top;
+        };
+        let character = Math.floor(text.length / 2);
+        const line = topAt(character);
+        while (character > 0 && topAt(character - 1) === line) character--;
+        const { promise, resolve } = Promise.withResolvers<void>();
+        viewport.addEventListener('scroll', () => resolve(), { once: true });
+        viewport.scrollTop += line - viewport.getBoundingClientRect().top + 4;
+        await promise;
+        return {
+          character,
+          offset: topAt(character) - viewport.getBoundingClientRect().top,
+          width: viewport.clientWidth,
+          height: element.getBoundingClientRect().height
+        };
+      },
+      undefined
+    );
 
     await assistant.selectConversation('Notebook summary');
     await resize.press('End');
     await assistant.sendQuestion('Keep the summary selected while the revenue answer streams.');
     await expect.poll(() => wire.sent.length).toBe(2);
-    const sendWhileAway = async (delta: string, marker: string) => {
-      wire.appendRunDelta(0, delta);
-      wire.appendRunDelta(1, `\n\n${marker}`);
-      await expect(assistant.messages.getByText(marker, { exact: true })).toBeVisible();
-      await assistant.selectConversation('Revenue analysis');
-    };
     await sendWhileAway(
       '\n\n[unused-reading-position-reference]: https://example.com/unused\n\n',
       'Summary advanced after the non-rendering reference.'
@@ -393,22 +429,41 @@ test.describe('Notebook AI Assistant conversations over REST and WebSocket', () 
     await expect(loadImage).toBeAttached();
     await expect(image).toHaveCount(0);
     await expect.poll(() => assistant.messages.evaluate(element => element.clientWidth)).toBeGreaterThan(anchor.width);
-    await expect.poll(() => passage.evaluate(element => element.getBoundingClientRect().height)).toBeLessThan(anchor.height);
-    const lineDrift = () =>
-      passage.evaluate((element, { character, offset }) => {
-        const range = document.createRange();
-        range.setStart(element.firstChild!, character);
-        range.setEnd(element.firstChild!, character + 1);
-        const viewport = element.closest('[aria-label="Conversation messages"]')!;
-        return Math.abs(range.getBoundingClientRect().top - viewport.getBoundingClientRect().top - offset);
-      }, anchor);
-    await expect.poll(lineDrift).toBeLessThanOrEqual(2);
+    await expect
+      .poll(() => passage.evaluate(element => element.getBoundingClientRect().height))
+      .toBeLessThan(anchor.height);
+    const lineDrift = (paragraph: typeof passage, character: number) =>
+      assistant.measurePassage(
+        paragraph,
+        ({ element, viewport, options: { character, offset } }) => {
+          const range = document.createRange();
+          range.setStart(element.lastChild!, character);
+          range.setEnd(element.lastChild!, character + 1);
+          const viewportTop = viewport.getBoundingClientRect().top;
+          return Math.abs(range.getBoundingClientRect().top - viewportTop - offset);
+        },
+        { character, offset: anchor.offset }
+      );
+    await passage.evaluate(element =>
+      Promise.all(
+        element
+          .closest('article')!
+          .getAnimations()
+          .map(animation => animation.finished)
+      )
+    );
+    await expect.poll(() => lineDrift(passage, anchor.character)).toBeLessThanOrEqual(2);
     await expect(jump).not.toBeVisible();
 
     await assistant.selectConversation('Notebook summary');
     const awayText = 'Americas: this answer text arrived while a different conversation was open.';
-    await sendWhileAway(`\n\n${awayText}`, 'Summary advanced after the new revenue paragraph.');
-    await expect.poll(lineDrift).toBeLessThanOrEqual(2);
+    await sendWhileAway(
+      `\n\n[${referenceId}]: https://example.com/report\n\n${awayText}`,
+      'Summary advanced after the new revenue paragraph.'
+    );
+    const reparsed = assistant.messages.getByText(`Report ${sections[7]}`, { exact: true });
+    await expect(reparsed.getByRole('link', { name: 'Report' })).toBeAttached();
+    await expect.poll(() => lineDrift(reparsed, anchor.character - reference.length)).toBeLessThanOrEqual(2);
     const paragraph = assistant.messages.getByText(awayText, { exact: true });
     await expect(paragraph).toBeAttached();
     await expect(paragraph).not.toBeInViewport();
@@ -426,20 +481,27 @@ test.describe('Notebook AI Assistant conversations over REST and WebSocket', () 
     expect(wire.historyRequests).toContainEqual({ conversationId: 'c1', cursor: null, limit: 50 });
     await expect(assistant.messages).not.toContainText('How did revenue change by region?');
 
-    const savedPassage = assistant.messages.getByText('Revenue increased in all three regions, led by Europe.', {
+    const beforePrepend = assistant.messages.getByText(
+      'Revenue increased in [Europe][europe], leading all three regions.',
+      { exact: true }
+    );
+    const savedPassage = assistant.messages.getByText('Revenue increased in Europe, leading all three regions.', {
       exact: true
     });
     const passageTop = () =>
-      savedPassage.evaluate(
-        element =>
-          element.getBoundingClientRect().top -
-          element.closest('[aria-label="Conversation messages"]')!.getBoundingClientRect().top
+      assistant.measurePassage(
+        savedPassage,
+        ({ element, viewport }) => element.getBoundingClientRect().top - viewport.getBoundingClientRect().top,
+        undefined
       );
-    const originalTop = await savedPassage.evaluate(element => {
-      const viewport = element.closest('[aria-label="Conversation messages"]')!;
-      viewport.scrollTop = 0;
-      return element.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
-    });
+    const originalTop = await assistant.measurePassage(
+      beforePrepend,
+      ({ element, viewport }) => {
+        viewport.scrollTop = 0;
+        return element.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+      },
+      undefined
+    );
 
     await expect
       .poll(() => wire.historyRequests)
@@ -449,7 +511,7 @@ test.describe('Notebook AI Assistant conversations over REST and WebSocket', () 
     const joinedAnswer = assistant.messages.getByRole('article', { name: 'Assistant answer', exact: true }).filter({
       hasText: 'I checked the regional revenue paragraph.'
     });
-    await expect(joinedAnswer).toContainText('Revenue increased in all three regions, led by Europe.');
+    await expect(joinedAnswer.getByRole('link', { name: 'Europe', exact: true })).toBeAttached();
     await expect.poll(async () => Math.abs((await passageTop()) - originalTop)).toBeLessThanOrEqual(1);
     await expect(page.getByRole('button', { name: 'Jump to latest', exact: true })).not.toBeVisible();
     await expect(assistant.messages.getByRole('article', { name: 'Assistant answer', exact: true })).toHaveCount(2);
