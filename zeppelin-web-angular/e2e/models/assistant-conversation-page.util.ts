@@ -79,14 +79,18 @@ const revenueHistory = (): RawMessage[] => {
   return [
     message('c1-user-1', 'user', 'How did revenue change by region?'),
     {
-      ...message('c1-answer-1a', 'assistant', 'I checked the regional revenue paragraph.'),
+      ...message(
+        'c1-answer-1a',
+        'assistant',
+        'I checked the regional revenue paragraph.\n\n[europe]: https://example.com/europe'
+      ),
       toolCalls
     },
     ...toolCalls.map(call => ({
       ...message(`${call.id}-result`, 'tool', 'Regional revenue data.'),
       toolCallId: call.id
     })),
-    message('c1-answer-1b', 'assistant', 'Revenue increased in all three regions, led by Europe.'),
+    message('c1-answer-1b', 'assistant', 'Revenue increased in [Europe][europe], leading all three regions.'),
     message('c1-user-2', 'user', 'Which region should we investigate next?'),
     message(
       'c1-answer-2',

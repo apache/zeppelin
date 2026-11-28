@@ -11,10 +11,9 @@
  */
 
 import { useMemo } from 'react';
-import { answerText } from '@/entities/assistant/model/messageHistory';
 import { AssistantAnswer } from '@/entities/assistant/ui/AssistantAnswer';
 import { AssistantMessageItem } from '@/entities/assistant/ui/AssistantMessageItem';
-import type { AssistantAnswerView, AssistantContentRenderer } from '@/entities/assistant/ui/answerView';
+import type { AssistantContentRenderer } from '@/entities/assistant/ui/answerView';
 import { note } from '@/shared/ui/assistant-theme/AssistantScope.css';
 import { useConversationScroll } from '../lib/useConversationScroll';
 import type { AssistantPanelEntry } from '../model/assistantPanelState';
@@ -28,12 +27,6 @@ interface ConversationMessagesProps {
   onRetry?: () => void;
   renderAnswer?: AssistantContentRenderer;
 }
-
-const viewText = (view: AssistantAnswerView) => {
-  if (view.status === 'done') return answerText(view.message);
-  if ('content' in view) return view.content;
-  return undefined;
-};
 
 export const ConversationMessages = ({
   scope,
@@ -73,48 +66,11 @@ export const ConversationMessages = ({
     return items;
   }, [messages, messageKeys, localAnswerViews, answer, answerKey, onRetry, renderAnswer]);
 
-  const completedMessage = answer?.status === 'done' ? answer.message : undefined;
-  const rowSegments = useMemo(() => {
-    const segments = new Map<string, readonly { id: string }[]>();
-    for (const message of messages) {
-      if (message.role === 'assistant') segments.set(messageKeys.get(message.id) ?? message.id, message.segments);
-    }
-
-    if (answerKey && completedMessage) segments.set(answerKey, completedMessage.segments);
-    return segments;
-  }, [messages, messageKeys, answerKey, completedMessage]);
-
-  const latestAnswer = useMemo(() => {
-    // Trailing whitespace does not add a new passage to read.
-    const activeText = answer && viewText(answer)?.trimEnd();
-    if (answerKey && activeText) {
-      return { key: answerKey, text: activeText, firstSegment: completedMessage?.segments[0]?.id };
-    }
-
-    for (let index = messages.length - 1; index >= 0; index--) {
-      const message = messages[index];
-      if (message.role !== 'assistant') continue;
-
-      const view = localAnswerViews.get(message.id) ?? { status: 'done', message };
-      const text = viewText(view)?.trimEnd();
-      if (text) {
-        return { key: messageKeys.get(message.id) ?? message.id, text, firstSegment: message.segments[0]?.id };
-      }
-    }
-    return undefined;
-  }, [answer, answerKey, completedMessage, localAnswerViews, messageKeys, messages]);
-
-  const { viewport, content, onScroll, jumpAvailable, jumpToLatest } = useConversationScroll({
+  const { viewport, content, onScroll, jumpAvailable, jumpToLatest } = useConversationScroll(entry, {
     scope,
-    conversationKey: entry.key,
-    rowSegments,
-    latestAnswer,
-    renderedRows: messageItems,
-    renderAnswer,
-    loadingEarlier: entry.loadingEarlier,
-    phase: entry.phase,
     visible,
-    loadEarlier
+    loadEarlier,
+    renderAnswer
   });
   const noMessages = messages.length === 0 && !answer;
 

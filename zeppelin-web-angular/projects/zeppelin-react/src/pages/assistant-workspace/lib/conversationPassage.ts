@@ -17,16 +17,20 @@ interface RowOffset {
   offset: number;
 }
 
+type BlockPoint = { kind: 'block-start'; offset: number } | { kind: 'character'; character: number; offset: number };
+
+interface BlockAnchor {
+  text: string;
+  ordinal: number;
+  blockCount: number;
+  tag: string;
+  firstSegment?: string;
+  point: BlockPoint;
+}
+
 export interface ReadingAnchor {
   row: RowOffset;
-  block?: {
-    text: string;
-    index: number;
-    count: number;
-    firstSegment?: string;
-    offset: number;
-    character?: number;
-  };
+  block?: BlockAnchor;
   neighbors: RowOffset[];
 }
 
@@ -47,14 +51,13 @@ export interface RenderedPassage {
 const blockSelector =
   '[data-assistant-question], [data-assistant-content] :is(p, pre, table, li, h1, h2, h3, h4, h5, h6, blockquote)';
 
-export const readPassage = (root: HTMLElement): RenderedPassage => {
+const passageText = (root: HTMLElement, parts?: PassagePart[]) => {
   let text = '';
-  const parts: PassagePart[] = [];
 
   const append = (node: PassagePart['node'], value: string) => {
     const start = text.length;
     text += value;
-    parts.push({ node, start, end: text.length });
+    parts?.push({ node, start, end: text.length });
   };
   const read = (parent: HTMLElement) => {
     for (let node = parent.firstChild; node; node = node.nextSibling) {
@@ -75,6 +78,12 @@ export const readPassage = (root: HTMLElement): RenderedPassage => {
     }
   };
   read(root);
+  return text;
+};
+
+export const readPassage = (root: HTMLElement): RenderedPassage => {
+  const parts: PassagePart[] = [];
+  const text = passageText(root, parts);
   return { text, parts };
 };
 
@@ -107,7 +116,7 @@ const firstVisibleCharacter = (passage: RenderedPassage, top: number) => {
 };
 
 const characterTop = (passage: RenderedPassage, character: number) => {
-  const part = passage.parts.find(({ end }) => character < end);
+  const part = passage.parts.find(({ start, end }) => start <= character && character < end);
   if (!part) return undefined;
   const { node, start } = part;
   return node instanceof Text
@@ -144,6 +153,25 @@ export const getMessageRow = (stack: HTMLElement, key: string) => {
 export const wasPrepended = (rows: ConversationRowSegments, key: string, firstSegment?: string) =>
   firstSegment !== undefined && (rows.get(key)?.findIndex(segment => segment.id === firstSegment) ?? -1) > 0;
 
+const rowOffsets = (row: HTMLElement, key: string, top: number, rowTop: number) => {
+  const neighbors: RowOffset[] = [];
+  for (const neighbor of [row.nextElementSibling, row.previousElementSibling]) {
+    if (neighbor instanceof HTMLElement && neighbor.dataset.messageKey !== undefined) {
+      neighbors.push({ key: neighbor.dataset.messageKey, offset: neighbor.getBoundingClientRect().top - top });
+    }
+  }
+  return { row: { key, offset: rowTop - top }, neighbors };
+};
+
+export const refreshAnchorFallbacks = (
+  viewport: HTMLElement,
+  row: HTMLElement,
+  anchor: ReadingAnchor
+): ReadingAnchor => ({
+  ...anchor,
+  ...rowOffsets(row, anchor.row.key, viewport.getBoundingClientRect().top, row.getBoundingClientRect().top)
+});
+
 export const captureAnchor = (
   viewport: HTMLElement,
   stack: HTMLElement,
@@ -158,29 +186,25 @@ export const captureAnchor = (
     if (bounds.bottom <= top || bounds.top >= bottom) continue;
 
     const key = row.dataset.messageKey;
-    const neighbors: RowOffset[] = [];
-    for (const neighbor of [row.nextElementSibling, row.previousElementSibling]) {
-      if (neighbor instanceof HTMLElement && neighbor.dataset.messageKey !== undefined) {
-        neighbors.push({ key: neighbor.dataset.messageKey, offset: neighbor.getBoundingClientRect().top - top });
-      }
-    }
-
-    const anchor: ReadingAnchor = { row: { key, offset: bounds.top - top }, neighbors };
+    const anchor: ReadingAnchor = rowOffsets(row, key, top, bounds.top);
     const blocks = row.querySelectorAll<HTMLElement>(blockSelector);
     for (let index = 0; index < blocks.length; index++) {
       const block = blocks[index];
       const rect = block.getBoundingClientRect();
       if (rect.bottom <= top || rect.top >= bottom) continue;
 
-      const passage = readPassage(block);
-      const point = rect.top < top ? firstVisibleCharacter(passage, top) : undefined;
+      const parts: PassagePart[] | undefined = rect.top < top ? [] : undefined;
+      const text = passageText(block, parts);
+      const point = parts && firstVisibleCharacter({ text, parts }, top);
       anchor.block = {
-        text: passage.text,
-        index,
-        count: blocks.length,
+        text,
+        ordinal: index,
+        blockCount: blocks.length,
+        tag: block.tagName,
         firstSegment: rows.get(key)?.[0]?.id,
-        offset: point?.offset ?? rect.top - top,
-        character: point?.character
+        point: point
+          ? { kind: 'character', character: point.character, offset: point.offset }
+          : { kind: 'block-start', offset: rect.top - top }
       };
       break;
     }
@@ -189,58 +213,148 @@ export const captureAnchor = (
   return undefined;
 };
 
-const locateBlock = (
-  row: HTMLElement,
-  key: string,
-  block: NonNullable<ReadingAnchor['block']>,
-  rows: ConversationRowSegments
-) => {
-  const blocks = row.querySelectorAll<HTMLElement>(blockSelector);
-  const prepended = wasPrepended(rows, key, block.firstSegment);
-  // Prefer the shifted index, which also distinguishes repeated paragraphs after a prepend.
-  const shift = prepended ? blocks.length - block.count : 0;
-  const index = block.index + shift;
-  const indexed = blocks[index];
-  if (indexed) {
-    const passage = readPassage(indexed);
-    if (passage.text.startsWith(block.text)) return { target: indexed, passage, index, count: blocks.length };
+const PASSAGE_CONTEXT_LENGTH = 24;
+const MIN_PASSAGE_CONTEXT = 8;
+
+const remapCharacter = (before: string, after: string, character: number): number | undefined => {
+  if (after.startsWith(before)) return character;
+
+  let prefix = 0;
+  const sharedLength = Math.min(before.length, after.length);
+  while (prefix < sharedLength && before[prefix] === after[prefix]) prefix++;
+  if (prefix >= MIN_PASSAGE_CONTEXT && character < prefix) return character;
+
+  let suffix = 0;
+  while (suffix < sharedLength - prefix && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) {
+    suffix++;
   }
-  for (let next = 0; next < blocks.length; next++) {
-    if (next === index) continue;
-    const target = blocks[next];
-    const passage = readPassage(target);
-    if (passage.text === block.text) return { target, passage, index: next, count: blocks.length };
+  if (suffix >= MIN_PASSAGE_CONTEXT && character >= before.length - suffix) {
+    return character + after.length - before.length;
   }
-  return undefined;
+  // A reparse and an append can occur together. Look for surviving text around
+  // the saved character rather than treating the whole middle as replaced.
+  const contextSize = Math.min(PASSAGE_CONTEXT_LENGTH, before.length);
+  if (contextSize < MIN_PASSAGE_CONTEXT) return undefined;
+  const starts = [
+    Math.max(0, Math.min(character - Math.floor(contextSize / 2), before.length - contextSize)),
+    Math.max(0, character - contextSize + 1),
+    Math.min(character, before.length - contextSize)
+  ];
+  let mapped: number | undefined;
+  for (const start of starts) {
+    const context = before.slice(start, start + contextSize);
+    if (!context.trim()) continue;
+    const at = after.indexOf(context);
+    if (at < 0 || after.indexOf(context, at + 1) >= 0) continue;
+    const candidate = at + character - start;
+    if (mapped !== undefined && mapped !== candidate) return undefined;
+    mapped = candidate;
+  }
+  return mapped;
 };
 
-export const anchorDrift = (
+const locateBlock = (row: HTMLElement, block: BlockAnchor, prepended: boolean) => {
+  const blocks = row.querySelectorAll<HTMLElement>(blockSelector);
+  const blockCount = blocks.length;
+  // Prefer the shifted ordinal to distinguish repeated paragraphs after a prepend.
+  const ordinal = block.ordinal + (prepended ? blockCount - block.blockCount : 0);
+  const candidate = blocks[ordinal];
+  const candidateText = candidate && passageText(candidate);
+  const sameStructure = !prepended && blockCount === block.blockCount && candidate?.tagName === block.tag;
+  const { point, text } = block;
+
+  if (
+    candidate &&
+    candidateText &&
+    (candidateText === text ||
+      (text && (sameStructure || text.length >= MIN_PASSAGE_CONTEXT) && candidateText.startsWith(text)))
+  ) {
+    return { target: candidate, text: candidateText, ordinal, blockCount, point };
+  }
+
+  let exactMatch: { target: HTMLElement; ordinal: number } | undefined;
+  for (let next = 0; next < blockCount; next++) {
+    if (next === ordinal || !text || passageText(blocks[next]) !== text) continue;
+    if (exactMatch) return undefined;
+    exactMatch = { target: blocks[next], ordinal: next };
+  }
+  if (exactMatch) return { ...exactMatch, text, blockCount, point };
+
+  // A candidate with a different rendering still needs surviving text evidence.
+  if (!candidate || !candidateText || candidate.tagName !== block.tag) return undefined;
+  if (point.kind === 'block-start') {
+    const context = text.trim().slice(-PASSAGE_CONTEXT_LENGTH);
+    if (context.length < MIN_PASSAGE_CONTEXT || !candidateText.endsWith(context)) return undefined;
+    return { target: candidate, text: candidateText, ordinal, blockCount, point };
+  }
+
+  const character = remapCharacter(text, candidateText, point.character);
+  if (character === undefined) return undefined;
+  return {
+    target: candidate,
+    text: candidateText,
+    ordinal,
+    blockCount,
+    point: character === point.character ? point : { ...point, character }
+  };
+};
+
+interface BlockResolution {
+  drift: number;
+  block: BlockAnchor;
+}
+
+const resolveBlockAnchor = (
+  row: HTMLElement,
+  block: BlockAnchor,
+  segments: readonly { id: string }[] | undefined,
+  viewportTop: number
+): BlockResolution | undefined => {
+  const prepended =
+    block.firstSegment !== undefined && (segments?.findIndex(({ id }) => id === block.firstSegment) ?? -1) > 0;
+  const match = locateBlock(row, block, prepended);
+  if (!match) return undefined;
+
+  const { target, text, ordinal, blockCount, point } = match;
+  const targetTop =
+    point.kind === 'character'
+      ? characterTop(readPassage(target), point.character)
+      : target.getBoundingClientRect().top;
+  if (targetTop === undefined) return undefined;
+
+  return {
+    drift: targetTop - viewportTop - point.offset,
+    block: { text, ordinal, blockCount, tag: target.tagName, point, firstSegment: segments?.[0]?.id }
+  };
+};
+
+interface ReadingAnchorResolution {
+  kind: 'block' | 'row';
+  drift: number;
+  anchor: ReadingAnchor;
+}
+
+export const resolveReadingAnchor = (
   viewport: HTMLElement,
   stack: HTMLElement,
   anchor: ReadingAnchor,
   row: HTMLElement | undefined,
   rows: ConversationRowSegments
-) => {
+): ReadingAnchorResolution | undefined => {
   const top = viewport.getBoundingClientRect().top;
-  const { key, offset } = anchor.row;
-  if (row) {
-    const { block } = anchor;
-    if (block) {
-      const match = locateBlock(row, key, block, rows);
-      if (match) {
-        const { target, passage, index, count } = match;
-        const character = block.character === undefined ? undefined : characterTop(passage, block.character);
-        block.index = index;
-        block.count = count;
-        block.firstSegment = rows.get(key)?.[0]?.id;
-        return (character ?? target.getBoundingClientRect().top) - top - block.offset;
-      }
+  if (row && anchor.block) {
+    const resolved = resolveBlockAnchor(row, anchor.block, rows.get(anchor.row.key), top);
+    if (resolved) {
+      return { kind: 'block', drift: resolved.drift, anchor: { ...anchor, block: resolved.block } };
     }
-    return row.getBoundingClientRect().top - top - offset;
   }
-  for (const neighbor of anchor.neighbors) {
-    const target = getMessageRow(stack, neighbor.key);
-    if (target) return target.getBoundingClientRect().top - top - neighbor.offset;
+  if (row) {
+    return { kind: 'row', drift: row.getBoundingClientRect().top - top - anchor.row.offset, anchor };
   }
-  return 0;
+
+  for (const { key, offset } of anchor.neighbors) {
+    const neighbor = getMessageRow(stack, key);
+    if (neighbor) return { kind: 'row', drift: neighbor.getBoundingClientRect().top - top - offset, anchor };
+  }
+  return undefined;
 };
