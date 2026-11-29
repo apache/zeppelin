@@ -42,6 +42,7 @@ import org.apache.zeppelin.display.AngularObject;
 import org.apache.zeppelin.display.AngularObjectRegistry;
 import org.apache.zeppelin.interpreter.InterpreterResult;
 import org.apache.zeppelin.interpreter.InterpreterSetting;
+import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.interpreter.thrift.InterpreterCompletion;
 import org.apache.zeppelin.notebook.Note;
 import org.apache.zeppelin.notebook.NoteInfo;
@@ -1411,57 +1412,37 @@ public class NotebookService {
                                   String varName, Object varValue,
                                   ServiceContext context,
                                   ServiceCallback<AngularObject> callback) throws IOException {
-
-    String user = context.getAutheInfo().getUser();
-    AngularObject ao = null;
-    boolean global = false;
-    // propagate change to (Remote) AngularObjectRegistry
-    List<InterpreterSetting> settings = notebook.processNote(noteId,
-      note -> {
-        if (note == null) {
-          return Collections.emptyList();
-        } else {
-          return note.getBindedInterpreterSettings(new ArrayList<>(context.getUserAndRoles()));
-        }
-      });
-    for (InterpreterSetting setting : settings) {
-      if (setting.getInterpreterGroup(user, noteId) == null) {
-        continue;
-      }
-      if (interpreterGroupId.equals(setting.getInterpreterGroup(user, noteId)
-          .getId())) {
-        AngularObjectRegistry angularObjectRegistry =
-            setting.getInterpreterGroup(user, noteId).getAngularObjectRegistry();
-
-        // first trying to get local registry
-        ao = angularObjectRegistry.get(varName, noteId, paragraphId);
-        if (ao == null) {
-          // then try notebook scope registry
-          ao = angularObjectRegistry.get(varName, noteId, null);
-          if (ao == null) {
-            // then try global scope registry
-            ao = angularObjectRegistry.get(varName, null, null);
-            if (ao == null) {
-              LOGGER.warn("Object {} is not binded", varName);
-            } else {
-              // path from client -> server
-              ao.set(varValue, false);
-              global = true;
-            }
-          } else {
-            // path from client -> server
-            ao.set(varValue, false);
-            global = false;
-          }
-        } else {
-          ao.set(varValue, false);
-          global = false;
-        }
-        break;
-      }
+    if (StringUtils.isBlank(noteId)) {
+      callback.onFailure(new IllegalArgumentException("Target note required for Angular object writes"), context);
+      return;
+    }
+    if (!checkPermission(noteId, Permission.WRITER, Message.OP.ANGULAR_OBJECT_UPDATED, context,
+        callback)) {
+      return;
     }
 
-    callback.onSuccess(ao, context);
+    String user = context.getAutheInfo().getUser();
+    List<InterpreterSetting> settings = notebook.processNote(noteId,
+        note -> note == null ? Collections.emptyList()
+            : note.getBindedInterpreterSettings(new ArrayList<>(context.getUserAndRoles())));
+    for (InterpreterSetting setting : settings) {
+      ManagedInterpreterGroup group = setting.getInterpreterGroup(user, noteId);
+      if (group == null || !group.getId().equals(interpreterGroupId)) {
+        continue;
+      }
+      // A notebook ACL can authorize writes only within that notebook's scope.
+      AngularObjectRegistry registry = group.getAngularObjectRegistry();
+      AngularObject ao = registry.get(varName, noteId, paragraphId);
+      if (ao != null && noteId.equals(ao.getNoteId())
+          && StringUtils.equals(paragraphId, ao.getParagraphId())) {
+        ao.set(varValue, false);
+        callback.onSuccess(ao, context);
+        return;
+      }
+      break;
+    }
+
+    callback.onFailure(new IllegalArgumentException("Angular object not found in the requested note scope"), context);
   }
 
   public void patchParagraph(final String noteId, final String paragraphId, String patchText,

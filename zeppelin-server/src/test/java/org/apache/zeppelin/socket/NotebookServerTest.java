@@ -774,7 +774,7 @@ class NotebookServerTest extends AbstractTestRestApi {
       notebookServer.getConnectionManager().noteSocketMap.put("noteId", sockets);
 
       // When
-      notebookServer.angularObjectClientBind(conn, messageReceived);
+      notebookServer.angularObjectClientBind(conn, serviceContext("anonymous"), messageReceived);
 
       // Then
       verify(mdRegistry, never()).addAndNotifyRemoteProcess(varName, value, "noteId", null);
@@ -830,7 +830,7 @@ class NotebookServerTest extends AbstractTestRestApi {
       notebookServer.getConnectionManager().noteSocketMap.put("noteId", sockets);
 
       // When
-      notebookServer.angularObjectClientUnbind(conn, messageReceived);
+      notebookServer.angularObjectClientUnbind(conn, serviceContext("anonymous"), messageReceived);
 
       // Then
       verify(mdRegistry, never()).removeAndNotifyRemoteProcess(varName, "noteId", null);
