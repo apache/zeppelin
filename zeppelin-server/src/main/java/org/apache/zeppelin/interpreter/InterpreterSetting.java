@@ -681,7 +681,7 @@ public class InterpreterSetting {
     return option;
   }
 
-  public void setOption(InterpreterOption option) {
+  public synchronized void setOption(InterpreterOption option) {
     this.option = option;
   }
 

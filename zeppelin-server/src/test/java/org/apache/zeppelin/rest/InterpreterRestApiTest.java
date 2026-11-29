@@ -357,7 +357,10 @@ class InterpreterRestApiTest extends AbstractTestRestApi {
       for (InterpreterSetting setting : settings) {
         if (setting.getName().equals("md")) {
           // call restart interpreter API
-          CloseableHttpResponse put = httpPut("/interpreter/setting/restart/" + setting.getId(), "");
+          JsonObject request = new JsonObject();
+          request.addProperty("noteId", noteId);
+          CloseableHttpResponse put = httpPut("/interpreter/setting/restart/" + setting.getId(),
+              request.toString());
           assertThat("test interpreter restart:", put, isAllowed());
           put.close();
           break;
