@@ -1765,12 +1765,20 @@ public class NotebookServer implements AngularObjectRegistryListener,
         });
   }
 
-  private void listRevisionHistory(NotebookSocket conn,
-                                   ServiceContext context,
-                                   Message fromMessage) throws IOException {
+  void listRevisionHistory(NotebookSocket conn,
+                           ServiceContext context,
+                           Message fromMessage) throws IOException {
     String noteId = (String) fromMessage.get("noteId");
     getNotebookService().listRevisionHistory(noteId, context,
         new WebSocketServiceCallback<List<Revision>>(conn) {
+          @Override
+          public void onFailure(Exception ex, ServiceContext context) throws IOException {
+            // The client fetches history alongside the note, whose response reports denial.
+            if (!(ex instanceof ForbiddenException)) {
+              super.onFailure(ex, context);
+            }
+          }
+
           @Override
           public void onSuccess(List<Revision> revisions, ServiceContext context) throws IOException {
             super.onSuccess(revisions, context);

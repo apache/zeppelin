@@ -1090,25 +1090,21 @@ public class NotebookService {
       String noteId,
       ServiceContext context,
       ServiceCallback<List<NotebookRepoWithVersionControl.Revision>> callback) throws IOException {
-
-
-    List<NotebookRepoWithVersionControl.Revision> revisions = notebook.processNote(noteId,
+    return notebook.processNote(noteId,
       note -> {
         if (note == null) {
           callback.onFailure(new NoteNotFoundException(noteId), context);
           return null;
         }
-        // TODO(zjffdu) Disable checking permission for now, otherwise zeppelin will send 2 AUTH_INFO
-        // message to frontend when frontend try to get note without proper privilege.
-        //    if (!checkPermission(noteId, Permission.READER, Message.OP.LIST_REVISION_HISTORY, context,
-        //        callback)) {
-        //      return null;
-        //    }
-        return notebook.listRevisionHistory(noteId, note.getPath(), context.getAutheInfo());
+        if (!checkPermission(noteId, Permission.READER, Message.OP.LIST_REVISION_HISTORY, context,
+            callback)) {
+          return null;
+        }
+        List<NotebookRepoWithVersionControl.Revision> revisions =
+            notebook.listRevisionHistory(noteId, note.getPath(), context.getAutheInfo());
+        callback.onSuccess(revisions, context);
+        return revisions;
       });
-
-    callback.onSuccess(revisions, context);
-    return revisions;
   }
 
 
