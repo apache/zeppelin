@@ -40,6 +40,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class FileSystemNotebookRepoTest {
 
@@ -127,6 +128,46 @@ class FileSystemNotebookRepoTest {
     // delete folder
     hdfsNotebookRepo.remove("/folder2", authInfo);
     assertEquals(0, hdfsNotebookRepo.list(authInfo).size());
+  }
+
+  @Test
+  void testRejectsInvalidNotePaths() throws IOException {
+    Note note = new Note();
+    note.setZeppelinConfiguration(zConf);
+    note.setNoteParser(noteParser);
+    String originalPath = "/folder/note";
+    note.setPath(originalPath);
+    hdfsNotebookRepo.save(note, authInfo);
+
+    String invalidPath = "/" + notebookDir + originalPath;
+    String id = note.getId();
+    note.setPath(invalidPath);
+    assertThrows(IOException.class, () -> hdfsNotebookRepo.save(note, authInfo));
+    assertThrows(IOException.class, () -> hdfsNotebookRepo.get(id, invalidPath, authInfo));
+    assertThrows(IOException.class,
+        () -> hdfsNotebookRepo.move(id, invalidPath, "/renamed", authInfo));
+    assertThrows(IOException.class,
+        () -> hdfsNotebookRepo.move(id, originalPath, invalidPath, authInfo));
+    assertThrows(IOException.class, () -> hdfsNotebookRepo.remove(id, invalidPath, authInfo));
+
+    assertEquals(originalPath, hdfsNotebookRepo.list(authInfo).get(id).getPath());
+  }
+
+  @Test
+  void testRejectsInvalidFolderPaths() throws IOException {
+    Note note = new Note();
+    note.setZeppelinConfiguration(zConf);
+    note.setNoteParser(noteParser);
+    note.setPath("/folder/note");
+    hdfsNotebookRepo.save(note, authInfo);
+
+    String invalidPath = "/" + notebookDir + "/folder";
+    assertThrows(IOException.class, () -> hdfsNotebookRepo.move(invalidPath, "/renamed", authInfo));
+    assertThrows(IOException.class, () -> hdfsNotebookRepo.move("/folder", invalidPath, authInfo));
+    assertThrows(IOException.class, () -> hdfsNotebookRepo.remove(invalidPath, authInfo));
+    assertThrows(IOException.class, () -> hdfsNotebookRepo.remove("/", authInfo));
+
+    assertEquals(note.getPath(), hdfsNotebookRepo.list(authInfo).get(note.getId()).getPath());
   }
 
   @Test

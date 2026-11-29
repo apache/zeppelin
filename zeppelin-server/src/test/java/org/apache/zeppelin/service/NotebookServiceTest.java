@@ -824,6 +824,8 @@ class NotebookServiceTest {
     assertEquals("/Untitled Note", notebookService.normalizeNotePath(null));
     assertEquals("/my_note", notebookService.normalizeNotePath("my_note"));
     assertEquals("/my  note", notebookService.normalizeNotePath("my\r\nnote"));
+    assertThrows(IOException.class, () -> notebookService.normalizeNotePath("//folder/note"));
+    assertThrows(IOException.class, () -> notebookService.normalizeNotePath("/%2ffolder/note"));
 
     try {
       String longNoteName = StringUtils.join(
@@ -874,5 +876,22 @@ class NotebookServiceTest {
     assertEquals("/folder/subfolder", notebookService.normalizeFolderPath("/folder/subfolder"));
 
     assertThrows(IOException.class, () -> notebookService.normalizeFolderPath(null));
+    assertThrows(IOException.class, () -> notebookService.normalizeFolderPath("//folder"));
+  }
+
+  @Test
+  void testRemoveFolderRejectsNotebookRoot() throws IOException {
+    String noteId = notebook.createNote("/folder/note", context.getAutheInfo());
+    assertNull(notebookService.removeFolder("/", context, callback));
+    verify(callback).onFailure(any(IOException.class), eq(context));
+    assertTrue(notebook.containsNoteById(noteId));
+    assertFalse(notebook.processNote(noteId, Note::isRemoved));
+  }
+
+  @Test
+  void testImportRejectsInvalidNameFromJson() throws IOException {
+    assertNull(notebookService.importNote(null, "{\"name\":\"//folder/note\"}", context, callback));
+    verify(callback).onFailure(any(IOException.class), eq(context));
+    assertTrue(notebook.getNoteManager().getNotesInfo().isEmpty());
   }
 }

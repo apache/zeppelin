@@ -55,6 +55,7 @@ import org.apache.zeppelin.interpreter.InterpreterSettingManager;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.notebook.NoteManager.Folder;
 import org.apache.zeppelin.notebook.NoteManager.NoteNode;
+import org.apache.zeppelin.notebook.repo.NotebookPathValidator;
 import org.apache.zeppelin.notebook.repo.NotebookRepo;
 import org.apache.zeppelin.notebook.repo.NotebookRepoSync;
 import org.apache.zeppelin.notebook.repo.NotebookRepoWithVersionControl;
@@ -320,6 +321,7 @@ public class Notebook {
             new Note(notePath, defaultInterpreterGroup, replFactory, interpreterSettingManager,
                     paragraphJobListener, credentials, noteEventListeners, zConf,
                     notebookRepo.getNoteParser());
+    NotebookPathValidator.rejectTraversalSegments(note.getPath());
     noteManager.addNote(note, subject);
     // init noteMeta
     authorizationService.createNoteAuth(note.getId(), subject);
@@ -554,6 +556,7 @@ public class Notebook {
 
   public void moveNote(String noteId, String newNotePath, AuthenticationInfo subject) throws IOException {
     LOGGER.info("Move note {} to {}", noteId, newNotePath);
+    NotebookPathValidator.rejectTraversalSegments(newNotePath);
     noteManager.moveNote(noteId, newNotePath, subject);
   }
 
@@ -563,6 +566,11 @@ public class Notebook {
   }
 
   public void removeFolder(String folderPath, AuthenticationInfo subject) throws IOException {
+    NotebookPathValidator.requireAbsoluteFolderPath(folderPath);
+    if ("/".equals(folderPath)) {
+      throw new IOException("Cannot remove the notebook root");
+    }
+    NotebookPathValidator.rejectTraversalSegments(folderPath);
     LOGGER.info("Remove folder {}", folderPath);
     // Notes must be loaded and their remove listeners fired before the folder (and its
     // underlying repo storage) is deleted, otherwise the note content is no longer
