@@ -26,9 +26,11 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -66,6 +68,7 @@ import org.apache.zeppelin.notebook.exception.NotePathAlreadyExistsException;
 import org.apache.zeppelin.notebook.repo.NotebookRepo;
 import org.apache.zeppelin.notebook.repo.VFSNotebookRepo;
 import org.apache.zeppelin.notebook.scheduler.QuartzSchedulerService;
+import org.apache.zeppelin.notebook.scheduler.SchedulerService;
 import org.apache.zeppelin.search.LuceneSearch;
 import org.apache.zeppelin.search.SearchService;
 import org.apache.zeppelin.storage.ConfigStorage;
@@ -88,6 +91,8 @@ class NotebookServiceTest {
   private File confDir;
   private SearchService searchService;
   private Notebook notebook;
+  private AuthorizationService authorizationService;
+  private ZeppelinConfiguration zConf;
   private ServiceContext context =
       new ServiceContext(AuthenticationInfo.ANONYMOUS, new HashSet<>());
 
@@ -99,7 +104,7 @@ class NotebookServiceTest {
   @BeforeEach
   void setUp(TestInfo testInfo) throws Exception {
     notebookDir = Files.createTempDirectory("notebookDir").toAbsolutePath().toFile();
-    ZeppelinConfiguration zConf = ZeppelinConfiguration.load();
+    zConf = ZeppelinConfiguration.load();
     zConf.setProperty(ZeppelinConfiguration.ConfVars.ZEPPELIN_NOTEBOOK_DIR.getVarName(),
         notebookDir.getAbsolutePath());
     // enable cron for testNoteUpdate method
@@ -136,8 +141,7 @@ class NotebookServiceTest {
     when(mockInterpreterSetting.getStatus()).thenReturn(InterpreterSetting.Status.READY);
     Credentials credentials = new Credentials();
     NoteManager noteManager = new NoteManager(notebookRepo, zConf);
-    AuthorizationService authorizationService =
-        new AuthorizationService(noteManager, zConf, storage);
+    authorizationService = new AuthorizationService(noteManager, zConf, storage);
     notebook =
         new Notebook(
             zConf,
@@ -452,6 +456,15 @@ class NotebookServiceTest {
               verify(callback).onFailure(any(IllegalArgumentException.class), any(ServiceContext.class));
               return null;
             });
+    // reject a foreign execution identity even when the cron expression is armed later
+    reset(callback);
+    Map<String, Object> identityOnlyConfig = new HashMap<>();
+    identityOnlyConfig.put("isZeppelinNotebookCronEnable", true);
+    identityOnlyConfig.put("cronExecutingUser", "wrong_user");
+    identityOnlyConfig.put("cronExecutingRoles", "[\"test\"]");
+    notebookService.updateNote(
+        note1Id, "note_test_update", identityOnlyConfig, context, callback);
+    verify(callback).onFailure(any(IllegalArgumentException.class), eq(context));
     // disable cron
     reset(callback);
     updatedConfig.put("cron", null);
@@ -466,6 +479,25 @@ class NotebookServiceTest {
               verify(callback).onSuccess(any(Note.class), any(ServiceContext.class));
               return null;
             });
+  }
+
+  @Test
+  void testSetNoteRevisionRefreshesCron() throws IOException {
+    String noteId = notebookService.createNote(
+        "/revision/note", "test", true, context, callback);
+    Notebook notebookSpy = spy(notebook);
+    Note revisionNote = new Note();
+    doReturn(revisionNote).when(notebookSpy).setNoteRevision(
+        eq(noteId), eq("/revision/note"), eq("revision-id"), any(AuthenticationInfo.class));
+    SchedulerService schedulerService = mock(SchedulerService.class);
+    NotebookService service =
+        new NotebookService(notebookSpy, authorizationService, zConf, schedulerService);
+
+    reset(callback);
+    service.setNoteRevision(noteId, "revision-id", context, callback);
+
+    verify(schedulerService).refreshCron(noteId);
+    verify(callback).onSuccess(revisionNote, context);
   }
 
   @Test

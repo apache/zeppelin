@@ -32,6 +32,7 @@ import org.apache.zeppelin.interpreter.InterpreterSetting;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreter;
 import org.apache.zeppelin.notebook.repo.NotebookRepo;
 import org.apache.zeppelin.notebook.repo.NotebookRepoSettingsInfo;
+import org.apache.zeppelin.notebook.repo.NotebookRepoSync;
 import org.apache.zeppelin.notebook.repo.NotebookRepoWithVersionControl;
 import org.apache.zeppelin.notebook.repo.VFSNotebookRepo;
 import org.apache.zeppelin.notebook.scheduler.QuartzSchedulerService;
@@ -1025,6 +1026,10 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
 
     notebook.processNote(noteId,
       note -> {
+        note.getConfig().put("cron", "0 0/5 * * * ?");
+        note.getConfig().put("cronExecutingUser", "source-user");
+        note.getConfig().put("cronExecutingRoles", "[\"source-role\"]");
+        note.getConfig().put("releaseresource", true);
         final Paragraph p = note.addNewParagraph(AuthenticationInfo.ANONYMOUS);
         String simpleText = "hello world";
         p.setText(simpleText);
@@ -1048,6 +1053,10 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
             Paragraph p2 = importedNote.getParagraphs().get(0);
 
             // Test
+            assertFalse(importedNote.getConfig().containsKey("cron"));
+            assertFalse(importedNote.getConfig().containsKey("cronExecutingUser"));
+            assertFalse(importedNote.getConfig().containsKey("cronExecutingRoles"));
+            assertFalse(importedNote.getConfig().containsKey("releaseresource"));
             assertEquals(p.getId(), p2.getId());
             assertEquals(p.getText(), p2.getText());
             assertEquals(p.getReturn().message().get(0).getData(), p2.getReturn().message().get(0).getData());
@@ -1075,6 +1084,11 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
     String noteId = notebook.createNote("note1", anonymous);
     notebook.processNote(noteId,
       note -> {
+        note.getConfig().put("cron", "0 0/5 * * * ?");
+        note.getConfig().put("cronExecutingUser", "source-user");
+        note.getConfig().put("cronExecutingRoles", "[\"source-role\"]");
+        note.getConfig().put("releaseresource", true);
+        note.getConfig().put("looknfeel", "simple");
         final Paragraph p = note.addNewParagraph(AuthenticationInfo.ANONYMOUS);
         p.setText("hello world");
         try {
@@ -1094,6 +1108,11 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
         notebook.processNote(cloneNoteId,
           cloneNote -> {
             Paragraph cp = cloneNote.getParagraph(0);
+            assertFalse(cloneNote.getConfig().containsKey("cron"));
+            assertFalse(cloneNote.getConfig().containsKey("cronExecutingUser"));
+            assertFalse(cloneNote.getConfig().containsKey("cronExecutingRoles"));
+            assertFalse(cloneNote.getConfig().containsKey("releaseresource"));
+            assertEquals("simple", cloneNote.getConfig().get("looknfeel"));
             assertEquals(Status.READY, cp.getStatus());
             // Keep same ParagraphId
             assertEquals(cp.getId(), p.getId());
@@ -1116,6 +1135,37 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
     notebook.removeNote(noteId, anonymous);
     notebook.removeNote(cloneNoteId, anonymous);
     notebook.removeNote(cloneNote2Id, anonymous);
+  }
+
+  @Test
+  void testSetNoteRevisionRemovesCronConfigBeforeSaving() throws IOException {
+    NotebookRepoSync notebookRepo = mock(NotebookRepoSync.class);
+    NoteManager noteManager = mock(NoteManager.class);
+    Note revisionNote = new Note();
+    revisionNote.getConfig().put("cron", "0 0/5 * * * ?");
+    revisionNote.getConfig().put("cronExecutingUser", "source-user");
+    revisionNote.getConfig().put("cronExecutingRoles", "[\"source-role\"]");
+    revisionNote.getConfig().put("releaseresource", true);
+    revisionNote.getConfig().put("looknfeel", "simple");
+    AuthenticationInfo subject = new AuthenticationInfo("restoring-user");
+
+    when(notebookRepo.isRevisionSupportedInDefaultRepo()).thenReturn(true);
+    when(notebookRepo.get("note-id", "/note", "revision-id", subject))
+        .thenReturn(revisionNote);
+    Notebook revisionNotebook = new Notebook(zConf, authorizationService, notebookRepo,
+        noteManager, interpreterFactory, interpreterSettingManager, credentials, null);
+
+    Note restoredNote = revisionNotebook.setNoteRevision(
+        "note-id", "/note", "revision-id", subject);
+
+    assertFalse(restoredNote.getConfig().containsKey("cron"));
+    assertFalse(restoredNote.getConfig().containsKey("cronExecutingUser"));
+    assertFalse(restoredNote.getConfig().containsKey("cronExecutingRoles"));
+    assertFalse(restoredNote.getConfig().containsKey("releaseresource"));
+    assertEquals("simple", restoredNote.getConfig().get("looknfeel"));
+    verify(noteManager).saveNote(revisionNote, subject);
+    verify(notebookRepo, never()).setNoteRevision(
+        "note-id", "/note", "revision-id", subject);
   }
 
   @Test
