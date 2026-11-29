@@ -681,6 +681,53 @@ class NotebookServiceTest {
   }
 
   @Test
+  void testRunParagraphHonorsRunnerAndWriterPermissions() throws IOException {
+    String noteId = notebookService.createNote("/run_acl", "owner", true, context, callback);
+    authorizationService.setOwners(noteId, Collections.singleton("owner"));
+    authorizationService.setWriters(noteId, Collections.singleton("writer"));
+    authorizationService.setRunners(noteId, Collections.singleton("runner"));
+    Paragraph paragraph = notebook.processNote(noteId,
+      note -> {
+        Paragraph stored = note.getParagraph(0);
+        stored.setText("1+1");
+        stored.setTitle("Stored title");
+        stored.mergeConfig(Collections.singletonMap("colWidth", 6));
+        return stored;
+      });
+    ServiceContext runner = new ServiceContext(new AuthenticationInfo("runner"),
+        Collections.singleton("runner"));
+    Map<String, Object> runnerParams = Collections.singletonMap("name", "runner value");
+
+    reset(callback);
+    assertTrue(notebook.processNote(noteId,
+      note -> notebookService.runParagraph(note, paragraph.getId(), "Injected title",
+          "invalid_code", runnerParams, Collections.singletonMap("colWidth", 12), null,
+          false, true, runner, callback)));
+
+    assertEquals("1+1", paragraph.getText());
+    assertEquals("Stored title", paragraph.getTitle());
+    assertEquals(6, paragraph.getConfig().get("colWidth"));
+    assertEquals(runnerParams, paragraph.settings.getParams());
+    assertEquals(Code.SUCCESS, paragraph.getReturn().code());
+    assertEquals("succeed", paragraph.getReturn().message().get(0).getData());
+    verify(callback).onSuccess(paragraph, runner);
+
+    ServiceContext writer = new ServiceContext(new AuthenticationInfo("writer"),
+        Collections.singleton("writer"));
+    reset(callback);
+    assertTrue(notebook.processNote(noteId,
+      note -> notebookService.runParagraph(note, paragraph.getId(), "Writer title",
+          "invalid_code", Collections.emptyMap(), Collections.singletonMap("colWidth", 12), null,
+          false, true, writer, callback)));
+
+    assertEquals("invalid_code", paragraph.getText());
+    assertEquals("Writer title", paragraph.getTitle());
+    assertEquals(12, paragraph.getConfig().get("colWidth"));
+    assertEquals(Code.ERROR, paragraph.getReturn().code());
+    verify(callback).onSuccess(paragraph, writer);
+  }
+
+  @Test
   void testRunParagraphInPersonalizedModeDoesNotPolluteMasterParagraph() throws IOException {
     String note1Id = notebookService.createNote("/note_personalized", "test", true, context, callback);
     // make "admin" the note owner so that "user1" below is a non-owner

@@ -1077,6 +1077,42 @@ class NotebookServerTest extends AbstractTestRestApi {
   }
 
   @Test
+  void runnerDoesNotCreateParagraphWhenRunningLastParagraph() throws IOException {
+    String noteId = notebook.createNote("/runner-no-create", anonymous);
+    try {
+      authorizationService.setOwners(noteId, Collections.singleton("owner"));
+      authorizationService.setWriters(noteId, Collections.singleton("writer"));
+      authorizationService.setRunners(noteId, Collections.singleton("anonymous"));
+      String paragraphId = notebook.processNote(noteId,
+        note -> {
+          Paragraph paragraph = note.getParagraph(0);
+          paragraph.setText("%md stored");
+          return paragraph.getId();
+        });
+      NotebookSocket socket = createWebSocket();
+      notebookServer.onMessage(socket, new Message(OP.GET_NOTE).put("id", noteId).toJson());
+
+      notebookServer.onMessage(socket, new Message(OP.RUN_PARAGRAPH)
+          .put("id", paragraphId)
+          .put("paragraph", "%md injected")
+          .put("title", "Injected title")
+          .put("params", Collections.emptyMap())
+          .put("config", Collections.emptyMap())
+          .toJson());
+
+      notebook.processNote(noteId,
+        note -> {
+          assertEquals(1, note.getParagraphCount());
+          assertEquals("%md stored", note.getParagraph(paragraphId).getText());
+          assertNull(note.getParagraph(paragraphId).getTitle());
+          return null;
+        });
+    } finally {
+      notebook.removeNote(noteId, anonymous);
+    }
+  }
+
+  @Test
   void testGetParagraphList() throws IOException {
     String noteId = null;
 

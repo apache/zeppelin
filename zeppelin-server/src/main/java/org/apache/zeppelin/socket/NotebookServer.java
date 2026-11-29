@@ -1726,7 +1726,8 @@ public class NotebookServer implements AngularObjectRegistryListener,
               boolean isTheLastParagraph = p.getNote().isLastParagraph(paragraphId);
               if (!(StringUtils.isEmpty(p.getText()) ||
                 StringUtils.isEmpty(p.getScriptText())) &&
-                  isTheLastParagraph) {
+                  isTheLastParagraph &&
+                  authorizationService.isWriter(noteId, context.getUserAndRoles())) {
                 Paragraph newPara = p.getNote().addNewParagraph(p.getAuthenticationInfo());
                 broadcastNewParagraph(p.getNote(), newPara, fromMessage.msgId);
               }
