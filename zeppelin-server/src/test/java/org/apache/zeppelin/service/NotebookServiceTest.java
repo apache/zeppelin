@@ -28,9 +28,11 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -463,6 +465,15 @@ class NotebookServiceTest {
               verify(callback).onFailure(any(IllegalArgumentException.class), any(ServiceContext.class));
               return null;
             });
+    // reject a foreign execution identity even when the cron expression is armed later
+    reset(callback);
+    Map<String, Object> identityOnlyConfig = new HashMap<>();
+    identityOnlyConfig.put("isZeppelinNotebookCronEnable", true);
+    identityOnlyConfig.put("cronExecutingUser", "wrong_user");
+    identityOnlyConfig.put("cronExecutingRoles", "[\"test\"]");
+    notebookService.updateNote(
+        note1Id, "note_test_update", identityOnlyConfig, context, callback);
+    verify(callback).onFailure(any(IllegalArgumentException.class), eq(context));
     // disable cron
     reset(callback);
     updatedConfig.put("cron", null);
@@ -519,6 +530,25 @@ class NotebookServiceTest {
     config.remove("cron");
     service.updateNote(noteId, "note_test_cron", new HashMap<>(config), context, callback);
     verify(schedulerService).refreshCron(noteId);
+  }
+
+  @Test
+  void testSetNoteRevisionRefreshesCron() throws IOException {
+    String noteId = notebookService.createNote(
+        "/revision/note", "test", true, context, callback);
+    Notebook notebookSpy = spy(notebook);
+    Note revisionNote = new Note();
+    doReturn(revisionNote).when(notebookSpy).setNoteRevision(
+        eq(noteId), eq("/revision/note"), eq("revision-id"), any(AuthenticationInfo.class));
+    SchedulerService schedulerService = mock(SchedulerService.class);
+    NotebookService service =
+        new NotebookService(notebookSpy, authorizationService, zConf, schedulerService);
+
+    reset(callback);
+    service.setNoteRevision(noteId, "revision-id", context, callback);
+
+    verify(schedulerService).refreshCron(noteId);
+    verify(callback).onSuccess(revisionNote, context);
   }
 
   @Test
