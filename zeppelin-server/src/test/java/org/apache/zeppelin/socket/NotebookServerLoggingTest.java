@@ -40,17 +40,23 @@ class NotebookServerLoggingTest {
   @Test
   void testWebSocketTicketIsNotLoggedOnMessageFailure() {
     String principal = "ticket-log-test-" + UUID.randomUUID();
-    TicketContainer.Entry ticketEntry =
-        TicketContainer.instance.getTicketEntry(principal, Collections.emptySet());
-    String ticket = ticketEntry.getTicket();
+    String ticket = UUID.randomUUID().toString();
+    TicketContainer.Entry ticketEntry = mock(TicketContainer.Entry.class);
+    when(ticketEntry.getPrincipal()).thenReturn(principal);
+    when(ticketEntry.getTicket()).thenReturn(ticket);
+    when(ticketEntry.getRoles()).thenReturn(Collections.emptySet());
+    TicketContainer ticketContainer = mock(TicketContainer.class);
+    when(ticketContainer.authenticate(principal, ticket)).thenReturn(ticketEntry);
     String sensitivePayload = "sensitive-payload-" + UUID.randomUUID();
 
     ZeppelinConfiguration zConf = mock(ZeppelinConfiguration.class);
     when(zConf.isAnonymousAllowed()).thenReturn(true);
     NotebookServer notebookServer = new NotebookServer();
     notebookServer.setZeppelinConfiguration(zConf);
+    notebookServer.setTicketContainer(ticketContainer);
     NotebookSocket conn = mock(NotebookSocket.class);
     when(conn.getUser()).thenReturn(principal);
+    when(conn.acceptsTicket(ticketEntry)).thenReturn(true);
 
     Message message = new Message(OP.CONVERT_NOTE_NBFORMAT)
         .put("ticketCopy", ticket)
@@ -81,7 +87,6 @@ class NotebookServerLoggingTest {
       logger.setLevel(previousLevel);
       logger.setAdditivity(previousAdditivity);
       appender.close();
-      TicketContainer.instance.removeTicket(principal);
     }
   }
 

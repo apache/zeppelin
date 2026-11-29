@@ -17,42 +17,43 @@
 
 package org.apache.zeppelin.ticket;
 
-import java.util.Calendar;
-import java.util.HashSet;
-import java.util.Map;
+import com.google.common.base.Ticker;
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
+import java.io.Serializable;
+import java.util.Collections;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import org.apache.shiro.SecurityUtils;
+import org.apache.shiro.session.InvalidSessionException;
+import org.apache.shiro.session.Session;
+import org.apache.shiro.session.mgt.DefaultSessionKey;
+import org.apache.shiro.subject.Subject;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-/**
- * Very simple ticket container
- * No cleanup is done, since the same user accross different devices share the same ticket
- * The Map size is at most the number of different user names having access to a Zeppelin instance
- */
-
-
+/** Issues WebSocket credentials that are valid only for their issuing Shiro session. */
 public class TicketContainer {
-
-  private static final Logger LOGGER = LoggerFactory.getLogger(TicketContainer.class);
-
-  public static final Entry ANONYMOUS_ENTRY = new Entry("anonymous", "anonymous", new HashSet<>());
+  private static final String SESSION_TICKET = TicketContainer.class.getName() + ".ticket";
+  private static final long DEFAULT_TTL_MILLIS = TimeUnit.HOURS.toMillis(24);
+  public static final Entry ANONYMOUS_ENTRY =
+      new Entry("anonymous", "anonymous", Collections.emptySet(), null);
+  public static final TicketContainer instance = new TicketContainer(
+      Ticker.systemTicker(), DEFAULT_TTL_MILLIS,
+      sessionId -> SecurityUtils.getSecurityManager().getSession(new DefaultSessionKey(sessionId)));
 
   public static class Entry {
     private final String ticket;
     private final String principal;
     private final Set<String> roles;
+    private final Serializable sessionId;
 
-    // lastAccessTime still unused
-    public final long lastAccessTime;
-
-    Entry(String ticket, String principal, Set<String> roles) {
+    private Entry(String ticket, String principal, Set<String> roles, Serializable sessionId) {
       this.ticket = ticket;
       this.principal = principal;
-      this.roles = roles;
-      this.lastAccessTime = Calendar.getInstance().getTimeInMillis();
+      this.roles = Set.copyOf(roles);
+      this.sessionId = sessionId;
     }
 
     public String getTicket() {
@@ -68,78 +69,90 @@ public class TicketContainer {
     }
   }
 
-  private Map<String, Entry> sessions = new ConcurrentHashMap<>();
+  private final Cache<String, Entry> tickets;
+  private final Function<Serializable, Session> sessionResolver;
 
-  public static final TicketContainer instance = new TicketContainer();
-
-  /**
-   * For test use
-   * @param principal
-   * @param ticket
-   * @return true if ticket assigned to principal.
-   */
-  public boolean isValid(String principal, String ticket) {
-    if ("anonymous".equals(principal) && "anonymous".equals(ticket))
-      return true;
-    Entry entry = sessions.get(principal);
-    return entry != null && entry.ticket.equals(ticket);
+  TicketContainer(Ticker ticker, long ttlMillis,
+      Function<Serializable, Session> sessionResolver) {
+    if (ttlMillis <= 0) {
+      throw new IllegalArgumentException("Ticket lifetime must be positive");
+    }
+    tickets = CacheBuilder.newBuilder()
+        .expireAfterWrite(ttlMillis, TimeUnit.MILLISECONDS)
+        .ticker(ticker)
+        .build();
+    this.sessionResolver = sessionResolver;
   }
 
-  /**
-   * get or create ticket for Websocket authentication assigned to authenticated shiro user
-   * For unathenticated user (anonymous), always return ticket value "anonymous"
-   * @param principal
-   * @return
-   */
-  public synchronized Entry getTicketEntry(String principal, Set<String> roles) {
-    Entry entry = sessions.get(principal);
-    if (entry == null) {
-      String ticket;
-      if (principal.equals("anonymous")) {
-        ticket = "anonymous";
-      } else {
-        ticket = UUID.randomUUID().toString();
+  public synchronized Entry issue(Subject subject, String principal, Set<String> roles) {
+    if (!subject.isAuthenticated()) {
+      return null;
+    }
+    try {
+      Session session = subject.getSession();
+      Set<String> currentRoles = roles == null ? Collections.emptySet() : Set.copyOf(roles);
+      String previousTicket = (String) session.getAttribute(SESSION_TICKET);
+      if (previousTicket != null) {
+        Entry previous = tickets.getIfPresent(previousTicket);
+        if (previous != null && Objects.equals(previous.sessionId, session.getId())
+            && previous.principal.equals(principal) && previous.roles.equals(currentRoles)) {
+          return previous;
+        }
+        tickets.invalidate(previousTicket);
       }
-      entry = new Entry(ticket, principal, roles);
-      sessions.put(principal, entry);
+
+      Entry entry = new Entry(UUID.randomUUID().toString(), principal, currentRoles,
+          session.getId());
+      session.setAttribute(SESSION_TICKET, entry.ticket);
+      tickets.put(entry.ticket, entry);
+      return entry;
+    } catch (InvalidSessionException e) {
+      return null;
     }
-    return entry;
   }
 
-  public synchronized String getTicket(String principal, Set<String> roles) {
-    Entry entry = sessions.get(principal);
-    String ticket;
-    if (entry == null) {
-      if (principal.equals("anonymous"))
-        ticket = "anonymous";
-      else
-        ticket = UUID.randomUUID().toString();
-    } else {
-      ticket = entry.ticket;
-    }
-    entry = new Entry(ticket, principal, roles);
-    sessions.put(principal, entry);
-    return ticket;
-  }
-
-  public Entry getTicketEntry(String ticket) {
-    if ("anonymous".equals(ticket)) {
+  public Entry authenticate(String principal, String ticket) {
+    if (ANONYMOUS_ENTRY.principal.equals(principal) && ANONYMOUS_ENTRY.ticket.equals(ticket)) {
       return ANONYMOUS_ENTRY;
     }
-    return sessions.get(ticket);
+    Entry entry = ticket == null ? null : tickets.getIfPresent(ticket);
+    if (entry == null || !entry.principal.equals(principal)) {
+      return null;
+    }
+    try {
+      if (isCurrent(entry)) {
+        return entry;
+      }
+    } catch (InvalidSessionException e) {
+      // The session may have stopped between the checks.
+    }
+    tickets.invalidate(ticket);
+    return null;
   }
 
-  /**
-   * Remove ticket from session cache.
-   * @param principal
-   */
-  public synchronized void removeTicket(String principal) {
+  private boolean isCurrent(Entry entry) {
+    Session session = sessionResolver.apply(entry.sessionId);
+    return session != null && tickets.getIfPresent(entry.ticket) == entry
+        && Objects.equals(entry.ticket, session.getAttribute(SESSION_TICKET));
+  }
+
+  public boolean canReplace(Entry previous, Entry replacement) {
+    return previous == replacement || previous != null && replacement != null
+        && previous.principal.equals(replacement.principal)
+        && Objects.equals(previous.sessionId, replacement.sessionId);
+  }
+
+  public synchronized void revoke(Subject subject) {
     try {
-      if (sessions.get(principal) != null) {
-        sessions.remove(principal);
+      Session session = subject.getSession(false);
+      if (session != null) {
+        Object ticket = session.removeAttribute(SESSION_TICKET);
+        if (ticket != null) {
+          tickets.invalidate(ticket);
+        }
       }
-    } catch (Exception e) {
-      LOGGER.error("Error removing ticket", e);
+    } catch (InvalidSessionException e) {
+      // An invalid Shiro session already makes its ticket unusable.
     }
   }
 }

@@ -30,7 +30,6 @@ import org.apache.log4j.Level;
 import org.apache.log4j.Logger;
 import org.apache.log4j.spi.LoggingEvent;
 import org.apache.zeppelin.MiniZeppelinServer;
-import org.apache.zeppelin.ticket.TicketContainer;
 import org.hamcrest.CoreMatchers;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -85,7 +84,6 @@ class SecurityRestApiTest extends AbstractTestRestApi {
   @Test
   void testLoginTicketIsNotLogged() throws IOException {
     String principal = "user1";
-    TicketContainer.instance.removeTicket(principal);
     TestAppender appender = new TestAppender();
     Logger logger = Logger.getLogger(LoginRestApi.class);
     Level previousLevel = logger.getLevel();
@@ -119,14 +117,12 @@ class SecurityRestApiTest extends AbstractTestRestApi {
       logger.setLevel(previousLevel);
       logger.setAdditivity(previousAdditivity);
       appender.close();
-      TicketContainer.instance.removeTicket(principal);
     }
   }
 
   @Test
   void testSecurityTicketIsNotLogged() throws IOException {
     String principal = "user2";
-    TicketContainer.instance.removeTicket(principal);
     TestAppender appender = new TestAppender();
     Logger logger = Logger.getLogger(SecurityRestApi.class);
     Level previousLevel = logger.getLevel();
@@ -152,7 +148,6 @@ class SecurityRestApiTest extends AbstractTestRestApi {
       logger.setLevel(previousLevel);
       logger.setAdditivity(previousAdditivity);
       appender.close();
-      TicketContainer.instance.removeTicket(principal);
     }
   }
 

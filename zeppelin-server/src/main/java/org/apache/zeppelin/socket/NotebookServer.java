@@ -166,6 +166,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
   private final Map<String, NotebookSocket> sessionIdNotebookSocketMap = Metrics.gaugeMapSize("zeppelin_session_id_notebook_sockets", Tags.empty(), new ConcurrentHashMap<>());
   private ConnectionManager connectionManager;
   private ZeppelinConfiguration zConf;
+  private TicketContainer ticketContainer = TicketContainer.instance;
   private Provider<Notebook> notebookProvider;
   private Provider<NoteParser> noteParser;
   private Provider<NotebookService> notebookServiceProvider;
@@ -182,6 +183,10 @@ public class NotebookServer implements AngularObjectRegistryListener,
   @Inject
   public void setZeppelinConfiguration(ZeppelinConfiguration zConf) {
     this.zConf = zConf;
+  }
+
+  void setTicketContainer(TicketContainer ticketContainer) {
+    this.ticketContainer = ticketContainer;
   }
 
   @Inject
@@ -404,6 +409,9 @@ public class NotebookServer implements AngularObjectRegistryListener,
   }
 
   public void onMessage(NotebookSocket conn, String msg) {
+    if (conn == null) {
+      return;
+    }
     Message receivedMessage = null;
     try {
       receivedMessage = deserializeMessage(msg);
@@ -414,29 +422,24 @@ public class NotebookServer implements AngularObjectRegistryListener,
       LOGGER.trace("WebSocket message processing started: operation={}, principal={}",
           receivedMessage.op, receivedMessage.principal);
 
-      TicketContainer.Entry ticketEntry = TicketContainer.instance.getTicketEntry(receivedMessage.principal);
-      if (ticketEntry == null || StringUtils.isEmpty(ticketEntry.getTicket())) {
-        LOGGER.debug("{} message: no ticket on file for principal {}",
+      TicketContainer.Entry ticketEntry =
+          ticketContainer.authenticate(receivedMessage.principal, receivedMessage.ticket);
+      if (ticketEntry == null || !conn.acceptsTicket(ticketEntry)) {
+        LOGGER.debug("{} message: invalid ticket for principal {}",
             receivedMessage.op, receivedMessage.principal);
-        return;
-      } else if (!ticketEntry.getTicket().equals(receivedMessage.ticket)) {
-        /* not to pollute logs, log instead of exception */
-        LOGGER.debug("{} message: ticket mismatch for principal {}",
-            receivedMessage.op, receivedMessage.principal);
-        if (!receivedMessage.op.equals(OP.PING)) {
-          conn.send(serializeMessage(new Message(OP.SESSION_LOGOUT).put("info",
-              "Your ticket is invalid possibly due to server restart. Please login again.")));
+        if (receivedMessage.op != OP.PING) {
+          conn.sendSessionLogout(serializeMessage(new Message(OP.SESSION_LOGOUT).put("info",
+              "Your WebSocket session has expired. Refresh the page or sign in again.")));
         }
-
         return;
       }
 
-      boolean allowAnonymous = zConf.isAnonymousAllowed();
-      if (!allowAnonymous && receivedMessage.principal.equals("anonymous")) {
+      if (!zConf.isAnonymousAllowed() && ticketEntry == TicketContainer.ANONYMOUS_ENTRY) {
         LOGGER.warn("Anonymous access not allowed.");
         return;
       }
 
+      conn.bindTicket(ticketEntry);
       if (Message.isDisabledForRunningNotes(receivedMessage.op)) {
         boolean noteRunning = getNotebook().processNote((String) receivedMessage.get("noteId"),
           note -> note != null && note.isRunning());

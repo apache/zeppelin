@@ -19,8 +19,10 @@ package org.apache.zeppelin.socket;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -30,11 +32,47 @@ import java.util.Collections;
 
 import jakarta.websocket.CloseReason;
 import jakarta.websocket.RemoteEndpoint;
+import jakarta.websocket.SendHandler;
 import jakarta.websocket.Session;
 
+import org.apache.zeppelin.ticket.TicketContainer;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 class NotebookSocketTest {
+  private final Session broadcastSession = mock(Session.class);
+  private final RemoteEndpoint.Async broadcastRemote = mock(RemoteEndpoint.Async.class);
+  private final TicketContainer tickets = mock(TicketContainer.class);
+  private final TicketContainer.Entry ticket = mock(TicketContainer.Entry.class);
+  private NotebookSocket socket;
+
+  @BeforeEach
+  void setUp() {
+    when(broadcastSession.getId()).thenReturn("websocket-session");
+    when(broadcastSession.getAsyncRemote()).thenReturn(broadcastRemote);
+    when(ticket.getPrincipal()).thenReturn("alice");
+    when(ticket.getTicket()).thenReturn("ticket");
+    socket = new NotebookSocket(broadcastSession, Collections.emptyMap(), tickets);
+    socket.bindTicket(ticket);
+  }
+
+  @Test
+  void dropsBroadcastAfterTicketBecomesInvalid() throws Exception {
+    when(tickets.authenticate("alice", "ticket")).thenReturn(null);
+
+    socket.send("sensitive update");
+
+    verify(broadcastRemote, never()).sendText(any(), any(SendHandler.class));
+  }
+
+  @Test
+  void sendsBroadcastWhileTicketRemainsValid() throws Exception {
+    when(tickets.authenticate("alice", "ticket")).thenReturn(ticket);
+
+    socket.send("update");
+
+    verify(broadcastRemote).sendText(eq("update"), any(SendHandler.class));
+  }
 
   @Test
   void sendPingWritesEmptyPingFrameToBasicRemote() throws IOException {
@@ -95,7 +133,8 @@ class NotebookSocketTest {
   void closeSwallowsIOException() throws IOException {
     Session session = mock(Session.class);
     when(session.getId()).thenReturn("session-5");
-    doThrow(new IOException("already closed")).when(session).close(any(CloseReason.class));
+    doThrow(new IOException("already closed"))
+        .when(session).close(any(CloseReason.class));
     NotebookSocket notebookSocket = new NotebookSocket(session, Collections.emptyMap());
 
     assertDoesNotThrow(() -> notebookSocket.close(
