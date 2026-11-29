@@ -25,6 +25,7 @@ import org.apache.zeppelin.common.SessionInfo;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.rest.exception.SessionNoteFoundException;
 import org.apache.zeppelin.server.JsonResponse;
+import org.apache.zeppelin.service.AuthenticationService;
 import org.apache.zeppelin.service.SessionManagerService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,7 +48,7 @@ import java.util.List;
 @Path("/session")
 @Produces("application/json")
 @Singleton
-public class SessionRestApi {
+public class SessionRestApi extends AbstractRestApi {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(SessionRestApi.class);
 
@@ -55,7 +56,8 @@ public class SessionRestApi {
 
   @Inject
   public SessionRestApi(Notebook notebook, InterpreterSettingManager interpreterSettingManager,
-      ZeppelinConfiguration zConf) {
+      ZeppelinConfiguration zConf, AuthenticationService authenticationService) {
+    super(authenticationService);
     this.sessionManagerService =
         new SessionManagerService(notebook, interpreterSettingManager, zConf);
   }
@@ -92,9 +94,11 @@ public class SessionRestApi {
    * @throws Exception
    */
   @POST
+  @ZeppelinApi
   public Response createSession(@QueryParam("interpreter") String interpreter) throws Exception {
     LOGGER.info("Create new session for interpreter: {}", interpreter);
-    SessionInfo sessionInfo = sessionManagerService.createSession(interpreter);
+    SessionInfo sessionInfo = sessionManagerService.createSession(interpreter,
+        getServiceContext().getAutheInfo());
     return new JsonResponse<>(Response.Status.OK, sessionInfo).build();
   }
 
