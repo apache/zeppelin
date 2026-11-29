@@ -17,14 +17,14 @@
 
 package org.apache.zeppelin.rest;
 
-import org.apache.commons.lang3.StringUtils;
 import org.apache.zeppelin.annotation.ZeppelinApi;
-import org.apache.zeppelin.interpreter.InterpreterSettingManager;
-import org.apache.zeppelin.notebook.Notebook;
 import org.apache.zeppelin.common.SessionInfo;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
+import org.apache.zeppelin.interpreter.InterpreterSettingManager;
+import org.apache.zeppelin.notebook.Notebook;
 import org.apache.zeppelin.rest.exception.SessionNoteFoundException;
 import org.apache.zeppelin.server.JsonResponse;
+import org.apache.zeppelin.service.AuthenticationService;
 import org.apache.zeppelin.service.SessionManagerService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,7 +47,7 @@ import java.util.List;
 @Path("/session")
 @Produces("application/json")
 @Singleton
-public class SessionRestApi {
+public class SessionRestApi extends AbstractRestApi {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(SessionRestApi.class);
 
@@ -55,32 +55,20 @@ public class SessionRestApi {
 
   @Inject
   public SessionRestApi(Notebook notebook, InterpreterSettingManager interpreterSettingManager,
-      ZeppelinConfiguration zConf) {
+      ZeppelinConfiguration zConf, AuthenticationService authenticationService) {
+    super(authenticationService);
     this.sessionManagerService =
         new SessionManagerService(notebook, interpreterSettingManager, zConf);
   }
 
   /**
-   * List all sessions when interpreter is not provided, otherwise only list all the sessions
-   * of this provided interpreter.
-   *
-   * @param interpreter
-   * @return
-   * @throws Exception
+   * List the caller's sessions, optionally filtered by interpreter.
    */
   @GET
-  public Response listSessions(@QueryParam("interpreter") String interpreter) throws Exception {
-    if (StringUtils.isBlank(interpreter)) {
-      LOGGER.info("List all sessions of all interpreters");
-    } else {
-      LOGGER.info("List all sessions for interpreter: {}", interpreter);
-    }
-    List<SessionInfo> sessionList = null;
-    if (StringUtils.isBlank(interpreter)) {
-      sessionList = sessionManagerService.listSessions();
-    } else {
-      sessionList = sessionManagerService.listSessions(interpreter);
-    }
+  @ZeppelinApi
+  public Response listSessions(@QueryParam("interpreter") String interpreter) {
+    List<SessionInfo> sessionList =
+        sessionManagerService.listSessions(interpreter, getServiceContext().getAutheInfo());
     return new JsonResponse<>(Response.Status.OK, sessionList).build();
   }
 
@@ -92,9 +80,11 @@ public class SessionRestApi {
    * @throws Exception
    */
   @POST
+  @ZeppelinApi
   public Response createSession(@QueryParam("interpreter") String interpreter) throws Exception {
     LOGGER.info("Create new session for interpreter: {}", interpreter);
-    SessionInfo sessionInfo = sessionManagerService.createSession(interpreter);
+    SessionInfo sessionInfo =
+        sessionManagerService.createSession(interpreter, getServiceContext().getAutheInfo());
     return new JsonResponse<>(Response.Status.OK, sessionInfo).build();
   }
 
@@ -106,14 +96,16 @@ public class SessionRestApi {
    */
   @DELETE
   @Path("{sessionId}")
+  @ZeppelinApi
   public Response stopSession(@PathParam("sessionId") String sessionId) {
-    LOGGER.info("Stop session: {}", sessionId);
     try {
-      sessionManagerService.stopSession(sessionId);
-      return new JsonResponse<>(Response.Status.OK, sessionId).build();
+      if (sessionManagerService.stopSession(sessionId, getServiceContext().getAutheInfo())) {
+        return new JsonResponse<>(Response.Status.OK, sessionId).build();
+      }
     } catch (Exception e) {
       return new JsonResponse<>(Response.Status.INTERNAL_SERVER_ERROR, e.getMessage()).build();
     }
+    throw new SessionNoteFoundException(sessionId);
   }
 
   /**
@@ -122,12 +114,12 @@ public class SessionRestApi {
   @GET
   @Path("{sessionId}")
   @ZeppelinApi
-  public Response getSession(@PathParam("sessionId") String sessionId) throws Exception {
-    SessionInfo sessionInfo = sessionManagerService.getSessionInfo(sessionId);
+  public Response getSession(@PathParam("sessionId") String sessionId) {
+    SessionInfo sessionInfo =
+        sessionManagerService.getSessionInfo(sessionId, getServiceContext().getAutheInfo());
     if (sessionInfo == null) {
       throw new SessionNoteFoundException(sessionId);
-    } else {
-      return new JsonResponse<>(Response.Status.OK, "", sessionInfo).build();
     }
+    return new JsonResponse<>(Response.Status.OK, "", sessionInfo).build();
   }
 }
