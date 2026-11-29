@@ -29,6 +29,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.vfs2.FileObject;
@@ -95,7 +96,7 @@ public class VFSNotebookRepo extends AbstractNotebookRepo {
     // Must to create rootNotebookFileObject each time when call method list, otherwise we can not
     // get the updated data under this folder.
     this.rootNotebookFileObject = fsManager.resolveFile(rootNotebookFileObject.getName().getURI());
-    return listFolder(rootNotebookFileObject);
+    return listFolder(rootNotebookFileObject, false);
   }
 
   /**
@@ -110,17 +111,18 @@ public class VFSNotebookRepo extends AbstractNotebookRepo {
     return rootUri;
   }
 
-  private Map<String, NoteInfo> listFolder(FileObject fileObject) throws IOException {
+  private Map<String, NoteInfo> listFolder(FileObject fileObject, boolean includeHidden)
+      throws IOException {
     Map<String, NoteInfo> noteInfos = new HashMap<>();
 
-    if (fileObject.getName().getBaseName().startsWith(".")) {
+    if (!includeHidden && fileObject.getName().getBaseName().startsWith(".")) {
       LOGGER.warn("Skip hidden item: {}", fileObject.getName());
       return noteInfos;
     }
 
     if (fileObject.isFolder()) {
       for (FileObject child : fileObject.getChildren()) {
-        noteInfos.putAll(listFolder(child));
+        noteInfos.putAll(listFolder(child, includeHidden));
       }
     } else {
       // getPath() drops the drive on Windows, so use getURI().
@@ -202,8 +204,8 @@ public class VFSNotebookRepo extends AbstractNotebookRepo {
   }
 
   @Override
-  public void move(String folderPath, String newFolderPath,
-                   AuthenticationInfo subject) throws IOException{
+  public synchronized void move(String folderPath, String newFolderPath,
+                                AuthenticationInfo subject) throws IOException {
     NotebookPathValidator.requireAbsoluteFolderPath(folderPath);
     NotebookPathValidator.requireAbsoluteFolderPath(newFolderPath);
 
@@ -212,9 +214,31 @@ public class VFSNotebookRepo extends AbstractNotebookRepo {
         folderPath.substring(1), NameScope.DESCENDENT);
     FileObject destFileObject = rootNotebookFileObject.resolveFile(
         newFolderPath.substring(1), NameScope.DESCENDENT);
+    validateFolderMove(folderPath, newFolderPath);
     // create parent folder first, otherwise move operation will fail
     destFileObject.getParent().createFolder();
     fileObject.moveTo(destFileObject);
+  }
+
+  @Override
+  public synchronized void validateFolderContents(String folderPath, Set<String> noteIds)
+      throws IOException {
+    NotebookPathValidator.requireAbsoluteFolderPath(folderPath);
+    FileObject source = rootNotebookFileObject.resolveFile(
+        folderPath.substring(1), NameScope.DESCENDENT);
+    if (source.exists() && !noteIds.containsAll(listFolder(source, true).keySet())) {
+      throw new IOException("Repository contents do not match the notebook folder: " + folderPath);
+    }
+  }
+
+  @Override
+  public synchronized void validateFolderMove(String folderPath, String newFolderPath)
+      throws IOException {
+    FileObject destFileObject = rootNotebookFileObject.resolveFile(
+        newFolderPath.substring(1), NameScope.DESCENDENT);
+    if (destFileObject.exists()) {
+      throw new IOException("Destination folder already exists: " + newFolderPath);
+    }
   }
 
   @Override
@@ -278,4 +302,3 @@ public class VFSNotebookRepo extends AbstractNotebookRepo {
     }
   }
 }
-

@@ -53,8 +53,6 @@ import org.apache.zeppelin.interpreter.InterpreterNotFoundException;
 import org.apache.zeppelin.interpreter.InterpreterSetting;
 import org.apache.zeppelin.interpreter.InterpreterSettingManager;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
-import org.apache.zeppelin.notebook.NoteManager.Folder;
-import org.apache.zeppelin.notebook.NoteManager.NoteNode;
 import org.apache.zeppelin.notebook.repo.NotebookRepo;
 import org.apache.zeppelin.notebook.repo.NotebookRepoSync;
 import org.apache.zeppelin.notebook.repo.NotebookRepoWithVersionControl;
@@ -320,9 +318,14 @@ public class Notebook {
             new Note(notePath, defaultInterpreterGroup, replFactory, interpreterSettingManager,
                     paragraphJobListener, credentials, noteEventListeners, zConf,
                     notebookRepo.getNoteParser());
-    noteManager.addNote(note, subject);
-    // init noteMeta
+    // Initialize ACLs before the note is visible to a folder operation.
     authorizationService.createNoteAuth(note.getId(), subject);
+    try {
+      noteManager.addNote(note, subject);
+    } catch (IOException e) {
+      authorizationService.removeNoteAuth(note.getId());
+      throw e;
+    }
     authorizationService.saveNoteAuth();
     if (save) {
       noteManager.saveNote(note, subject);
@@ -558,52 +561,67 @@ public class Notebook {
   }
 
   public void moveFolder(String folderPath, String newFolderPath, AuthenticationInfo subject) throws IOException {
+    moveFolder(folderPath, newFolderPath, subject, -1);
+  }
+
+  public void moveFolder(String folderPath, String newFolderPath, AuthenticationInfo subject,
+                         long expectedMetadataVersion) throws IOException {
     LOGGER.info("Move folder from {} to {}", folderPath, newFolderPath);
-    noteManager.moveFolder(folderPath, newFolderPath, subject);
+    noteManager.moveFolder(folderPath, newFolderPath, subject, expectedMetadataVersion);
   }
 
   public void removeFolder(String folderPath, AuthenticationInfo subject) throws IOException {
+    removeFolder(folderPath, subject, -1);
+  }
+
+  public void removeFolder(String folderPath, AuthenticationInfo subject,
+                           long expectedMetadataVersion) throws IOException {
     LOGGER.info("Remove folder {}", folderPath);
-    // Notes must be loaded and their remove listeners fired before the folder (and its
-    // underlying repo storage) is deleted, otherwise the note content is no longer
-    // available to run the same per-note cleanup as removeNote(String, AuthenticationInfo).
+    // Load notes before deleting storage so listeners can use the note contents after deletion.
     List<NoteInfo> noteInfos = noteManager.getNoteInfoRecursively(folderPath);
+    Map<String, Note> loadedNotes = new HashMap<>();
     for (NoteInfo noteInfo : noteInfos) {
       processNote(noteInfo.getId(),
         note -> {
           if (note != null) {
-            note.setRemoved(true);
-            authorizationService.removeNoteAuth(note.getId());
-            fireNoteRemoveEvent(note, subject);
-            if (zConf.isEventBusEnabled()) {
-              eventBus.post(new NoteRemovedEvent(note, subject));
-            }
+            loadedNotes.put(note.getId(), note);
           }
           return null;
         });
     }
-    noteManager.removeFolder(folderPath, subject);
+    List<NoteInfo> removedNoteInfos = noteManager.removeFolder(
+        folderPath, subject, expectedMetadataVersion, new ArrayList<>(loadedNotes.values()));
+    for (NoteInfo noteInfo : removedNoteInfos) {
+      authorizationService.removeNoteAuth(noteInfo.getId());
+    }
+    for (NoteInfo noteInfo : removedNoteInfos) {
+      Note note = loadedNotes.get(noteInfo.getId());
+      if (note != null) {
+        fireNoteRemoveEvent(note, subject);
+        if (zConf.isEventBusEnabled()) {
+          eventBus.post(new NoteRemovedEvent(note, subject));
+        }
+      }
+    }
   }
 
   public void emptyTrash(AuthenticationInfo subject) throws IOException {
+    emptyTrash(subject, -1);
+  }
+
+  public void emptyTrash(AuthenticationInfo subject, long expectedMetadataVersion)
+      throws IOException {
     LOGGER.info("Empty Trash");
-    removeFolder("/" + NoteManager.TRASH_FOLDER, subject);
+    removeFolder("/" + NoteManager.TRASH_FOLDER, subject, expectedMetadataVersion);
   }
 
   public void restoreAll(AuthenticationInfo subject) throws IOException {
-    NoteManager.Folder trash = noteManager.getTrashFolder();
-    // restore notes under trash folder
-    // If the value changes in the loop, a concurrent modification exception is thrown.
-    // Collector implementation of collect methods to maintain immutability.
-    List<NoteNode> notes = trash.getNotes().values().stream().collect(Collectors.toList());
-    for (NoteManager.NoteNode noteNode : notes) {
-      moveNote(noteNode.getNoteId(), noteNode.getNotePath().replace("/~Trash", ""), subject);
-    }
-    // restore folders under trash folder
-    List<Folder> folders = trash.getFolders().values().stream().collect(Collectors.toList());
-    for (NoteManager.Folder folder : folders) {
-      moveFolder(folder.getPath(), folder.getPath().replace("/~Trash", ""), subject);
-    }
+    restoreAll(subject, -1);
+  }
+
+  public void restoreAll(AuthenticationInfo subject, long expectedMetadataVersion)
+      throws IOException {
+    noteManager.restoreAllFromTrash(subject, expectedMetadataVersion);
   }
 
   public Revision checkpointNote(String noteId, String notePath, String checkpointMessage,

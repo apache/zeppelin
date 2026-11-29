@@ -130,6 +130,78 @@ class NoteManagerTest {
             "Note '/prod/note-1' existed");
   }
 
+  @Test
+  void testMoveFolderRejectsExistingDestination() throws IOException {
+    Note sourceNote = createNote("/source/note");
+    Note destinationNote = createNote("/Destination/private");
+    noteManager.saveNote(sourceNote);
+    noteManager.saveNote(destinationNote);
+
+    assertThrows(NotePathAlreadyExistsException.class,
+        () -> noteManager.moveFolder(
+            "/source", "/Destination", AuthenticationInfo.ANONYMOUS));
+
+    assertEquals("/source/note", noteManager.getNotesInfo().get(sourceNote.getId()));
+    assertEquals("/Destination/private",
+        noteManager.getNotesInfo().get(destinationNote.getId()));
+  }
+
+  @Test
+  void testMoveFolderRejectsStaleAuthorizationSnapshot() throws IOException {
+    Note sourceNote = createNote("/source/note");
+    noteManager.saveNote(sourceNote);
+    NoteManager.FolderSnapshot snapshot = noteManager.getFolderSnapshot("/source");
+
+    Note concurrentlyAddedNote = createNote("/source/private");
+    noteManager.saveNote(concurrentlyAddedNote);
+
+    assertThrows(IOException.class,
+        () -> noteManager.moveFolder(
+            "/source", "/destination", AuthenticationInfo.ANONYMOUS, snapshot.getVersion()));
+
+    assertEquals("/source/note", noteManager.getNotesInfo().get(sourceNote.getId()));
+    assertEquals("/source/private",
+        noteManager.getNotesInfo().get(concurrentlyAddedNote.getId()));
+  }
+
+  @Test
+  void testRemoveFolderRejectsStaleAuthorizationSnapshot() throws IOException {
+    Note sourceNote = createNote("/source/note");
+    noteManager.saveNote(sourceNote);
+    NoteManager.FolderSnapshot snapshot = noteManager.getFolderSnapshot("/source");
+
+    Note concurrentlyAddedNote = createNote("/source/private");
+    noteManager.saveNote(concurrentlyAddedNote);
+
+    assertThrows(IOException.class,
+        () -> noteManager.removeFolder(
+            "/source", AuthenticationInfo.ANONYMOUS, snapshot.getVersion(),
+            Collections.emptyList()));
+
+    assertEquals("/source/note", noteManager.getNotesInfo().get(sourceNote.getId()));
+    assertEquals("/source/private",
+        noteManager.getNotesInfo().get(concurrentlyAddedNote.getId()));
+  }
+
+  @Test
+  void testRestoreAllRejectsStaleAuthorizationSnapshot() throws IOException {
+    Note sourceNote = createNote("/source/note");
+    noteManager.saveNote(sourceNote);
+    noteManager.moveFolder("/source", "/~Trash/source", AuthenticationInfo.ANONYMOUS);
+    NoteManager.FolderSnapshot snapshot = noteManager.getFolderSnapshot("/~Trash");
+
+    Note concurrentlyAddedNote = createNote("/~Trash/source/private");
+    noteManager.saveNote(concurrentlyAddedNote);
+
+    assertThrows(IOException.class,
+        () -> noteManager.restoreAllFromTrash(
+            AuthenticationInfo.ANONYMOUS, snapshot.getVersion()));
+
+    assertEquals("/~Trash/source/note", noteManager.getNotesInfo().get(sourceNote.getId()));
+    assertEquals("/~Trash/source/private",
+        noteManager.getNotesInfo().get(concurrentlyAddedNote.getId()));
+  }
+
   private Note createNote(String notePath) {
     return new Note(notePath, "test", null, null, null, null, null, zConf, noteParser);
   }

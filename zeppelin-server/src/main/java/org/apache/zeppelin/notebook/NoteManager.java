@@ -21,10 +21,13 @@ package org.apache.zeppelin.notebook;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 import java.util.stream.Collectors;
@@ -69,6 +72,8 @@ public class NoteManager {
    * operations never observe a tree and a mapping that belong to different generations.
    */
   private volatile NoteTree noteTree;
+  // Guarded by this monitor along with all mutations that can change folder membership.
+  private long metadataVersion;
 
   @Inject
   public NoteManager(NotebookRepo notebookRepo, ZeppelinConfiguration zConf) throws IOException {
@@ -105,6 +110,10 @@ public class NoteManager {
     return this.noteTree.notesInfo;
   }
 
+  public synchronized FolderSnapshot getFolderSnapshot(String folderPath) throws IOException {
+    return new FolderSnapshot(metadataVersion, getNoteInfoRecursively(folderPath));
+  }
+
 
   /**
    * Rebuild the notebook metadata from the NotebookRepo. The new tree is built completely
@@ -113,8 +122,9 @@ public class NoteManager {
    *
    * @throws IOException
    */
-  public void reloadNotes() throws IOException {
+  public synchronized void reloadNotes() throws IOException {
     this.noteTree = buildNoteTree();
+    metadataVersion++;
   }
 
   /**
@@ -184,10 +194,14 @@ public class NoteManager {
    * @throws IOException
    */
   public void saveNote(Note note, AuthenticationInfo subject) throws IOException {
-    if (note.isRemoved()) {
-      LOGGER.warn("Try to save note: {} when it is removed", note.getId());
-    } else {
-      synchronized (this) {
+    synchronized (this) {
+      if (note.isRemoved()) {
+        LOGGER.warn("Try to save note: {} when it is removed", note.getId());
+      } else {
+        String previousPath = this.noteTree.notesInfo.get(note.getId());
+        if (!Objects.equals(previousPath, note.getPath())) {
+          metadataVersion++;
+        }
         addOrUpdateNoteNode(this.noteTree, new NoteInfo(note), false);
         noteCache.putNote(note);
         this.notebookRepo.save(note, subject);
@@ -195,11 +209,10 @@ public class NoteManager {
     }
   }
 
-  public void addNote(Note note, AuthenticationInfo subject) throws IOException {
-    synchronized (this) {
-      addOrUpdateNoteNode(this.noteTree, new NoteInfo(note), true);
-      noteCache.putNote(note);
-    }
+  public synchronized void addNote(Note note, AuthenticationInfo subject) throws IOException {
+    metadataVersion++;
+    addOrUpdateNoteNode(this.noteTree, new NoteInfo(note), true);
+    noteCache.putNote(note);
   }
 
   /**
@@ -222,6 +235,7 @@ public class NoteManager {
   public void removeNote(String noteId, AuthenticationInfo subject) throws IOException {
     synchronized (this) {
       NoteTree tree = this.noteTree;
+      metadataVersion++;
       String notePath = tree.notesInfo.remove(noteId);
       Folder folder = getOrCreateFolder(tree, getFolderName(notePath));
       folder.removeNote(getNoteName(notePath));
@@ -247,6 +261,7 @@ public class NoteManager {
       // move the old NoteNode from notePath to newNotePath
       notePath = tree.notesInfo.get(noteId);
       NoteNode noteNode = getNoteNode(tree, notePath);
+      metadataVersion++;
       noteNode.getParent().removeNote(getNoteName(notePath));
       noteNode.setNotePath(newNotePath);
       String newParent = getFolderName(newNotePath);
@@ -297,13 +312,25 @@ public class NoteManager {
   public void moveFolder(String folderPath,
                          String newFolderPath,
                          AuthenticationInfo subject) throws IOException {
-    synchronized (this) {
-      // update notebookrepo
-      this.notebookRepo.move(folderPath, newFolderPath, subject);
+    moveFolder(folderPath, newFolderPath, subject, -1);
+  }
 
-      // update filesystem tree
+  public void moveFolder(String folderPath,
+                         String newFolderPath,
+                         AuthenticationInfo subject,
+                         long expectedMetadataVersion) throws IOException {
+    synchronized (this) {
+      assertMetadataVersion(expectedMetadataVersion);
       NoteTree tree = this.noteTree;
       Folder folder = getFolder(tree, folderPath);
+      validateFolderContents(folder);
+      validateFolderMove(folder.getPath(), newFolderPath);
+      metadataVersion++;
+
+      // update notebookrepo
+      this.notebookRepo.move(folder.getPath(), newFolderPath, subject);
+
+      // update filesystem tree
       folder.getParent().removeFolder(folder.getName(), subject);
       Folder newFolder = getOrCreateFolder(tree, newFolderPath);
       newFolder.getParent().addFolder(newFolder.getName(), folder);
@@ -311,8 +338,29 @@ public class NoteManager {
       // update notesInfo
       for (NoteInfo noteInfo : folder.getNoteInfoRecursively()) {
         tree.notesInfo.put(noteInfo.getId(), noteInfo.getPath());
+        updateCachedNotePath(noteInfo.getId(), noteInfo.getPath());
       }
     }
+  }
+
+  private void validateFolderContents(Folder folder) throws IOException {
+    if (folder.getParent() == null) {
+      throw new IOException("Can not mutate the notebook root");
+    }
+    Set<String> noteIds = folder.getNoteInfoRecursively().stream()
+        .map(NoteInfo::getId)
+        .collect(Collectors.toSet());
+    notebookRepo.validateFolderContents(folder.getPath(), noteIds);
+  }
+
+  private void validateFolderMove(String folderPath, String newFolderPath) throws IOException {
+    if (folderPath.equals(newFolderPath) || newFolderPath.startsWith(folderPath + "/")) {
+      throw new IOException("Can not move folder " + folderPath + " to " + newFolderPath);
+    }
+    if (containsNote(newFolderPath) || containsFolder(newFolderPath)) {
+      throw new NotePathAlreadyExistsException("Path '" + newFolderPath + "' existed");
+    }
+    notebookRepo.validateFolderMove(folderPath, newFolderPath);
   }
 
   /**
@@ -334,24 +382,115 @@ public class NoteManager {
    * @return
    * @throws IOException
    */
-  public List<NoteInfo> removeFolder(String folderPath, AuthenticationInfo subject) throws IOException {
+  public synchronized List<NoteInfo> removeFolder(
+      String folderPath, AuthenticationInfo subject) throws IOException {
+    return removeFolder(folderPath, subject, -1, Collections.emptyList());
+  }
 
-    synchronized (this) {
-      // update notebookrepo
-      this.notebookRepo.remove(folderPath, subject);
+  public synchronized List<NoteInfo> removeFolder(
+      String folderPath,
+      AuthenticationInfo subject,
+      long expectedMetadataVersion,
+      List<Note> loadedNotes) throws IOException {
+    assertMetadataVersion(expectedMetadataVersion);
+    NoteTree tree = this.noteTree;
+    Folder folder = getFolder(tree, folderPath);
+    validateFolderContents(folder);
+    List<NoteInfo> noteInfos = folder.getNoteInfoRecursively();
 
-      // update filesystem tree
-      NoteTree tree = this.noteTree;
-      Folder folder = getFolder(tree, folderPath);
-      List<NoteInfo> noteInfos = folder.getParent().removeFolder(folder.getName(), subject);
+    this.notebookRepo.remove(folder.getPath(), subject);
+    metadataVersion++;
 
-      // update notesInfo and evict the deleted notes from the cache, mirroring removeNote
-      for (NoteInfo noteInfo : noteInfos) {
-        tree.notesInfo.remove(noteInfo.getId());
-        this.noteCache.removeNote(noteInfo.getId());
+    if (folder == tree.trash) {
+      folder.getNotes().clear();
+      folder.getFolders().clear();
+    } else {
+      folder.getParent().removeFolder(folder.getName(), subject);
+    }
+
+    for (Note note : loadedNotes) {
+      note.setRemoved(true);
+    }
+    for (NoteInfo noteInfo : noteInfos) {
+      tree.notesInfo.remove(noteInfo.getId());
+      Note cachedNote = this.noteCache.getNote(noteInfo.getId());
+      if (cachedNote != null) {
+        cachedNote.setRemoved(true);
       }
+      this.noteCache.removeNote(noteInfo.getId());
+    }
+    return noteInfos;
+  }
 
-      return noteInfos;
+  public synchronized void restoreAllFromTrash(
+      AuthenticationInfo subject, long expectedMetadataVersion) throws IOException {
+    assertMetadataVersion(expectedMetadataVersion);
+
+    NoteTree tree = this.noteTree;
+    List<NoteNode> notes = new ArrayList<>(tree.trash.getNotes().values());
+    List<Folder> folders = new ArrayList<>(tree.trash.getFolders().values());
+    Set<String> plannedDestinations = new HashSet<>();
+    String trashPrefix = "/" + TRASH_FOLDER;
+
+    for (NoteNode noteNode : notes) {
+      String destination = noteNode.getNotePath().substring(trashPrefix.length());
+      validateRestoreDestination(destination, plannedDestinations);
+    }
+    for (Folder folder : folders) {
+      String destination = folder.getPath().substring(trashPrefix.length());
+      validateRestoreDestination(destination, plannedDestinations);
+      validateFolderContents(folder);
+      validateFolderMove(folder.getPath(), destination);
+    }
+
+    if (!notes.isEmpty() || !folders.isEmpty()) {
+      metadataVersion++;
+    }
+
+    for (NoteNode noteNode : notes) {
+      String noteId = noteNode.getNoteId();
+      String oldPath = noteNode.getNotePath();
+      String newPath = oldPath.substring(trashPrefix.length());
+      notebookRepo.move(noteId, oldPath, newPath, subject);
+      noteNode.getParent().removeNote(getNoteName(oldPath));
+      noteNode.setNotePath(newPath);
+      getOrCreateFolder(tree, getFolderName(newPath)).addNoteNode(noteNode);
+      tree.notesInfo.put(noteId, newPath);
+      updateCachedNotePath(noteId, newPath);
+    }
+    for (Folder folder : folders) {
+      String oldPath = folder.getPath();
+      String newPath = oldPath.substring(trashPrefix.length());
+      notebookRepo.move(oldPath, newPath, subject);
+      folder.getParent().removeFolder(folder.getName(), subject);
+      Folder destination = getOrCreateFolder(tree, newPath);
+      destination.getParent().addFolder(destination.getName(), folder);
+      for (NoteInfo noteInfo : folder.getNoteInfoRecursively()) {
+        tree.notesInfo.put(noteInfo.getId(), noteInfo.getPath());
+        updateCachedNotePath(noteInfo.getId(), noteInfo.getPath());
+      }
+    }
+  }
+
+  private void validateRestoreDestination(String destination, Set<String> plannedDestinations)
+      throws IOException {
+    if (!plannedDestinations.add(destination)
+        || containsNote(destination)
+        || containsFolder(destination)) {
+      throw new NotePathAlreadyExistsException("Path '" + destination + "' existed");
+    }
+  }
+
+  private void updateCachedNotePath(String noteId, String path) {
+    Note cachedNote = noteCache.getNote(noteId);
+    if (cachedNote != null) {
+      cachedNote.setPath(path);
+    }
+  }
+
+  private void assertMetadataVersion(long expectedMetadataVersion) throws IOException {
+    if (expectedMetadataVersion >= 0 && metadataVersion != expectedMetadataVersion) {
+      throw new IOException("Notebook metadata changed while authorizing the folder operation");
     }
   }
 
@@ -394,8 +533,13 @@ public class NoteManager {
    * @param folderName  Absolute path of folder name
    * @return
    */
-  public Folder getOrCreateFolder(String folderName) {
-    return getOrCreateFolder(this.noteTree, folderName);
+  public synchronized Folder getOrCreateFolder(String folderName) {
+    boolean existed = containsFolder(folderName);
+    if (!existed) {
+      metadataVersion++;
+    }
+    Folder folder = getOrCreateFolder(this.noteTree, folderName);
+    return folder;
   }
 
   private static Folder getOrCreateFolder(NoteTree tree, String folderName) {
@@ -502,6 +646,24 @@ public class NoteManager {
       this.root = root;
       this.trash = trash;
       this.notesInfo = notesInfo;
+    }
+  }
+
+  public static final class FolderSnapshot {
+    private final long version;
+    private final List<NoteInfo> notes;
+
+    private FolderSnapshot(long version, List<NoteInfo> notes) {
+      this.version = version;
+      this.notes = Collections.unmodifiableList(notes);
+    }
+
+    public long getVersion() {
+      return version;
+    }
+
+    public List<NoteInfo> getNotes() {
+      return notes;
     }
   }
 

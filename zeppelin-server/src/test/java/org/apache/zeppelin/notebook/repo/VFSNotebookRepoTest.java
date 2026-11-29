@@ -157,6 +157,26 @@ class VFSNotebookRepoTest {
   }
 
   @Test
+  void testMoveFolderDoesNotOverwriteDestination() throws IOException {
+    Note sourceNote = new Note();
+    sourceNote.setPath("/source/source-note");
+    sourceNote.setNoteParser(noteParser);
+    notebookRepo.save(sourceNote, AuthenticationInfo.ANONYMOUS);
+
+    Note destinationNote = new Note();
+    destinationNote.setPath("/destination/private-note");
+    destinationNote.setNoteParser(noteParser);
+    notebookRepo.save(destinationNote, AuthenticationInfo.ANONYMOUS);
+
+    assertThrows(IOException.class,
+        () -> notebookRepo.move("/source", "/destination", AuthenticationInfo.ANONYMOUS));
+
+    assertEquals(2, notebookRepo.list(AuthenticationInfo.ANONYMOUS).size());
+    assertEquals(destinationNote, notebookRepo.get(destinationNote.getId(),
+        destinationNote.getPath(), AuthenticationInfo.ANONYMOUS));
+  }
+
+  @Test
   void testUpdateSettings() throws IOException {
     List<NotebookRepoSettingsInfo> repoSettings = notebookRepo.getSettings(AuthenticationInfo.ANONYMOUS);
     assertEquals(1, repoSettings.size());

@@ -479,6 +479,22 @@ class NotebookRepoSyncTest {
     }
   }
 
+  @Test
+  void testValidateFolderMoveChecksEveryRepoAndPropagatesFailure() throws IOException {
+    NotebookRepo primaryRepo = mock(NotebookRepo.class);
+    NotebookRepo secondaryRepo = mock(NotebookRepo.class);
+    doThrow(new IOException("secondary destination exists"))
+        .when(secondaryRepo).validateFolderMove("/source", "/destination");
+
+    try (NotebookRepoSync repoSync = newSyncWithRepos(primaryRepo, secondaryRepo)) {
+      assertThrows(IOException.class,
+          () -> repoSync.validateFolderMove("/source", "/destination"));
+
+      verify(primaryRepo, times(1)).validateFolderMove("/source", "/destination");
+      verify(secondaryRepo, times(1)).validateFolderMove("/source", "/destination");
+    }
+  }
+
   /**
    * Builds a NotebookRepoSync backed by the two given repos, injected through a mocked
    * PluginManager so the real init() path is exercised without touching internal fields.
