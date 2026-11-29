@@ -17,9 +17,19 @@
 
 package org.apache.zeppelin.shell;
 
+import com.google.gson.Gson;
+import com.google.gson.JsonParser;
+import java.net.URI;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
 import jakarta.websocket.ClientEndpointConfig;
 import jakarta.websocket.ClientEndpointConfig.Builder;
 import jakarta.websocket.ClientEndpointConfig.Configurator;
@@ -27,41 +37,37 @@ import org.apache.zeppelin.interpreter.InterpreterContext;
 import org.apache.zeppelin.interpreter.InterpreterException;
 import org.apache.zeppelin.interpreter.InterpreterResult;
 import org.apache.zeppelin.shell.terminal.TerminalSocketTest;
+import org.apache.zeppelin.user.SessionProof;
 import org.eclipse.jetty.util.component.LifeCycle;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import jakarta.websocket.ContainerProvider;
-import jakarta.websocket.DeploymentException;
 import jakarta.websocket.Session;
 import jakarta.websocket.WebSocketContainer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
-
-import java.io.IOException;
-import java.net.URI;
-import java.util.Properties;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 
 class TerminalInterpreterTest extends BaseInterpreterTest {
-  private static final Logger LOGGER = LoggerFactory.getLogger(TerminalInterpreterTest.class);
-
   private TerminalInterpreter terminal;
   private InterpreterContext intpContext;
   private InterpreterResult result;
+  private static final String EXECUTION_PROOF_KEY = "execution-proof-key";
+
+  private String terminalChallenge;
+  private String terminalProof;
 
   @Override
   @BeforeEach
   public void setUp() throws InterpreterException {
+    TerminalSocketTest.ReceivedMsg.clear();
     Properties p = new Properties();
     intpContext = getIntpContext();
+    intpContext.getAuthenticationInfo().setExecutionProofKey(EXECUTION_PROOF_KEY);
 
     terminal = new TerminalInterpreter(p);
     terminal.open();
@@ -72,6 +78,12 @@ class TerminalInterpreterTest extends BaseInterpreterTest {
       result = terminal.interpret("ls", intpContext);
     }
     assertEquals(InterpreterResult.Code.SUCCESS, result.code());
+    Matcher challengeMatcher = Pattern.compile("challenge=([A-Za-z0-9_-]+)")
+        .matcher(intpContext.out.getOutputAt(0).toString());
+    assertTrue(challengeMatcher.find());
+    terminalChallenge = challengeMatcher.group(1);
+    terminalProof = SessionProof.createTerminalProof(
+        EXECUTION_PROOF_KEY, terminalChallenge, "noteId", "paragraphId");
   }
 
   @Override
@@ -81,333 +93,96 @@ class TerminalInterpreterTest extends BaseInterpreterTest {
   }
 
   @Test
-  void testInvalidCommand() {
-    Session session = null;
-    WebSocketContainer webSocketContainer = null;
+  void testOnlyPublicTerminalChallengeIsPlacedInFragment() {
+    String output = intpContext.out.getOutputAt(0).toString();
 
+    assertTrue(output.contains("#noteId=noteId"));
+    assertTrue(output.contains("challenge=" + terminalChallenge));
+    assertFalse(output.contains("?noteId="));
+    assertFalse(output.contains("token="));
+    assertFalse(output.contains("proof="));
+    assertFalse(output.contains(EXECUTION_PROOF_KEY));
+  }
+
+  @Test
+  void testTerminalFailsClosedWithoutExecutionProofKey() throws InterpreterException {
+    TerminalInterpreter interpreter = new TerminalInterpreter(new Properties());
+    InterpreterContext context = getIntpContext();
+    interpreter.open();
     try {
-      // mock connect terminal
-      boolean running = terminal.terminalThreadIsRunning();
-      assertTrue(running);
+      InterpreterResult missingProofKeyResult = interpreter.interpret("ls", context);
 
-      URI webSocketConnectionUri = URI.create("ws://" + terminal.getTerminalHostIp() +
-          ":" + terminal.getTerminalPort() + "/terminal/?token=" + terminal.getTerminalToken());
-      LOGGER.info("webSocketConnectionUri: " + webSocketConnectionUri);
-      String origin = "http://" + terminal.getTerminalHostIp() + ":" + terminal.getTerminalPort();
-      LOGGER.info("origin: " + origin);
-      ClientEndpointConfig clientEndpointConfig = getOriginRequestHeaderConfig(origin);
-      webSocketContainer = ContainerProvider.getWebSocketContainer();
-
-      // Attempt Connect
-      session = webSocketContainer.connectToServer(
-          TerminalSocketTest.class, clientEndpointConfig, webSocketConnectionUri);
-
-      // Send Start terminal service message
-      String terminalReadyCmd = String.format("{\"type\":\"TERMINAL_READY\"," +
-          "\"noteId\":\"noteId-1\",\"paragraphId\":\"paragraphId-1\"}");
-      LOGGER.info("send > " + terminalReadyCmd);
-      session.getBasicRemote().sendText(terminalReadyCmd);
-      Thread.sleep(10000);
-
-      LOGGER.info(TerminalSocketTest.ReceivedMsg.toString());
-      String msg = TerminalSocketTest.ReceivedMsg.get(0);
-      LOGGER.info(msg);
-      // {"text":"\u001b[?1034hbash-3.2$ \r\u001b[Kbash-3.2$
-      // \r\u001b[Kbash-3.2$ ","type":"TERMINAL_PRINT"}
-      JsonObject message = JsonParser.parseString(msg).getAsJsonObject();
-      assertEquals("TERMINAL_PRINT", message.get("type").getAsString());
-      assertTrue(message.get("text").isJsonPrimitive());
-
-      // Send invalid_command message
-      String echoHelloWorldCmd = String.format("{\"type\":\"TERMINAL_COMMAND\"," +
-          "\"command\":\"invalid_command\r\"}");
-      LOGGER.info("send > " + echoHelloWorldCmd);
-      session.getBasicRemote().sendText(echoHelloWorldCmd);
-      Thread.sleep(5000);
-
-      LOGGER.info(TerminalSocketTest.ReceivedMsg.toString());
-      // [{"text":"invalid_co \rmmand\r\n","type":"TERMINAL_PRINT"},
-      //  {"text":"bash: invalid_command: command not found\r\n","type":"TERMINAL_PRINT"},
-      //  {"text":"bash-3.2$ ","type":"TERMINAL_PRINT"}]
-      boolean return_invalid_command = false;
-      for (String msg2 : TerminalSocketTest.ReceivedMsg) {
-        boolean find = msg2.contains("invalid_command: command not found");
-        if (find) {
-          LOGGER.info("find return terminal print: " + msg2);
-          return_invalid_command = true;
-          break;
-        }
-      }
-      assertTrue(return_invalid_command);
-    } catch (InterruptedException e) {
-      LOGGER.error(e.getMessage(), e);
-    } catch (DeploymentException e) {
-      LOGGER.error(e.getMessage(), e);
-    } catch (IOException e) {
-      LOGGER.error(e.getMessage(), e);
+      assertEquals(InterpreterResult.Code.ERROR, missingProofKeyResult.code());
+      assertFalse(interpreter.terminalThreadIsRunning());
     } finally {
-      try {
-        session.close();
-      } catch (IOException e) {
-        LOGGER.error(e.getMessage(), e);
-      }
+      interpreter.close();
+    }
+  }
 
-      // Force lifecycle stop when done with container.
-      // This is to free up threads and resources that the
-      // JSR-356 container allocates. But unfortunately
-      // the JSR-356 spec does not handle lifecycles (yet)
-      if (webSocketContainer instanceof LifeCycle) {
-        try {
-          ((LifeCycle) webSocketContainer).stop();
-        } catch (Exception e) {
-          LOGGER.error(e.getMessage(), e);
-        }
+  @Test
+  void testInvalidCommand() throws Exception {
+    verifyTerminalOutput("invalid_command\r", "invalid_command: command not found");
+  }
+
+  @Test
+  void testValidCommand() throws Exception {
+    verifyTerminalOutput("echo 'terminal_'verified\r", "terminal_verified");
+  }
+
+  private void verifyTerminalOutput(String command, String expected) throws Exception {
+    WebSocketContainer container = ContainerProvider.getWebSocketContainer();
+    try (Session session = container.connectToServer(TerminalSocketTest.class,
+        getOriginRequestHeaderConfig(terminalOrigin()), terminalUri())) {
+      session.getBasicRemote().sendText(new Gson().toJson(Map.of(
+          "type", "TERMINAL_READY", "noteId", "noteId", "paragraphId", "paragraphId",
+          "challenge", terminalChallenge, "proof", terminalProof)));
+      await(() -> !TerminalSocketTest.ReceivedMsg.isEmpty());
+
+      session.getBasicRemote().sendText(new Gson().toJson(Map.of(
+          "type", "TERMINAL_COMMAND", "command", command)));
+      await(() -> TerminalSocketTest.ReceivedMsg.stream()
+          .map(message -> JsonParser.parseString(message).getAsJsonObject())
+          .filter(message -> "TERMINAL_PRINT".equals(message.get("type").getAsString()))
+          .map(message -> message.get("text").getAsString())
+          .collect(Collectors.joining())
+          .contains(expected));
+    } finally {
+      if (container instanceof LifeCycle) {
+        ((LifeCycle) container).stop();
       }
     }
   }
 
   @Test
-  void testValidCommand() {
-    Session session = null;
-    WebSocketContainer webSocketContainer = null;
-
+  void testInvalidOrigin() throws Exception {
+    WebSocketContainer container = ContainerProvider.getWebSocketContainer();
     try {
-      // mock connect terminal
-      boolean running = terminal.terminalThreadIsRunning();
-      assertTrue(running);
-
-      URI webSocketConnectionUri = URI.create("ws://" + terminal.getTerminalHostIp() +
-          ":" + terminal.getTerminalPort() + "/terminal/?token=" + terminal.getTerminalToken());
-      LOGGER.info("webSocketConnectionUri: " + webSocketConnectionUri);
-      String origin = "http://" + terminal.getTerminalHostIp() + ":" + terminal.getTerminalPort();
-      LOGGER.info("origin: " + origin);
-      ClientEndpointConfig clientEndpointConfig = getOriginRequestHeaderConfig(origin);
-      webSocketContainer = ContainerProvider.getWebSocketContainer();
-
-      // Attempt Connect
-      session = webSocketContainer.connectToServer(
-          TerminalSocketTest.class, clientEndpointConfig, webSocketConnectionUri);
-
-      // Send Start terminal service message
-      String terminalReadyCmd = String.format("{\"type\":\"TERMINAL_READY\"," +
-          "\"noteId\":\"noteId-1\",\"paragraphId\":\"paragraphId-1\"}");
-      LOGGER.info("send > " + terminalReadyCmd);
-      session.getBasicRemote().sendText(terminalReadyCmd);
-      Thread.sleep(10000);
-
-      LOGGER.info(TerminalSocketTest.ReceivedMsg.toString());
-      String msg = TerminalSocketTest.ReceivedMsg.get(0);
-      LOGGER.info(msg);
-      // {"text":"\u001b[?1034hbash-3.2$ \r\u001b[Kbash-3.2$
-      // \r\u001b[Kbash-3.2$ ","type":"TERMINAL_PRINT"}
-      JsonObject message = JsonParser.parseString(msg).getAsJsonObject();
-      assertEquals("TERMINAL_PRINT", message.get("type").getAsString());
-      assertTrue(message.get("text").isJsonPrimitive());
-
-      // Send echo 'hello world!' message
-      String echoHelloWorldCmd = String.format("{\"type\":\"TERMINAL_COMMAND\"," +
-          "\"command\":\"echo 'hello world!'\r\"}");
-      LOGGER.info("send > " + echoHelloWorldCmd);
-      session.getBasicRemote().sendText(echoHelloWorldCmd);
-      Thread.sleep(5000);
-
-      // [{"text":"echo \u0027hell \ro world!\u0027\r\n","type":"TERMINAL_PRINT"},
-      //  {"text":"hello world!\r\nbash-3.2$ ","type":"TERMINAL_PRINT"}]
-      LOGGER.info(TerminalSocketTest.ReceivedMsg.toString());
-      boolean return_hello_world = false;
-      for (String msg2 : TerminalSocketTest.ReceivedMsg) {
-        boolean find = msg2.contains("hello world!");
-        if (find) {
-          LOGGER.info("find return terminal print: " + msg2);
-          return_hello_world = true;
-          break;
-        }
-      }
-      assertTrue(return_hello_world);
-    } catch (InterruptedException e) {
-      LOGGER.error(e.getMessage(), e);
-    } catch (DeploymentException e) {
-      LOGGER.error(e.getMessage(), e);
-    } catch (IOException e) {
-      LOGGER.error(e.getMessage(), e);
+      Exception failure = assertThrows(Exception.class,
+          () -> container.connectToServer(TerminalSocketTest.class,
+              getOriginRequestHeaderConfig("http://invalid-origin"), terminalUri()));
+      assertTrue(failure.getMessage().contains("403"), failure.toString());
     } finally {
-      try {
-        session.close();
-      } catch (IOException e) {
-        LOGGER.error(e.getMessage(), e);
-      }
-
-      // Force lifecycle stop when done with container.
-      // This is to free up threads and resources that the
-      // JSR-356 container allocates. But unfortunately
-      // the JSR-356 spec does not handle lifecycles (yet)
-      if (webSocketContainer instanceof LifeCycle) {
-        try {
-          ((LifeCycle) webSocketContainer).stop();
-        } catch (Exception e) {
-          LOGGER.error(e.getMessage(), e);
-        }
+      if (container instanceof LifeCycle) {
+        ((LifeCycle) container).stop();
       }
     }
   }
 
-  @Test
-  void testValidOrigin() {
-    Session session = null;
-
-    // mock connect terminal
-    boolean running = terminal.terminalThreadIsRunning();
-    assertTrue(running);
-
-    URI webSocketConnectionUri = URI.create("ws://" + terminal.getTerminalHostIp() +
-        ":" + terminal.getTerminalPort() + "/terminal/?token=" + terminal.getTerminalToken());
-    LOGGER.info("webSocketConnectionUri: " + webSocketConnectionUri);
-    String origin = "http://" + terminal.getTerminalHostIp() + ":" + terminal.getTerminalPort();
-    LOGGER.info("origin: " + origin);
-    ClientEndpointConfig clientEndpointConfig = getOriginRequestHeaderConfig(origin);
-    WebSocketContainer webSocketContainer = ContainerProvider.getWebSocketContainer();
-
-    Throwable exception = null;
-    try {
-      // Attempt Connect
-      session = webSocketContainer.connectToServer(
-          TerminalSocketTest.class, clientEndpointConfig, webSocketConnectionUri);
-    } catch (DeploymentException e) {
-      exception = e;
-    } catch (IOException e) {
-      exception = e;
-    } finally {
-      if (session != null) {
-        try {
-          session.close();
-        } catch (IOException e) {
-          LOGGER.error(e.getMessage(), e);
-        }
-      }
-
-      // Force lifecycle stop when done with container.
-      // This is to free up threads and resources that the
-      // JSR-356 container allocates. But unfortunately
-      // the JSR-356 spec does not handle lifecycles (yet)
-      if (webSocketContainer instanceof LifeCycle) {
-        try {
-          ((LifeCycle) webSocketContainer).stop();
-        } catch (Exception e) {
-          LOGGER.error(e.getMessage(), e);
-        }
-      }
-    }
-
-    assertNull(exception);
+  private String terminalOrigin() {
+    return "http://" + terminal.getTerminalHostIp() + ":" + terminal.getTerminalPort();
   }
 
-  @Test
-  void testInvalidOrigin() {
-    Session session = null;
-
-    // mock connect terminal
-    boolean running = terminal.terminalThreadIsRunning();
-    assertTrue(running);
-
-    URI webSocketConnectionUri = URI.create("ws://" + terminal.getTerminalHostIp() +
-        ":" + terminal.getTerminalPort() + "/terminal/?token=" + terminal.getTerminalToken());
-    LOGGER.info("webSocketConnectionUri: " + webSocketConnectionUri);
-    String origin = "http://invalid-origin";
-    LOGGER.info("origin: " + origin);
-    ClientEndpointConfig clientEndpointConfig = getOriginRequestHeaderConfig(origin);
-    WebSocketContainer webSocketContainer = ContainerProvider.getWebSocketContainer();
-
-    Throwable exception = null;
-    try {
-      // Attempt Connect
-      session = webSocketContainer.connectToServer(
-          TerminalSocketTest.class, clientEndpointConfig, webSocketConnectionUri);
-    } catch (DeploymentException e) {
-      exception = e;
-    } catch (IOException e) {
-      exception = e;
-    } finally {
-      if (session != null) {
-        try {
-          session.close();
-        } catch (IOException e) {
-          LOGGER.error(e.getMessage(), e);
-        }
-      }
-
-      // Force lifecycle stop when done with container.
-      // This is to free up threads and resources that the
-      // JSR-356 container allocates. But unfortunately
-      // the JSR-356 spec does not handle lifecycles (yet)
-      if (webSocketContainer instanceof LifeCycle) {
-        try {
-          ((LifeCycle) webSocketContainer).stop();
-        } catch (Exception e) {
-          LOGGER.error(e.getMessage(), e);
-        }
-      }
-    }
-
-    assertTrue(exception instanceof IOException);
-    assertTrue(exception.getMessage().contains("403 Forbidden"));
+  private URI terminalUri() {
+    return URI.create("ws://" + terminal.getTerminalHostIp()
+        + ":" + terminal.getTerminalPort() + "/terminal/");
   }
 
-  @Test
-  void testMissingTokenRejected() {
-    Session session = null;
-    WebSocketContainer webSocketContainer = null;
-
-    // mock connect terminal
-    boolean running = terminal.terminalThreadIsRunning();
-    assertTrue(running);
-
-    // valid Origin, but no per-server auth token in the query string
-    URI webSocketConnectionUri = URI.create("ws://" + terminal.getTerminalHostIp() +
-        ":" + terminal.getTerminalPort() + "/terminal/");
-    LOGGER.info("webSocketConnectionUri: " + webSocketConnectionUri);
-    String origin = "http://" + terminal.getTerminalHostIp() + ":" + terminal.getTerminalPort();
-    LOGGER.info("origin: " + origin);
-    ClientEndpointConfig clientEndpointConfig = getOriginRequestHeaderConfig(origin);
-    webSocketContainer = ContainerProvider.getWebSocketContainer();
-
-    try {
-      // Attempt Connect
-      session = webSocketContainer.connectToServer(
-          TerminalSocketTest.class, clientEndpointConfig, webSocketConnectionUri);
-      // the server must close the connection instead of exposing the shell
-      boolean closed = false;
-      for (int i = 0; i < 30; i++) {
-        if (!session.isOpen()) {
-          closed = true;
-          break;
-        }
-        Thread.sleep(100);
-      }
-      assertTrue(closed, "WebSocket connection without auth token should be closed by the server");
-    } catch (DeploymentException | IOException e) {
-      // a handshake rejected by the server is an acceptable outcome as well
-      LOGGER.info("Terminal connection without token rejected during handshake: " + e.getMessage());
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      fail("Test interrupted while waiting for session closure: " + e.getMessage());
-    } finally {
-      if (session != null) {
-        try {
-          session.close();
-        } catch (IOException e) {
-          LOGGER.error(e.getMessage(), e);
-        }
-      }
-
-      // Force lifecycle stop when done with container.
-      if (webSocketContainer instanceof LifeCycle) {
-        try {
-          ((LifeCycle) webSocketContainer).stop();
-        } catch (Exception e) {
-          LOGGER.error(e.getMessage(), e);
-        }
-      }
+  private static void await(BooleanSupplier condition) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+    while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+      Thread.sleep(50);
     }
+    assertTrue(condition.getAsBoolean(), "Timed out waiting for terminal output");
   }
 
   private static ClientEndpointConfig getOriginRequestHeaderConfig(String origin) {

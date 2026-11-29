@@ -16,6 +16,7 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  ElementRef,
   EventEmitter,
   Injector,
   Input,
@@ -56,6 +57,15 @@ import {
   TableVisualization
 } from '@zeppelin/visualizations';
 
+import { NotebookService } from '../../../../services/notebook.service';
+
+interface TerminalAuthorizationRequest {
+  type: string;
+  noteId: string;
+  paragraphId: string;
+  challenge: string;
+}
+
 interface VisualizationItem {
   id: string;
   name: string;
@@ -76,6 +86,7 @@ export class NotebookParagraphResultComponent implements OnInit, AfterViewInit, 
   @Input() result!: ParagraphIResultsMsgItem;
   @Input() config?: ParagraphConfigResult;
   @Input() id!: string;
+  @Input() noteId?: string | null;
   @Input() published = false;
   @Input() currentCol?: number = 12;
   @Input() isPending!: boolean;
@@ -145,6 +156,8 @@ export class NotebookParagraphResultComponent implements OnInit, AfterViewInit, 
 
   constructor(
     public injector: Injector,
+    private host: ElementRef<HTMLElement>,
+    private notebookService: NotebookService,
     private viewContainerRef: ViewContainerRef,
     private cdr: ChangeDetectorRef,
     private runtimeCompilerService: RuntimeCompilerService,
@@ -461,11 +474,71 @@ export class NotebookParagraphResultComponent implements OnInit, AfterViewInit, 
     this.sizeChange.emit({ width, height, col });
   }
 
+  private readonly authorizeTerminal = (event: MessageEvent<TerminalAuthorizationRequest | null>): void => {
+    const request = event.data;
+    if (
+      request?.type !== 'ZEPPELIN_TERMINAL_AUTH_REQUEST' ||
+      !this.noteId ||
+      request.noteId !== this.noteId ||
+      request.paragraphId !== this.id ||
+      typeof request.challenge !== 'string' ||
+      !/^[A-Za-z0-9_-]{43}$/.test(request.challenge)
+    ) {
+      return;
+    }
+    const host = this.host.nativeElement;
+    const iframe = Array.from(host.querySelectorAll<HTMLIFrameElement>('iframe[data-zeppelin-terminal="true"]')).find(
+      candidate => candidate.contentWindow === event.source
+    );
+    const frame = iframe?.contentWindow;
+    if (!iframe || !frame) {
+      return;
+    }
+    const src = iframe.src;
+    let url: URL;
+    try {
+      url = new URL(src, document.baseURI);
+    } catch {
+      return;
+    }
+    const fragment = new URLSearchParams(url.hash.slice(1));
+    if (
+      url.origin !== event.origin ||
+      fragment.get('noteId') !== this.noteId ||
+      fragment.get('paragraphId') !== this.id ||
+      fragment.get('challenge') !== request.challenge
+    ) {
+      return;
+    }
+    this.notebookService
+      .createTerminalAuthorizationProof(this.noteId, this.id, request.challenge)
+      .pipe(takeUntil(this.destroy$))
+      .subscribe({
+        next: proof => {
+          if (host.contains(iframe) && iframe.contentWindow === frame && iframe.src === src) {
+            frame.postMessage(
+              {
+                type: 'ZEPPELIN_TERMINAL_AUTH_RESPONSE',
+                noteId: request.noteId,
+                paragraphId: request.paragraphId,
+                challenge: request.challenge,
+                proof
+              },
+              event.origin
+            );
+          }
+        },
+        error: () => {}
+      });
+  };
+
   ngAfterViewInit(): void {
+    window.addEventListener('message', this.authorizeTerminal);
     this.renderDefaultDisplay();
   }
 
   ngOnDestroy(): void {
+    window.removeEventListener('message', this.authorizeTerminal);
     this.destroyVisualizations();
     this.destroy$.next();
     this.destroy$.complete();

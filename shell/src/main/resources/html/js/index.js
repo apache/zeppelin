@@ -10,31 +10,46 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-var noteId = getParams("noteId");
-var paragraphId = getParams("paragraphId");
-var token = getParams("token");
+var noteId = getFragmentParam("noteId");
+var paragraphId = getFragmentParam("paragraphId");
+var terminalChallenge = getFragmentParam("challenge");
+var terminalProof = null;
+var ws = null;
 
-var ws = new WebSocket("ws://" + location.host + "/terminal/?token=" + encodeURIComponent(token));
+window.addEventListener("message", (event) => {
+    let data = event.data;
+    if (event.source !== window.parent || !data ||
+        data.type !== "ZEPPELIN_TERMINAL_AUTH_RESPONSE" ||
+        data.noteId !== noteId || data.paragraphId !== paragraphId ||
+        data.challenge !== terminalChallenge || !data.proof || ws !== null) {
+        return;
+    }
 
-ws.onopen = () => {
-    // alert("ws.onopen");
-    // t.showOverlay("Connection established", 1000);
-    app.onTerminalReady();
-}
+    terminalProof = data.proof;
+    connectTerminalWebSocket();
+});
 
-ws.onerror = () => {
-    // t.showOverlay("Connection error", 3000);
-}
+function connectTerminalWebSocket() {
+    ws = new WebSocket("ws://" + location.host + "/terminal/");
 
-ws.onclose = () => {
-    // t.showOverlay("Connection closed", 3000);
-}
+    ws.onopen = () => {
+        // alert("ws.onopen");
+        // t.showOverlay("Connection established", 1000);
+        app.onTerminalReady();
+    }
 
-ws.onmessage = (e) => {
-    let data = JSON.parse(e.data);
-    switch (data.type) {
-        case "TERMINAL_PRINT":
-            t.io.print(data.text);
+    ws.onclose = (event) => {
+        if (event.code === 1008) {
+            t.showOverlay("Run this paragraph again to open a terminal.", 5000);
+        }
+    }
+
+    ws.onmessage = (e) => {
+        let data = JSON.parse(e.data);
+        switch (data.type) {
+            case "TERMINAL_PRINT":
+                t.io.print(data.text);
+        }
     }
 }
 
@@ -48,19 +63,23 @@ function action(type, data) {
 
 let app = {
     onCommand(command) {
-        ws.send(action("TERMINAL_COMMAND", {
-            command
-        }));
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(action("TERMINAL_COMMAND", {
+                command
+            }));
+        }
     },
     resizeTerminal(columns, rows) {
-        ws.send(action("TERMINAL_RESIZE", {
-            columns, rows
-        }));
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(action("TERMINAL_RESIZE", {
+                columns, rows
+            }));
+        }
     },
     onTerminalReady() {
         // alert("TERMINAL_READY");
         ws.send(action("TERMINAL_READY", {
-            noteId, paragraphId
+            noteId, paragraphId, challenge: terminalChallenge, proof: terminalProof
         }));
     }
 };
@@ -94,7 +113,7 @@ function setupHterm() {
         };
 
         // You can call io.push() to foreground a fresh io context, which can
-        // be uses to give control of the terminal to something else.  When that
+        // be used to give control of the terminal to something else.  When that
         // thing is complete, should call io.pop() to restore control to the
         // previous io object.
     };
@@ -113,8 +132,8 @@ function setupHterm() {
     t.io.println('Last login: ' + now.toUTCString() + '\033[?25h');
 }
 
-function getParams(key) {
-    var params = new URLSearchParams(location.search);
+function getFragmentParam(key) {
+    var params = new URLSearchParams(location.hash.substring(1));
     return params.get(key);
 };
 

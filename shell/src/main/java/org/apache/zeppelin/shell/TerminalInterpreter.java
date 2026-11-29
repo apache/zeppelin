@@ -42,7 +42,8 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URL;
-import java.security.SecureRandom;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -66,11 +67,6 @@ public class TerminalInterpreter extends KerberosInterpreter {
   private int terminalPort = 0;
   private String terminalHostIp;
 
-  // Per-terminal-server secret every websocket client must present; it reaches
-  // legitimate clients only through the paragraph result, i.e. through
-  // Zeppelin's own note ACLs.
-  private String terminalToken;
-
   // Internal and external IP mapping of zeppelin server
   private HashMap<String, String> mapIpMapping = new HashMap<>();
   private Gson gson = new Gson();
@@ -93,12 +89,13 @@ public class TerminalInterpreter extends KerberosInterpreter {
   }
 
   @Override
-  public void close() {
-    intpContext.getAngularObjectRegistry().add(TERMINAL_SOCKET_STATUS, TERMINAL_SOCKET_CLOSE,
-        intpContext.getNoteId(), intpContext.getParagraphId());
-    if (null != terminalThread) {
+  public synchronized void close() {
+    if (terminalThread != null) {
+      intpContext.getAngularObjectRegistry().add(TERMINAL_SOCKET_STATUS, TERMINAL_SOCKET_CLOSE,
+          intpContext.getNoteId(), intpContext.getParagraphId());
       TerminalManager.getInstance().cleanIntpContext(intpContext.getNoteId());
       terminalThread.stopRunning();
+      terminalThread = null;
     }
     super.close();
   }
@@ -109,9 +106,12 @@ public class TerminalInterpreter extends KerberosInterpreter {
   }
 
   @Override
-  public InterpreterResult internalInterpret(String cmd, InterpreterContext context) {
+  public synchronized InterpreterResult internalInterpret(String cmd, InterpreterContext context) {
+    if (context.getAuthenticationInfo() == null
+        || StringUtils.isEmpty(context.getAuthenticationInfo().getExecutionProofKey())) {
+      return new InterpreterResult(Code.ERROR, "Terminal session authentication is unavailable");
+    }
     this.intpContext = context;
-    TerminalManager.getInstance().setInterpreterContext(context);
 
     if (null == terminalThread) {
       try {
@@ -120,27 +120,29 @@ public class TerminalInterpreter extends KerberosInterpreter {
         LOGGER.info("Terminal host IP: " + terminalHostIp);
         LOGGER.info("Terminal port: " + terminalPort);
         String allowedOrigin = generateOrigin(terminalHostIp, terminalPort);
-        terminalToken = generateAuthToken();
-        terminalThread = new TerminalThread(terminalPort, allowedOrigin, terminalToken);
+        terminalThread = new TerminalThread(terminalPort, allowedOrigin);
         terminalThread.start();
       } catch (IOException e) {
         LOGGER.error(e.getMessage(), e);
         return new InterpreterResult(Code.ERROR, e.getMessage());
       }
 
-      for (int i = 0; i < 10 && !terminalThread.isRunning(); i++) {
-        try {
-          LOGGER.info("loop = " + i);
-          Thread.sleep(500);
-        } catch (InterruptedException e) {
-          LOGGER.error(e.getMessage(), e);
-        }
+      boolean started = false;
+      try {
+        started = terminalThread.awaitStartup();
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
       }
-
-      if (!terminalThread.isRunning()) {
-        LOGGER.error("Terminal interpreter can not running!");
+      if (!started) {
+        terminalThread.stopRunning();
+        terminalThread = null;
+        return new InterpreterResult(Code.ERROR, "Unable to start terminal server");
       }
     }
+    TerminalManager.getInstance().setInterpreterContext(context);
+    String terminalChallenge = terminalThread.getAuthorizationRegistry().issue(
+        context.getNoteId(), context.getParagraphId(),
+        context.getAuthenticationInfo().getExecutionProofKey());
     setParagraphConfig();
     Properties properties = getProperties();
     String strIpMapping = properties.getProperty("zeppelin.terminal.ip.mapping");
@@ -148,13 +150,13 @@ public class TerminalInterpreter extends KerberosInterpreter {
       mapIpMapping = gson.fromJson(strIpMapping, new TypeToken<Map<String, String>>(){}.getType());
     }
 
-    createTerminalDashboard(context.getNoteId(), context.getParagraphId(),
-        terminalHostIp, terminalPort);
+    createTerminalDashboard(context, terminalHostIp, terminalPort, terminalChallenge);
 
     return new InterpreterResult(Code.SUCCESS);
   }
 
-  public void createTerminalDashboard(String noteId, String paragraphId, String hostIp, int port) {
+  private void createTerminalDashboard(
+      InterpreterContext context, String hostIp, int port, String challenge) {
     String hostName = "";
     URL urlTemplate = Resources.getResource("ui_templates/terminal-dashboard.jinja");
     String template = null;
@@ -176,17 +178,19 @@ public class TerminalInterpreter extends KerberosInterpreter {
     Jinjava jinjava = new Jinjava();
     HashMap<String, Object> jinjaParams = new HashMap();
     Date now = new Date();
-    String terminalServerUrl = generateOrigin(hostIp, port) +
-        "?noteId=" + noteId + "&paragraphId=" + paragraphId + "&t=" + now.getTime() +
-        "&token=" + terminalToken;
+    String terminalServerUrl = generateOrigin(hostIp, port)
+        + "?t=" + now.getTime()
+        + "#noteId=" + encodeFragmentValue(context.getNoteId())
+        + "&paragraphId=" + encodeFragmentValue(context.getParagraphId())
+        + "&challenge=" + encodeFragmentValue(challenge);
     jinjaParams.put("HOST_NAME", hostName);
     jinjaParams.put("HOST_IP", hostIp);
     jinjaParams.put("TERMINAL_SERVER_URL", terminalServerUrl);
     String terminalDashboardTemplate = jinjava.render(template, jinjaParams);
 
     try {
-      intpContext.out.setType(InterpreterResult.Type.ANGULAR);
-      InterpreterResultMessageOutput outputUI = intpContext.out.getOutputAt(0);
+      context.out.setType(InterpreterResult.Type.ANGULAR);
+      InterpreterResultMessageOutput outputUI = context.out.getOutputAt(0);
       outputUI.clear();
       outputUI.write(terminalDashboardTemplate);
       outputUI.flush();
@@ -199,17 +203,8 @@ public class TerminalInterpreter extends KerberosInterpreter {
     return "http://" + hostIp + ":" + port;
   }
 
-  // The terminal websocket exposes an OS shell, so it must be gated by a
-  // secret nobody can guess: 256 bits from a CSPRNG, hex encoded.
-  private static String generateAuthToken() {
-    SecureRandom random = new SecureRandom();
-    byte[] bytes = new byte[32];
-    random.nextBytes(bytes);
-    StringBuilder sb = new StringBuilder(bytes.length * 2);
-    for (byte b : bytes) {
-      sb.append(String.format("%02x", b));
-    }
-    return sb.toString();
+  private String encodeFragmentValue(String value) {
+    return URLEncoder.encode(value, StandardCharsets.UTF_8);
   }
 
   @Override
@@ -273,12 +268,7 @@ public class TerminalInterpreter extends KerberosInterpreter {
   }
 
   @VisibleForTesting
-  public String getTerminalToken() {
-    return terminalToken;
-  }
-
-  @VisibleForTesting
   public boolean terminalThreadIsRunning() {
-    return terminalThread.isRunning();
+    return terminalThread != null && terminalThread.isRunning();
   }
 }
