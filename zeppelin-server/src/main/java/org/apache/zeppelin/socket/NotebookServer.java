@@ -18,6 +18,7 @@ package org.apache.zeppelin.socket;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonObject;
 import com.google.gson.reflect.TypeToken;
 
 import io.micrometer.core.instrument.Metrics;
@@ -592,7 +593,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
           getEditorSetting(conn, context, receivedMessage);
           break;
         case GET_INTERPRETER_SETTINGS:
-          getInterpreterSettings(conn, context, receivedMessage);
+          getInterpreterSettings(conn, context);
           break;
         case WATCHER:
           connectionManager.switchConnectionToWatcher(conn);
@@ -2323,13 +2324,18 @@ public class NotebookServer implements AngularObjectRegistryListener,
   }
 
   private void getInterpreterSettings(NotebookSocket conn,
-                                      ServiceContext context,
-                                      Message message) throws IOException {
+                                      ServiceContext context) throws IOException {
     List<InterpreterSetting> allSettings = getNotebook().getInterpreterSettingManager().get();
-    List<InterpreterSetting> result = new ArrayList<>();
+    List<String> userAndRoles = new ArrayList<>(context.getUserAndRoles());
+    List<JsonObject> result = new ArrayList<>();
     for (InterpreterSetting setting : allSettings) {
-      if (setting.isUserAuthorized(new ArrayList<>(context.getUserAndRoles()))) {
-        result.add(setting);
+      if (setting.isUserAuthorized(userAndRoles)) {
+        // The note picker only needs metadata. Full settings are served by the REST API.
+        JsonObject metadata = new JsonObject();
+        metadata.addProperty("id", setting.getId());
+        metadata.addProperty("name", setting.getName());
+        metadata.addProperty("group", setting.getGroup());
+        result.add(metadata);
       }
     }
     conn.send(serializeMessage(

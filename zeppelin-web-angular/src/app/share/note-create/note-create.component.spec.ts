@@ -23,19 +23,7 @@ import { NoteCreateComponent } from './note-create.component';
 const interpreter = (name: string): InterpreterItem => ({
   id: name,
   name,
-  group: name,
-  properties: {},
-  status: 'READY',
-  interpreterGroup: [],
-  dependencies: [],
-  option: {
-    remote: true,
-    port: -1,
-    isExistingProcess: false,
-    setPermission: false,
-    owners: [],
-    isUserImpersonate: false
-  }
+  group: name
 });
 
 const sourceNote = (name: string): NonNullable<Note['note']> => ({
