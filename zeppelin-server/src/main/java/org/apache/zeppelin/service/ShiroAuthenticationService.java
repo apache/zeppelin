@@ -157,6 +157,11 @@ public class ShiroAuthenticationService implements AuthenticationService {
     return org.apache.shiro.SecurityUtils.getSubject().isAuthenticated();
   }
 
+  @Override
+  public boolean hasRole(String role) {
+    return org.apache.shiro.SecurityUtils.getSubject().hasRole(role);
+  }
+
   /**
    * Get candidated users based on searchText
    *

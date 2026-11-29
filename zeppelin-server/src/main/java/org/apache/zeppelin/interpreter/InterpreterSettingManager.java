@@ -1030,17 +1030,19 @@ public class InterpreterSettingManager implements NoteEventListener {
 
   // restart in note page
   public void restart(String settingId, ExecutionContext executionContext) throws InterpreterException {
-    InterpreterSetting intpSetting = interpreterSettings.get(settingId);
-    Preconditions.checkNotNull(intpSetting);
-    intpSetting = interpreterSettings.get(settingId);
-    // Check if dependency in specified path is changed
-    // If it did, overwrite old dependency jar with new one
-    if (intpSetting != null) {
-      copyDependenciesFromLocalPath(intpSetting);
-      intpSetting.closeInterpreters(executionContext);
-    } else {
+    InterpreterSetting setting = interpreterSettings.get(settingId);
+    if (setting == null) {
       throw new InterpreterException("Interpreter setting id " + settingId + " not found");
     }
+    restart(setting, executionContext);
+  }
+
+  public void restart(InterpreterSetting setting, ExecutionContext executionContext)
+      throws InterpreterException {
+    // Check if dependency in specified path is changed
+    // If it did, overwrite old dependency jar with new one
+    copyDependenciesFromLocalPath(setting);
+    setting.closeInterpreters(executionContext);
   }
 
   @VisibleForTesting
