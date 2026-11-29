@@ -83,10 +83,45 @@ export class ScatterChartVisualizationComponent extends G2VisualizationComponent
       .shape('circle');
 
     if (size) {
-      geom.size(size);
+      this.setPointSize(geom, size);
       chart.legend(size, false);
       geom.tooltip('__key__*__value__', (name: string, value: number) => ({ name, value: String(value) }));
     }
+  }
+
+  private setPointSize(geom: G2.Geom, field: string): void {
+    const rows: ReadonlyArray<Record<string, unknown>> = this.visualization.transformed.rows;
+    let min = Infinity;
+    let max = -Infinity;
+    for (const row of rows) {
+      let value = row[field];
+      // The categorical X axis keeps numeric values as strings.
+      if (typeof value === 'string') {
+        const text = value.trim();
+        value = text === '' ? NaN : Number(text);
+      }
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        // Keep G2's existing mapping for nonnumeric fields.
+        geom.size(field);
+        return;
+      }
+      min = Math.min(min, value);
+      max = Math.max(max, value);
+    }
+
+    if (min >= max) {
+      geom.size(field);
+      return;
+    }
+
+    // G2 receives a radius. Interpolate its square so that the area changes linearly
+    // while keeping the existing 1–10 px radius range.
+    const minRadiusSquared = 1;
+    const maxRadiusSquared = 100;
+    geom.size(field, (value: number | string) => {
+      const fraction = (Number(value) - min) / (max - min);
+      return Math.sqrt(minRadiusSquared + fraction * (maxRadiusSquared - minRadiusSquared));
+    });
   }
 
   ngOnInit() {}
