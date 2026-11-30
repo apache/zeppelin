@@ -16,9 +16,12 @@
  */
 package org.apache.zeppelin.tabledata;
 
+import org.apache.zeppelin.resource.RemoteResourceResponseException;
 import org.apache.zeppelin.resource.Resource;
+import org.apache.zeppelin.resource.ResourceResponseErrors;
 
 import java.util.Iterator;
+import java.util.NoSuchElementException;
 
 /**
  * Proxy row iterator
@@ -33,13 +36,23 @@ public class ProxyRowIterator implements Iterator<Row> {
 
   @Override
   public boolean hasNext() {
-    rows.invokeMethod("hasNext");
-    return false;
+    Object result = rows.invokeMethod("hasNext");
+    if (!(result instanceof Boolean)) {
+      throw new RemoteResourceResponseException(ResourceResponseErrors.UNAVAILABLE_MESSAGE);
+    }
+    return (Boolean) result;
   }
 
   @Override
   public Row next() {
-    return (Row) rows.invokeMethod("next");
+    if (!hasNext()) {
+      throw new NoSuchElementException();
+    }
+    Object result = rows.invokeMethod("next");
+    if (result != null && !(result instanceof Row)) {
+      throw new RemoteResourceResponseException(ResourceResponseErrors.UNAVAILABLE_MESSAGE);
+    }
+    return (Row) result;
   }
 
   @Override
