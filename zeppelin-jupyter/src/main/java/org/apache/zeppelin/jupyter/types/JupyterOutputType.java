@@ -58,7 +58,9 @@ public enum JupyterOutputType {
       JupyterOutputType type = JupyterOutputType.getByValue(typeValue);
       ZeppelinOutputType outputType;
 
-      if (JupyterOutputType.TEXT_PLAIN == type) {
+      if (type == IMAGE_PNG) {
+        outputType = ZeppelinOutputType.IMG;
+      } else if (type == TEXT_PLAIN || type == LATEX || type == APPLICATION_JAVASCRIPT) {
         outputType = ZeppelinOutputType.TEXT;
       } else {
         outputType = ZeppelinOutputType.HTML;

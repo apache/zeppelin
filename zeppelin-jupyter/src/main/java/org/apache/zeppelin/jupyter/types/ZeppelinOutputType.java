@@ -22,6 +22,7 @@ package org.apache.zeppelin.jupyter.types;
 public enum ZeppelinOutputType {
   TEXT("TEXT"),
   HTML("HTML"),
+  IMG("IMG"),
   TABLE("TABLE")
   ;
 
