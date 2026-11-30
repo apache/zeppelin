@@ -53,6 +53,9 @@ import org.apache.zeppelin.interpreter.thrift.RemoteInterpreterResultMessage;
 import org.apache.zeppelin.interpreter.thrift.RemoteInterpreterService;
 import org.apache.zeppelin.resource.DistributedResourcePool;
 import org.apache.zeppelin.resource.Resource;
+import org.apache.zeppelin.resource.ResourceResponseErrors;
+import org.apache.zeppelin.resource.ResourceResponseMethodInvoker;
+import org.apache.zeppelin.resource.ResourceResponseSerializer;
 import org.apache.zeppelin.resource.ResourcePool;
 import org.apache.zeppelin.resource.ResourceSet;
 import org.apache.zeppelin.scheduler.ExecutorFactory;
@@ -66,7 +69,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
-import java.lang.reflect.Method;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -1149,74 +1151,82 @@ public class RemoteInterpreterServer extends Thread
   @Override
   public boolean resourceRemove(String noteId, String paragraphId, String resourceName)
           throws InterpreterRPCException, TException{
-    Resource resource = resourcePool.remove(noteId, paragraphId, resourceName);
+    DistributedResourcePool pool = requireResourcePool();
+    Resource resource = pool.remove(noteId, paragraphId, resourceName);
     return resource != null;
   }
 
   @Override
   public ByteBuffer resourceGet(String noteId, String paragraphId, String resourceName)
           throws InterpreterRPCException, TException {
-    LOGGER.debug("Request resourceGet {} from ZeppelinServer", resourceName);
-    Resource resource = resourcePool.get(noteId, paragraphId, resourceName, false);
+    LOGGER.debug("Request remote resource read");
+    DistributedResourcePool pool = requireResourcePool();
+    Resource resource = pool.get(noteId, paragraphId, resourceName, false);
 
-    if (resource == null || resource.get() == null || !resource.isSerializable()) {
-      return ByteBuffer.allocate(0);
-    } else {
-      try {
-        return Resource.serializeObject(resource.get());
-      } catch (IOException e) {
-        LOGGER.error(e.getMessage(), e);
-        return ByteBuffer.allocate(0);
-      }
+    if (resource == null || resource.get() == null) {
+      return serializeResourceResponse(null);
     }
+    if (!resource.isSerializable()) {
+      LOGGER.warn("Remote resource response is not serializable");
+      throw ResourceResponseErrors.unavailable();
+    }
+    return serializeResourceResponse(resource.get());
   }
 
   @Override
   public ByteBuffer resourceInvokeMethod(
-      String noteId, String paragraphId, String resourceName, String invokeMessage) {
+      String noteId, String paragraphId, String resourceName, String invokeMessage)
+      throws InterpreterRPCException {
+    DistributedResourcePool pool = requireResourcePool();
     InvokeResourceMethodEventMessage message =
         InvokeResourceMethodEventMessage.fromJson(invokeMessage);
-    Resource resource = resourcePool.get(noteId, paragraphId, resourceName, false);
+    Resource resource = pool.get(noteId, paragraphId, resourceName, false);
     if (resource == null || resource.get() == null) {
-      return ByteBuffer.allocate(0);
+      return serializeResourceResponse(null);
     } else {
       try {
         Object o = resource.get();
-        Method method = o.getClass().getMethod(
-            message.methodName,
-            message.getParamTypes());
-        Object ret = method.invoke(o, message.params);
+        Object ret = ResourceResponseMethodInvoker.invoke(
+            o, message.methodName, message.getParamTypes(), message.params);
         if (message.shouldPutResultIntoResourcePool()) {
           // if return resource name is specified,
           // then put result into resource pool
           // and return the Resource class instead of actual return object.
-          resourcePool.put(
+          pool.put(
               noteId,
               paragraphId,
               message.returnResourceName,
               ret);
 
-          Resource returnValResource = resourcePool.get(noteId, paragraphId, message.returnResourceName);
-          ByteBuffer serialized = Resource.serializeObject(returnValResource);
-          if (serialized == null) {
-            return ByteBuffer.allocate(0);
-          } else {
-            return serialized;
-          }
+          Resource returnValResource =
+              pool.get(noteId, paragraphId, message.returnResourceName);
+          return serializeResourceResponse(returnValResource);
         } else {
           // if return resource name is not specified,
           // then return serialized result
-          ByteBuffer serialized = Resource.serializeObject(ret);
-          if (serialized == null) {
-            return ByteBuffer.allocate(0);
-          } else {
-            return serialized;
-          }
+          return serializeResourceResponse(ret);
         }
       } catch (Exception e) {
-        LOGGER.error(e.getMessage(), e);
-        return ByteBuffer.allocate(0);
+        LOGGER.error("Remote resource method invocation failed");
+        throw ResourceResponseErrors.unavailable();
       }
+    }
+  }
+
+  private DistributedResourcePool requireResourcePool() throws InterpreterRPCException {
+    if (resourcePool == null) {
+      LOGGER.warn("Remote resource operation rejected before interpreter creation");
+      throw ResourceResponseErrors.unavailable();
+    }
+    return resourcePool;
+  }
+
+  private ByteBuffer serializeResourceResponse(Object value) throws InterpreterRPCException {
+    try {
+      return ResourceResponseSerializer.serializeResourceResponse(value);
+    } catch (IOException | RuntimeException e) {
+      LOGGER.error("Remote resource response serialization failed");
+      throw ResourceResponseErrors.unavailable();
     }
   }
 

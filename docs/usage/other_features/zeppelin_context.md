@@ -56,6 +56,38 @@ other interpreters that can access the `z` object (Flink already support to show
 `ZeppelinContext` extends map and it's shared between the Apache Spark and Python environments.
 So you can put some objects using Scala (in an Apache Spark cell) and read it from Python, and vice versa.
 
+`z.put` always stores the original non-null object in the local interpreter process. A `z.get`
+from the same process returns that object directly. When the owner and requester are different
+interpreter processes, the response uses a data-only contract. The supported values are:
+
+* `null`, `String`, and the Java primitive wrappers (`Boolean`, `Character`, `Byte`, `Short`,
+  `Integer`, `Long`, `Float`, and `Double`)
+* primitive arrays; and arrays whose declared leaf component is `Object` or one of the concrete
+  supported classes in this list, provided every element recursively uses only supported values.
+  Arrays declared with another interface or superclass, such as `Serializable[]` or
+  `Comparable[]`, are not supported even when their current elements would be
+* table values used by Zeppelin (`ColumnDef`, `ColumnDef.TYPE`, and `Row`)
+* Zeppelin `Resource` and `ResourceId` handles; table iteration uses these handles for
+  `columns`, `rows`, `hasNext`, and `next`
+
+Java collection implementations and arbitrary `Serializable` classes are local objects, not
+cross-process response values. An actual null remote value is explicitly encoded and returns
+`null`; a missing or empty legacy response is rejected. A non-serializable
+value, unsupported response type, serialization or reflection failure, timeout, or over-limit
+response fails the remote operation explicitly with the same generic remote error. Boundary logs
+record only the operation category, not response values or exception details.
+
+The complete Thrift response message—not only each string or binary field—is limited to 8 MiB,
+with cumulative field, container-element, and nesting budgets. Binary and string lengths consume
+that budget before allocation. The decoded value is separately limited to depth 32, 50,000 object
+references, 50,000 reference-array slots and graph edges, 4 MiB of primitive-array payload,
+100,000 visited values, 4 MiB of UTF-8 string data, and an estimated 16 MiB for the decoded value
+plus its defensive copy. Primitive array elements are measured by byte width rather than as
+individual objects. Resource responses use a separate four-request channel, bounding in-flight
+Thrift response messages to 32 MiB per process. Connecting, waiting for a response slot, and
+reading the RPC all have deadlines. Each resource-response connection carries one response and is
+then closed, whether the operation succeeds or fails.
+
 <div class="codetabs" markdown="block">
   <div data-lang="scala" markdown="1">
 
@@ -88,7 +120,7 @@ df = z.getAsDataFrame("table_name")
   </div>
 </div>
 
-Currently, there're two types of data could be shared across interpreters:
+The two user-level exchange patterns described below are:
 
 * String Data
 * Table Data

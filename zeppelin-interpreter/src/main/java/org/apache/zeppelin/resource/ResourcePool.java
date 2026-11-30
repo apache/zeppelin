@@ -17,7 +17,19 @@
 package org.apache.zeppelin.resource;
 
 /**
- * Interface for ResourcePool
+ * Interface for ResourcePool.
+ *
+ * <p>A local pool can store any non-null object and returns that same object locally. A value
+ * crossing an interpreter-process boundary uses the data-only remote response contract: null,
+ * strings, primitive wrappers, {@code ColumnDef.TYPE}, primitive arrays, and arrays whose declared
+ * leaf component is {@code Object} or one of those concrete supported value classes and whose
+ * elements are also supported, plus {@code Resource}/{@code ResourceId} handles,
+ * {@code ColumnDef}, and {@code Row}. Arrays declared with another interface or superclass (for
+ * example, {@code Serializable[]}) are not supported even when their current elements would be.
+ * Collection implementations and other {@link java.io.Serializable} classes are not remote
+ * response types. A non-serializable, unsupported, failed, timed-out, or over-limit remote
+ * response fails with
+ * {@link RemoteResourceResponseException}; it is not returned as a successful null value.
  */
 public interface ResourcePool {
   /**
@@ -49,16 +61,19 @@ public interface ResourcePool {
   ResourceSet getAll();
 
   /**
-   * Put an object into resource pool
+   * Put an object into the resource pool. Any non-null object is valid for local use; values read
+   * from another interpreter process must satisfy the class-level remote response contract.
    * @param name
    * @param object
    */
   void put(String name, Object object);
 
   /**
-   * Put an object into resource pool
+   * Put an object into the resource pool.
    * Given noteId and paragraphId is identifying resource along with name.
    * Object will be automatically removed on related note or paragraph removal.
+   * Any non-null object is valid for local use; values read from another interpreter process must
+   * satisfy the class-level remote response contract.
    *
    * @param noteId
    * @param paragraphId
