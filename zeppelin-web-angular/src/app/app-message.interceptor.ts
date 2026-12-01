@@ -20,8 +20,17 @@ import { MessageInterceptor } from '@zeppelin/interfaces';
 import { MessageReceiveDataTypeMap, OP, WebSocketMessage } from '@zeppelin/sdk';
 import { TicketService } from '@zeppelin/services';
 
+const AUTH_PAIR_TTL_MS = 1000;
+const MAX_RECENT_AUTH_GROUPS = 64;
+
+interface RecentAuthGroup {
+  requestGroupId: string;
+  receivedAt: number;
+}
+
 @Injectable()
 export class AppMessageInterceptor implements MessageInterceptor {
+  private recentAuthGroups: RecentAuthGroup[] = [];
   private prevErrorInfo: string | null = null;
 
   constructor(
@@ -31,7 +40,14 @@ export class AppMessageInterceptor implements MessageInterceptor {
     private nzModalService: NzModalService
   ) {}
 
+  connected(): void {
+    this.clearRecentAuthGroups();
+  }
+
   received(data: WebSocketMessage<MessageReceiveDataTypeMap>): WebSocketMessage<MessageReceiveDataTypeMap> {
+    if (data.op === OP.SESSION_LOGOUT) {
+      this.clearRecentAuthGroups();
+    }
     if (data.op === OP.NEW_NOTE) {
       const rData = data.data as MessageReceiveDataTypeMap[OP.NEW_NOTE];
       if (rData.note?.id) {
@@ -39,19 +55,23 @@ export class AppMessageInterceptor implements MessageInterceptor {
       }
     } else if (data.op === OP.AUTH_INFO) {
       const rData = data.data as MessageReceiveDataTypeMap[OP.AUTH_INFO];
+      const info = typeof rData.info === 'string' ? rData.info : '';
+      if (this.shouldSuppressAuthPair(rData)) {
+        return data;
+      }
       if (this.ticketService.ticket.roles === '[]') {
         this.nzModalService.confirm({
           nzClosable: false,
           nzMaskClosable: false,
           nzTitle: 'Insufficient privileges',
-          nzContent: rData.info
+          nzContent: info
         });
       } else {
         this.nzModalService.create({
           nzClosable: false,
           nzMaskClosable: false,
           nzTitle: 'Insufficient privileges',
-          nzContent: rData.info,
+          nzContent: info,
           nzOkText: 'Login',
           nzOnOk: () => {
             this.router.navigate(['/login']).then();
@@ -79,5 +99,35 @@ export class AppMessageInterceptor implements MessageInterceptor {
       }
     }
     return data;
+  }
+
+  private shouldSuppressAuthPair(data: MessageReceiveDataTypeMap[OP.AUTH_INFO]): boolean {
+    const now = Date.now();
+    this.recentAuthGroups = this.recentAuthGroups.filter(entry => now - entry.receivedAt < AUTH_PAIR_TTL_MS);
+
+    const info = typeof data.info === 'string' ? data.info.trim() : '';
+    const noteId = typeof data.noteId === 'string' ? data.noteId.trim() : '';
+    const requestGroupId = typeof data.requestGroupId === 'string' ? data.requestGroupId.trim() : '';
+    const requestOp = data.requestOp;
+    if (
+      info === '' ||
+      noteId === '' ||
+      requestGroupId === '' ||
+      (requestOp !== OP.GET_NOTE && requestOp !== OP.LIST_REVISION_HISTORY)
+    ) {
+      return false;
+    }
+    if (this.recentAuthGroups.some(entry => entry.requestGroupId === requestGroupId)) {
+      return true;
+    }
+    if (this.recentAuthGroups.length >= MAX_RECENT_AUTH_GROUPS) {
+      this.recentAuthGroups.shift();
+    }
+    this.recentAuthGroups.push({ receivedAt: now, requestGroupId });
+    return false;
+  }
+
+  private clearRecentAuthGroups(): void {
+    this.recentAuthGroups = [];
   }
 }

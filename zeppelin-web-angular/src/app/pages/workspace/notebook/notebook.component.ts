@@ -541,11 +541,12 @@ export class NotebookComponent extends MessageListenersManager implements OnInit
         }
         if (revisionId) {
           this.messageService.noteRevision(noteId, revisionId);
+          this.messageService.listRevisionHistory(noteId);
         } else {
-          this.messageService.getNote(noteId);
+          const requestGroupId = this.messageService.getNote(noteId);
+          this.messageService.listRevisionHistory(noteId, requestGroupId);
         }
         this.cdr.markForCheck();
-        this.messageService.listRevisionHistory(noteId);
         // TODO(hsuanxyz) scroll to current paragraph
       });
   }

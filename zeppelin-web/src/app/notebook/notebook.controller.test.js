@@ -2,10 +2,23 @@ describe('Controller: NotebookCtrl', function() {
   beforeEach(angular.mock.module('zeppelinWebApp'));
 
   let scope;
+  let controllerFactory;
+  let rootScope;
+  let noteReads;
+  let revisionReads;
+  let revisionHistoryRequests;
 
   let websocketMsgSrvMock = {
-    getNote: function() {},
-    listRevisionHistory: function() {},
+    getNote: function(noteId) {
+      noteReads.push(noteId);
+      return 'classic-get-msg';
+    },
+    getNoteByRevision: function(noteId, revisionId) {
+      revisionReads.push([noteId, revisionId]);
+    },
+    listRevisionHistory: function(noteId, requestGroupId) {
+      revisionHistoryRequests.push([noteId, requestGroupId]);
+    },
     getInterpreterBindings: function() {},
     updateNote: function() {},
     renameNote: function() {},
@@ -24,9 +37,15 @@ describe('Controller: NotebookCtrl', function() {
   };
 
   beforeEach(inject(function($controller, $rootScope) {
+    controllerFactory = $controller;
+    rootScope = $rootScope;
+    noteReads = [];
+    revisionReads = [];
+    revisionHistoryRequests = [];
     scope = $rootScope.$new();
     $controller('NotebookCtrl', {
       $scope: scope,
+      $routeParams: {noteId: 'note-1'},
       websocketMsgSrv: websocketMsgSrvMock,
       baseUrlSrv: baseUrlSrvMock,
     });
@@ -46,6 +65,27 @@ describe('Controller: NotebookCtrl', function() {
     it('check for scope functions to be defined : ' + fn, function() {
       expect(scope[fn]).toBeDefined();
     });
+  });
+
+  it('groups live-note history with the GET_NOTE msgId', function() {
+    expect(noteReads).toEqual(['note-1']);
+    expect(revisionHistoryRequests).toEqual([['note-1', 'classic-get-msg']]);
+  });
+
+  it('leaves revision-view history ungrouped', function() {
+    noteReads = [];
+    revisionReads = [];
+    revisionHistoryRequests = [];
+    controllerFactory('NotebookCtrl', {
+      $scope: rootScope.$new(),
+      $routeParams: {noteId: 'note-1', revisionId: 'revision-1'},
+      websocketMsgSrv: websocketMsgSrvMock,
+      baseUrlSrv: baseUrlSrvMock,
+    });
+
+    expect(noteReads).toEqual([]);
+    expect(revisionReads).toEqual([['note-1', 'revision-1']]);
+    expect(revisionHistoryRequests).toEqual([['note-1', undefined]]);
   });
 
   it('should set default value of "editorToggled" to false', function() {

@@ -14,6 +14,7 @@ import { InjectionToken } from '@angular/core';
 import { MessageReceiveDataTypeMap, WebSocketMessage } from '@zeppelin/sdk';
 
 export interface MessageInterceptor {
+  connected?(): void;
   received(data: WebSocketMessage<MessageReceiveDataTypeMap>): WebSocketMessage<MessageReceiveDataTypeMap>;
 }
 

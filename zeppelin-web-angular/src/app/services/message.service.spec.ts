@@ -15,6 +15,7 @@ import { NzMessageService } from 'ng-zorro-antd/message';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MessageInterceptor } from '@zeppelin/interfaces';
+import { Message } from '@zeppelin/sdk';
 import { WorkspaceComponent } from '../pages/workspace/workspace.component';
 import { BaseUrlService } from './base-url.service';
 import { MessageService } from './message.service';
@@ -38,6 +39,21 @@ describe('MessageService local add focus', () => {
     for (const service of offlineServices.splice(0)) {
       service.ngOnDestroy();
     }
+  });
+
+  it('notifies the interceptor before each connection attempt', () => {
+    const connected = vi.fn();
+    const interceptor: MessageInterceptor = { connected, received: message => message };
+    const baseConnect = vi.spyOn(Message.prototype, 'connect').mockImplementation(() => undefined);
+    const service = new MessageService({} as BaseUrlService, {} as TicketService, interceptor);
+    offlineServices.push(service);
+
+    service.connect();
+    service.connect();
+
+    expect(connected).toHaveBeenCalledTimes(2);
+    expect(baseConnect).toHaveBeenCalledTimes(2);
+    baseConnect.mockRestore();
   });
 
   it.each([
