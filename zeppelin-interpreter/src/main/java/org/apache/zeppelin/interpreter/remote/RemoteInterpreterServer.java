@@ -1185,9 +1185,14 @@ public class RemoteInterpreterServer extends Thread
       return serializeResourceResponse(null);
     } else {
       try {
+        if (message == null || message.resourceId == null
+            || !message.resourceId.equals(resource.getResourceId())) {
+          LOGGER.warn("Remote resource method target rejected");
+          throw ResourceResponseErrors.unavailable();
+        }
         Object o = resource.get();
-        Object ret = ResourceResponseMethodInvoker.invoke(
-            o, message.methodName, message.getParamTypes(), message.params);
+        Object ret = ResourceResponseMethodInvoker.invokeWithTypeNames(
+            o, message.methodName, message.paramClassnames, message.params);
         if (message.shouldPutResultIntoResourcePool()) {
           // if return resource name is specified,
           // then put result into resource pool
@@ -1200,7 +1205,9 @@ public class RemoteInterpreterServer extends Thread
 
           Resource returnValResource =
               pool.get(noteId, paragraphId, message.returnResourceName);
-          return serializeResourceResponse(returnValResource);
+          return serializeResourceResponse(
+              ResourceResponseMethodInvoker.requireExpectedReturnResource(
+                  returnValResource, message.resourceId, message.returnResourceName));
         } else {
           // if return resource name is not specified,
           // then return serialized result

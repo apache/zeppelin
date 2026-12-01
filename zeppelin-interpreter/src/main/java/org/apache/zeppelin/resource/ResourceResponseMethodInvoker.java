@@ -16,12 +16,13 @@
  */
 package org.apache.zeppelin.resource;
 
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
-import java.util.HashSet;
-import java.util.Set;
+import org.apache.zeppelin.tabledata.TableData;
 
-/** Invokes a remote resource method through an accessible public declaration. */
+import java.lang.reflect.Method;
+import java.util.Iterator;
+import java.util.Objects;
+
+/** Invokes the explicit, parameter-free operations exposed by remote data resources. */
 public final class ResourceResponseMethodInvoker {
   private ResourceResponseMethodInvoker() {
   }
@@ -29,69 +30,59 @@ public final class ResourceResponseMethodInvoker {
   public static Object invoke(
       Object target, String methodName, Class<?>[] parameterTypes, Object[] parameters)
       throws ReflectiveOperationException {
-    Class<?>[] types = parameterTypes == null ? new Class<?>[0] : parameterTypes;
-    Method method = resolve(target.getClass(), methodName, types);
-    return method.invoke(target, parameters);
+    int parameterCount = parameterTypes == null ? 0 : parameterTypes.length;
+    return invoke(target, methodName, parameterCount, parameters);
   }
 
-  private static Method resolve(Class<?> targetClass, String methodName, Class<?>[] parameterTypes)
+  public static Object invokeWithTypeNames(
+      Object target, String methodName, String[] parameterTypeNames, Object[] parameters)
+      throws ReflectiveOperationException {
+    int parameterCount = parameterTypeNames == null ? 0 : parameterTypeNames.length;
+    return invoke(target, methodName, parameterCount, parameters);
+  }
+
+  /** Requires a resource-returning operation to return only its exact declared result handle. */
+  public static Resource requireExpectedReturnResource(
+      Resource returned, ResourceId target, String returnResourceName)
       throws NoSuchMethodException {
-    Method targetMethod = targetClass.getMethod(methodName, parameterTypes);
-    if (hasPublicDeclaration(targetMethod)) {
-      return targetMethod;
+    if (returned == null || returned.getResourceId() == null || target == null
+        || returnResourceName == null) {
+      throw new NoSuchMethodException("Unexpected remote resource result handle");
     }
-
-    for (Class<?> type = targetClass.getSuperclass(); type != null; type = type.getSuperclass()) {
-      if (!Modifier.isPublic(type.getModifiers())) {
-        continue;
-      }
-      try {
-        Method method = type.getMethod(methodName, parameterTypes);
-        if (hasPublicDeclaration(method)) {
-          return method;
-        }
-      } catch (NoSuchMethodException ignored) {
-        // Continue with the public interface graph.
-      }
+    ResourceId actual = returned.getResourceId();
+    if (!Objects.equals(target.getResourcePoolId(), actual.getResourcePoolId())
+        || !Objects.equals(target.getNoteId(), actual.getNoteId())
+        || !Objects.equals(target.getParagraphId(), actual.getParagraphId())
+        || !Objects.equals(returnResourceName, actual.getName())) {
+      throw new NoSuchMethodException("Unexpected remote resource result handle");
     }
-
-    Method interfaceMethod = findPublicInterfaceMethod(
-        targetClass, methodName, parameterTypes, new HashSet<>());
-    if (interfaceMethod != null) {
-      return interfaceMethod;
-    }
-    throw new NoSuchMethodException("No callable public resource method");
+    return returned;
   }
 
-  private static Method findPublicInterfaceMethod(
-      Class<?> type, String methodName, Class<?>[] parameterTypes, Set<Class<?>> visited) {
-    for (Class<?> interfaceType : type.getInterfaces()) {
-      if (!visited.add(interfaceType)) {
-        continue;
-      }
-      if (Modifier.isPublic(interfaceType.getModifiers())) {
-        try {
-          Method method = interfaceType.getMethod(methodName, parameterTypes);
-          if (hasPublicDeclaration(method)) {
-            return method;
-          }
-        } catch (NoSuchMethodException ignored) {
-          // Search inherited interfaces below.
-        }
-      }
-      Method inherited = findPublicInterfaceMethod(
-          interfaceType, methodName, parameterTypes, visited);
-      if (inherited != null) {
-        return inherited;
-      }
+  private static Object invoke(
+      Object target, String methodName, int parameterCount, Object[] parameters)
+      throws ReflectiveOperationException {
+    if (target == null || methodName == null
+        || parameterCount != 0
+        || (parameters != null && parameters.length != 0)) {
+      throw new NoSuchMethodException("Unsupported remote resource operation");
     }
-    Class<?> superclass = type.getSuperclass();
-    return superclass == null ? null : findPublicInterfaceMethod(
-        superclass, methodName, parameterTypes, visited);
+    Method method = resolve(target, methodName);
+    return method.invoke(target);
   }
 
-  private static boolean hasPublicDeclaration(Method method) {
-    return Modifier.isPublic(method.getModifiers())
-        && Modifier.isPublic(method.getDeclaringClass().getModifiers());
+  private static Method resolve(Object target, String methodName)
+      throws NoSuchMethodException {
+    if (target instanceof TableData) {
+      if ("columns".equals(methodName) || "rows".equals(methodName)) {
+        return TableData.class.getMethod(methodName);
+      }
+    }
+    if (target instanceof Iterator) {
+      if ("hasNext".equals(methodName) || "next".equals(methodName)) {
+        return Iterator.class.getMethod(methodName);
+      }
+    }
+    throw new NoSuchMethodException("Unsupported remote resource operation");
   }
 }

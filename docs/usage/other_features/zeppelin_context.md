@@ -71,22 +71,38 @@ interpreter processes, the response uses a data-only contract. The supported val
   `columns`, `rows`, `hasNext`, and `next`
 
 Java collection implementations and arbitrary `Serializable` classes are local objects, not
-cross-process response values. An actual null remote value is explicitly encoded and returns
+cross-process response values. Remote method dispatch is likewise limited to the parameter-free
+`TableData.columns`, `TableData.rows`, `Iterator.hasNext`, and `Iterator.next` operations; other
+methods can only be invoked while the resource is local to the caller. An actual null remote value
+is explicitly encoded and returns
 `null`; a missing or empty legacy response is rejected. A non-serializable
 value, unsupported response type, serialization or reflection failure, timeout, or over-limit
 response fails the remote operation explicitly with the same generic remote error. Boundary logs
 record only the operation category, not response values or exception details.
 
+This is a remote-only behavioral compatibility change; local values and local method calls are
+unchanged. Before a coordinated server and interpreter restart, migrate remote collection and
+custom-serializable payloads to the supported arrays or table rows, and replace arbitrary remote
+method calls with the documented table and iterator operations.
+
 The complete Thrift response message—not only each string or binary field—is limited to 8 MiB,
 with cumulative field, container-element, and nesting budgets. Binary and string lengths consume
 that budget before allocation. The decoded value is separately limited to depth 32, 50,000 object
 references, 50,000 reference-array slots and graph edges, 4 MiB of primitive-array payload,
-100,000 visited values, 4 MiB of UTF-8 string data, and an estimated 16 MiB for the decoded value
-plus its defensive copy. Primitive array elements are measured by byte width rather than as
-individual objects. Resource responses use a separate four-request channel, bounding in-flight
-Thrift response messages to 32 MiB per process. Connecting, waiting for a response slot, and
-reading the RPC all have deadlines. Each resource-response connection carries one response and is
-then closed, whether the operation succeeds or fails.
+100,000 visited values, an independent 4 MiB limit for decoded string data measured as standard
+UTF-8, a separate 4 MiB limit for Java serialization string payloads measured as modified UTF-8,
+and an estimated 16 MiB for the decoded value plus its defensive copy. The string counters are
+independent; `U+0000` and supplementary characters can consume more of the modified UTF-8 wire
+budget. Primitive array elements are measured by byte width rather than as individual objects.
+The consumer admits at most four concurrent response reads and decodes. The
+central event server separately admits at most four response producers, holding each permit from
+handler entry through serialization and the final transport flush so slow readers cannot retain
+additional response graphs or buffers. Each complete encoded message is limited to 8 MiB; the
+Java serialization payload reserves the maximum 40-byte strict-binary Thrift success envelope.
+This bounds encoded buffers to 32 MiB on each side of the central boundary; the decoded and
+defensive-copy heap budget is separate. Connecting, waiting for either response slot, and reading
+the RPC all have deadlines. Each resource-response connection carries one response and is then
+closed, whether the operation succeeds or fails.
 
 <div class="codetabs" markdown="block">
   <div data-lang="scala" markdown="1">

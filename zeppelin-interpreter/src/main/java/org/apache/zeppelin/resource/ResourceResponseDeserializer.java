@@ -49,8 +49,11 @@ import java.util.Set;
  * {@code Serializable[]} are not part of the schema. Responses are limited to 8 MiB on the wire,
  * depth 32,
  * 50,000 references, 50,000 reference-array slots and graph edges, 100,000 visited decoded values,
- * 4 MiB of primitive-array payload, 4 MiB of UTF-8 string data, and a 16 MiB estimate for decoded
- * values plus defensive copies. Primitive elements consume their byte budget, not decoded-value
+ * 4 MiB of primitive-array payload, an independent 4 MiB limit for decoded string data measured
+ * as standard UTF-8, a separate 4 MiB limit for Java serialization string payloads measured as
+ * modified UTF-8, and a 16 MiB estimate for decoded values plus defensive copies. The two string
+ * counters are independent; {@code U+0000} and supplementary characters can consume more of the
+ * modified UTF-8 wire budget. Primitive elements consume their byte budget, not decoded-value
  * slots.
  */
 public final class ResourceResponseDeserializer {
@@ -144,7 +147,7 @@ public final class ResourceResponseDeserializer {
     }
 
     ByteBuffer source = response.duplicate();
-    SerializationStreamValidator.validate(source.duplicate());
+    validateSerializedResourceResponse(source);
     try (DataOnlyObjectInputStream input =
              new DataOnlyObjectInputStream(new ByteBufferInputStream(source))) {
       ObjectInputFilter configuredFilter = input.getObjectInputFilter();
@@ -159,12 +162,27 @@ public final class ResourceResponseDeserializer {
         throw invalidObject("Remote resource response contains trailing data");
       }
       return copyDataOnlyValue(value, new IdentityHashMap<>(),
-          Collections.newSetFromMap(new IdentityHashMap<>()), new GraphBudget());
+          Collections.newSetFromMap(new IdentityHashMap<>()), new GraphBudget(), 1);
     } catch (EOFException e) {
       throw invalidObject("Remote resource response is truncated", e);
     } catch (RuntimeException e) {
       throw invalidObject("Remote resource response could not be validated", e);
     }
+  }
+
+  /**
+   * Validates and defensively copies a response before Java serialization can inspect it.
+   * Only the returned graph may be passed to {@link java.io.ObjectOutputStream}; it contains
+   * exact data-schema classes and no caller-controlled serialization callbacks.
+   */
+  static Object copyResourceResponseForSerialization(Object value) throws InvalidObjectException {
+    return copyDataOnlyValue(value, new IdentityHashMap<>(),
+        Collections.newSetFromMap(new IdentityHashMap<>()), new GraphBudget(), 1);
+  }
+
+  /** Verifies that a trusted copied graph produced a stream accepted by the wire grammar. */
+  static void validateSerializedResourceResponse(ByteBuffer response) throws IOException {
+    SerializationStreamValidator.validate(response.duplicate());
   }
 
   private static ObjectInputFilter.Status mergeFilters(
@@ -231,8 +249,11 @@ public final class ResourceResponseDeserializer {
 
   private static Object copyDataOnlyValue(
       Object value, IdentityHashMap<Object, Object> copies, Set<Object> active,
-      GraphBudget budget)
+      GraphBudget budget, int depth)
       throws InvalidObjectException {
+    if (depth > MAX_DEPTH) {
+      throw invalidObject("Remote resource response exceeds the depth limit");
+    }
     boolean firstVisit = budget.visitValue(value);
     if (value == null) {
       return value;
@@ -256,6 +277,9 @@ public final class ResourceResponseDeserializer {
     try {
       Class<?> type = value.getClass();
       if (type.isArray()) {
+        if (!isAllowedDescriptorClass(type)) {
+          throw invalidObject("Unsupported remote resource array: " + type.getName());
+        }
         int length = Array.getLength(value);
         budget.reserveArray(type.getComponentType(), length);
         Object copy = Array.newInstance(type.getComponentType(), length);
@@ -266,7 +290,7 @@ public final class ResourceResponseDeserializer {
           for (int index = 0; index < length; index++) {
             budget.visitEdge();
             Array.set(copy, index,
-                copyDataOnlyValue(Array.get(value, index), copies, active, budget));
+                copyDataOnlyValue(Array.get(value, index), copies, active, budget, depth + 1));
           }
         }
         return copy;
@@ -277,11 +301,11 @@ public final class ResourceResponseDeserializer {
         requireNonNull(id.getResourcePoolId(), "resource pool id");
         requireNonNull(id.getName(), "resource name");
         String resourcePoolId = (String) copyChild(
-            id.getResourcePoolId(), copies, active, budget);
-        String noteId = (String) copyChild(id.getNoteId(), copies, active, budget);
+            id.getResourcePoolId(), copies, active, budget, depth);
+        String noteId = (String) copyChild(id.getNoteId(), copies, active, budget, depth);
         String paragraphId = (String) copyChild(
-            id.getParagraphId(), copies, active, budget);
-        String name = (String) copyChild(id.getName(), copies, active, budget);
+            id.getParagraphId(), copies, active, budget, depth);
+        String name = (String) copyChild(id.getName(), copies, active, budget, depth);
         ResourceId copy = new ResourceId(
             resourcePoolId, noteId, paragraphId, name);
         copies.put(value, copy);
@@ -293,9 +317,9 @@ public final class ResourceResponseDeserializer {
         requireNonNull(resource.getResourceId(), "resource id");
         requireNonNull(resource.getClassName(), "resource class name");
         ResourceId id = (ResourceId) copyChild(
-            resource.getResourceId(), copies, active, budget);
+            resource.getResourceId(), copies, active, budget, depth);
         String className = (String) copyChild(
-            resource.getClassName(), copies, active, budget);
+            resource.getClassName(), copies, active, budget, depth);
         Resource copy = new Resource(null, id, resource.isSerializable(), className);
         copies.put(value, copy);
         return copy;
@@ -305,9 +329,9 @@ public final class ResourceResponseDeserializer {
         ColumnDef column = (ColumnDef) value;
         requireNonNull(column.name(), "column name");
         requireNonNull(column.type(), "column type");
-        String name = (String) copyChild(column.name(), copies, active, budget);
+        String name = (String) copyChild(column.name(), copies, active, budget, depth);
         ColumnDef.TYPE columnType = (ColumnDef.TYPE) copyChild(
-            column.type(), copies, active, budget);
+            column.type(), copies, active, budget, depth);
         ColumnDef copy = new ColumnDef(name, columnType);
         copies.put(value, copy);
         return copy;
@@ -316,7 +340,7 @@ public final class ResourceResponseDeserializer {
         budget.reserveMutableObject(ROW_BYTES);
         Row row = (Row) value;
         requireNonNull(row.get(), "row data");
-        Row copy = new Row((Object[]) copyChild(row.get(), copies, active, budget));
+        Row copy = new Row((Object[]) copyChild(row.get(), copies, active, budget, depth));
         copies.put(value, copy);
         return copy;
       }
@@ -328,9 +352,9 @@ public final class ResourceResponseDeserializer {
 
   private static Object copyChild(
       Object value, IdentityHashMap<Object, Object> copies, Set<Object> active,
-      GraphBudget budget) throws InvalidObjectException {
+      GraphBudget budget, int parentDepth) throws InvalidObjectException {
     budget.visitEdge();
-    return copyDataOnlyValue(value, copies, active, budget);
+    return copyDataOnlyValue(value, copies, active, budget, parentDepth + 1);
   }
 
   private static void requireNonNull(Object value, String field) throws InvalidObjectException {
@@ -632,6 +656,8 @@ public final class ResourceResponseDeserializer {
     }
 
     private StringHandle readNewString(boolean longString) throws IOException {
+      // Stream lengths count modified UTF-8 bytes. GraphBudget applies the independent standard
+      // UTF-8 limit after decoding.
       long length = longString ? readLong() : readUnsignedShort();
       if (length < 0 || length > MAX_TOTAL_STRING_BYTES
           || totalStringBytes > MAX_TOTAL_STRING_BYTES - length) {
@@ -876,7 +902,9 @@ public final class ResourceResponseDeserializer {
     private int graphEdges;
     private int totalReferenceArrayElements;
     private long totalPrimitiveArrayBytes;
+    // Decoded string data measured as standard UTF-8, independently of the wire counter above.
     private int totalStringBytes;
+    private int totalModifiedUtfStringBytes;
     private long estimatedGraphBytes;
 
     private boolean visitValue(Object value) throws InvalidObjectException {
@@ -898,6 +926,9 @@ public final class ResourceResponseDeserializer {
         String string = (String) value;
         totalStringBytes = addWithinLimit(
             totalStringBytes, utf8Length(string), MAX_TOTAL_STRING_BYTES, "string byte");
+        totalModifiedUtfStringBytes = addWithinLimit(
+            totalModifiedUtfStringBytes, modifiedUtf8Length(string), MAX_TOTAL_STRING_BYTES,
+            "modified UTF-8 string byte");
         reserveHeap(STRING_HEADER_BYTES + 2L * string.length());
       } else {
         reserveHeap(IMMUTABLE_OBJECT_BYTES);
@@ -961,6 +992,29 @@ public final class ResourceResponseDeserializer {
         }
         if (bytes > MAX_TOTAL_STRING_BYTES) {
           throw invalidObject("Remote resource response exceeds the string byte limit");
+        }
+      }
+      return (int) bytes;
+    }
+
+    private static int modifiedUtf8Length(String value) throws InvalidObjectException {
+      long bytes = 0;
+      for (int index = 0; index < value.length(); index++) {
+        char current = value.charAt(index);
+        if (current == 0) {
+          bytes += 2;
+        } else if (current <= 0x7f) {
+          bytes++;
+        } else if (current <= 0x7ff) {
+          bytes += 2;
+        } else {
+          // Java modified UTF-8 encodes each UTF-16 code unit independently, so a
+          // supplementary character's surrogate pair consumes six bytes.
+          bytes += 3;
+        }
+        if (bytes > MAX_TOTAL_STRING_BYTES) {
+          throw invalidObject(
+              "Remote resource response exceeds the modified UTF-8 string byte limit");
         }
       }
       return (int) bytes;

@@ -46,6 +46,7 @@ import java.util.function.Function;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -222,9 +223,101 @@ class ResourceResponseDeserializerTest {
   }
 
   @Test
-  void validatesTheActualWireValueAfterWriteReplace() throws Exception {
-    assertEquals("replacement", roundTrip(new WriteReplaceString()));
-    assertRejected(new WriteReplaceUnknown());
+  void senderRejectsUnsupportedValuesBeforeSerializationHooksOrAllocationsRun() {
+    WriteReplaceString.writeReplaceCalled = false;
+    assertThrows(IOException.class,
+        () -> ResourceResponseSerializer.serializeResourceResponse(new WriteReplaceString()));
+    assertFalse(WriteReplaceString.writeReplaceCalled);
+
+    PreLimitAllocationValue.writeObjectCalled = false;
+    PreLimitAllocationValue.allocated = null;
+    assertThrows(IOException.class,
+        () -> ResourceResponseSerializer.serializeResourceResponse(
+            new PreLimitAllocationValue()));
+    assertFalse(PreLimitAllocationValue.writeObjectCalled);
+    assertNull(PreLimitAllocationValue.allocated);
+
+    assertThrows(IOException.class,
+        () -> ResourceResponseSerializer.serializeResourceResponse(
+            new Object[] {"value", new UnknownValue()}));
+    assertThrows(IOException.class,
+        () -> ResourceResponseSerializer.serializeResourceResponse(
+            new Serializable[] {"value"}));
+  }
+
+  @Test
+  void senderBoundsTheEncodedStreamBeforeGrowingPastTheWireLimit() {
+    byte[] primitivePayload =
+        new byte[ResourceResponseDeserializer.MAX_TOTAL_PRIMITIVE_ARRAY_BYTES];
+    String threeByteCharacters = "\u0800".repeat(
+        ResourceResponseDeserializer.MAX_TOTAL_STRING_BYTES / 3);
+
+    IOException failure = assertThrows(IOException.class,
+        () -> ResourceResponseSerializer.serializeResourceResponse(
+            new Object[] {primitivePayload, threeByteCharacters}));
+    assertEquals("Remote resource response exceeds the byte limit", failure.getMessage());
+  }
+
+  @Test
+  void senderReservesTheCompleteThriftResponseEnvelope() throws Exception {
+    byte[] primitivePayload =
+        new byte[ResourceResponseDeserializer.MAX_TOTAL_PRIMITIVE_ARRAY_BYTES];
+    int maximumThreeByteCharacters =
+        ResourceResponseDeserializer.MAX_TOTAL_STRING_BYTES / 3;
+    String atLimit = "\u0800".repeat(maximumThreeByteCharacters - 39);
+    ByteBuffer encoded = ResourceResponseSerializer.serializeResourceResponse(
+        new Object[] {primitivePayload, atLimit});
+    assertEquals(ResourceResponseLimits.MAX_SERIALIZED_RESPONSE_BYTES - 2,
+        encoded.remaining());
+    assertNotNull(ResourceResponseDeserializer.deserializeResourceResponse(encoded));
+
+    String overLimit = "\u0800".repeat(maximumThreeByteCharacters - 38);
+    IOException failure = assertThrows(IOException.class,
+        () -> ResourceResponseSerializer.serializeResourceResponse(
+            new Object[] {primitivePayload, overLimit}));
+    assertEquals("Remote resource response exceeds the byte limit", failure.getMessage());
+  }
+
+  @Test
+  void senderAndReceiverEnforceIndependentStandardAndModifiedUtfBudgets() throws Exception {
+    String modifiedUtfAtLimit = "\0".repeat(
+        ResourceResponseDeserializer.MAX_TOTAL_STRING_BYTES / 2);
+    Object[] repeatedIdentity = new Object[] {modifiedUtfAtLimit, modifiedUtfAtLimit};
+    Object[] copied = (Object[]) roundTrip(repeatedIdentity);
+    assertEquals(modifiedUtfAtLimit, copied[0]);
+    assertSame(copied[0], copied[1]);
+
+    assertThrows(IOException.class,
+        () -> ResourceResponseSerializer.serializeResourceResponse(modifiedUtfAtLimit + "\0"));
+
+    String supplementary = "\ud83d\ude00";
+    String supplementaryAtLimit = supplementary.repeat(
+        ResourceResponseDeserializer.MAX_TOTAL_STRING_BYTES / 6);
+    assertEquals(supplementaryAtLimit, roundTrip(supplementaryAtLimit));
+    assertThrows(IOException.class,
+        () -> ResourceResponseSerializer.serializeResourceResponse(
+            supplementaryAtLimit + supplementary));
+  }
+
+  @Test
+  void senderEnforcesDepthBeforeRecursionCanExhaustTheStack() throws Exception {
+    Object atLimit = "leaf";
+    for (int depth = 1; depth < ResourceResponseDeserializer.MAX_DEPTH; depth++) {
+      atLimit = new Object[] {atLimit};
+    }
+    assertNotNull(roundTrip(atLimit));
+
+    Object beyondLimit = new Object[] {atLimit};
+    IOException failure = assertThrows(IOException.class,
+        () -> ResourceResponseSerializer.serializeResourceResponse(beyondLimit));
+    assertEquals("Remote resource response exceeds the depth limit", failure.getMessage());
+  }
+
+  @Test
+  void senderRejectsSerializationReferenceOverheadThatTheReceiverWouldReject() {
+    assertThrows(IOException.class,
+        () -> ResourceResponseSerializer.serializeResourceResponse(
+            new Object[ResourceResponseDeserializer.MAX_REFERENCE_ARRAY_LENGTH]));
   }
 
   @Test
@@ -469,17 +562,23 @@ class ResourceResponseDeserializerTest {
 
   private static class WriteReplaceString implements Serializable {
     private static final long serialVersionUID = 1L;
+    private static boolean writeReplaceCalled;
 
     private Object writeReplace() {
+      writeReplaceCalled = true;
       return "replacement";
     }
   }
 
-  private static class WriteReplaceUnknown implements Serializable {
+  private static class PreLimitAllocationValue implements Serializable {
     private static final long serialVersionUID = 1L;
+    private static boolean writeObjectCalled;
+    private static byte[] allocated;
 
-    private Object writeReplace() {
-      return new UnknownValue();
+    private void writeObject(ObjectOutputStream output) throws IOException {
+      writeObjectCalled = true;
+      allocated = new byte[ResourceResponseLimits.MAX_MESSAGE_BYTES + 1];
+      output.write(allocated);
     }
   }
 }

@@ -31,11 +31,16 @@ import org.apache.zeppelin.interpreter.remote.InvokeResourceMethodEventMessage;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterRunningProcess;
 import org.apache.zeppelin.interpreter.thrift.InterpreterRPCException;
+import org.apache.zeppelin.resource.LocalResourcePool;
 import org.apache.zeppelin.resource.Resource;
 import org.apache.zeppelin.resource.ResourceId;
+import org.apache.zeppelin.resource.ResourcePool;
 import org.apache.zeppelin.resource.ResourceResponseDeserializer;
 import org.apache.zeppelin.resource.ResourceResponseErrors;
 import org.apache.zeppelin.resource.ResourceResponseSerializer;
+import org.apache.zeppelin.tabledata.ColumnDef;
+import org.apache.zeppelin.tabledata.Row;
+import org.apache.zeppelin.tabledata.TableData;
 import org.junit.jupiter.api.Test;
 
 import java.io.Serializable;
@@ -43,12 +48,14 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -106,6 +113,75 @@ class RemoteResourceResponseTest {
 
     assertEquals(ResourceResponseErrors.UNAVAILABLE_MESSAGE, getFailure.getErrorMessage());
     assertEquals(ResourceResponseErrors.UNAVAILABLE_MESSAGE, invokeFailure.getErrorMessage());
+  }
+
+  @Test
+  void localResourceInvocationRejectsAMismatchedResolvedTarget() throws Exception {
+    TrackingTableData.columnsCalled = false;
+    LocalResourcePool resources = new LocalResourcePool("pool");
+    resources.put("other-note", "paragraph", "table", new TrackingTableData());
+    Resource mismatched = resources.get("other-note", "paragraph", "table");
+
+    ResourcePool pool = mock(ResourcePool.class);
+    when(pool.id()).thenReturn("pool");
+    when(pool.get("note", "paragraph", "table")).thenReturn(mismatched);
+    InterpreterSettingManager manager = mock(InterpreterSettingManager.class);
+    ManagedInterpreterGroup group = mock(ManagedInterpreterGroup.class);
+    when(manager.getInterpreterGroupById("pool")).thenReturn(group);
+    when(group.getResourcePool()).thenReturn(pool);
+    RemoteInterpreterEventServer server =
+        new RemoteInterpreterEventServer(mock(ZeppelinConfiguration.class), manager);
+    ResourceId requested = ResourceId.fromJson(
+        "{\"resourcePoolId\":\"pool\",\"name\":\"table\","
+            + "\"noteId\":\"note\",\"paragraphId\":\"paragraph\"}");
+    InvokeResourceMethodEventMessage invocation = new InvokeResourceMethodEventMessage(
+        requested, "columns", null, null, null);
+
+    InterpreterRPCException failure = assertThrows(
+        InterpreterRPCException.class,
+        () -> server.invokeMethod("requesting-group", invocation.toJson()));
+    assertEquals(ResourceResponseErrors.UNAVAILABLE_MESSAGE, failure.getErrorMessage());
+    assertFalse(TrackingTableData.columnsCalled);
+  }
+
+  @Test
+  void localResourceReadWorksWithoutARemoteProcess() throws Exception {
+    LocalResourcePool resources = new LocalResourcePool("pool");
+    resources.put(null, null, "name", "local-value");
+    InterpreterSettingManager manager = mock(InterpreterSettingManager.class);
+    ManagedInterpreterGroup group = mock(ManagedInterpreterGroup.class);
+    when(manager.getInterpreterGroupById("pool")).thenReturn(group);
+    when(group.getResourcePool()).thenReturn(resources);
+    RemoteInterpreterEventServer server =
+        new RemoteInterpreterEventServer(mock(ZeppelinConfiguration.class), manager);
+
+    ByteBuffer response = server.getResource(RESOURCE_ID.toJson());
+    assertEquals("local-value",
+        ResourceResponseDeserializer.deserializeResourceResponse(response));
+  }
+
+  @Test
+  void resourceReturningInvocationRejectsAForgedAlternateHandle() throws Exception {
+    InvokeResourceMethodEventMessage invocation = new InvokeResourceMethodEventMessage(
+        RESOURCE_ID, "rows", null, null, "result");
+
+    LocalResourcePool expectedPool = new LocalResourcePool("pool");
+    expectedPool.put(null, null, "result", "value");
+    RemoteInterpreterEventServer expectedServer = createServer(
+        ResourceResponseSerializer.serializeResourceResponse(
+            expectedPool.get(null, null, "result")));
+    Resource returned = (Resource) ResourceResponseDeserializer.deserializeResourceResponse(
+        expectedServer.invokeMethod("requesting-group", invocation.toJson()));
+    assertEquals("result", returned.getResourceId().getName());
+
+    LocalResourcePool forgedPool = new LocalResourcePool("other-pool");
+    forgedPool.put(null, null, "result", "value");
+    RemoteInterpreterEventServer forgedServer = createServer(
+        ResourceResponseSerializer.serializeResourceResponse(
+            forgedPool.get(null, null, "result")));
+    InterpreterRPCException failure = assertThrows(InterpreterRPCException.class,
+        () -> forgedServer.invokeMethod("requesting-group", invocation.toJson()));
+    assertEquals(ResourceResponseErrors.UNAVAILABLE_MESSAGE, failure.getErrorMessage());
   }
 
   @Test
@@ -231,6 +307,21 @@ class RemoteResourceResponseTest {
 
   private InvokeResourceMethodEventMessage invocation() {
     return new InvokeResourceMethodEventMessage(RESOURCE_ID, "method", null, null, null);
+  }
+
+  private static final class TrackingTableData implements TableData {
+    private static boolean columnsCalled;
+
+    @Override
+    public ColumnDef[] columns() {
+      columnsCalled = true;
+      return new ColumnDef[] {new ColumnDef("value", ColumnDef.TYPE.STRING)};
+    }
+
+    @Override
+    public Iterator<Row> rows() {
+      return List.<Row>of().iterator();
+    }
   }
 
   private byte[] thriftResponse(String method, ByteBuffer value) throws Exception {
