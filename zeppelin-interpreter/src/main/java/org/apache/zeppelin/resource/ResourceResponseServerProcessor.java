@@ -25,26 +25,45 @@ import org.apache.thrift.protocol.TMessageType;
 import org.apache.thrift.protocol.TProtocol;
 import org.apache.thrift.protocol.TProtocolUtil;
 import org.apache.thrift.protocol.TType;
+import org.apache.thrift.transport.TSocket;
+import org.apache.thrift.transport.TTransport;
 import org.apache.thrift.transport.TTransportException;
 import org.apache.zeppelin.interpreter.thrift.RemoteInterpreterEventService;
 
 import java.io.InterruptedIOException;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Holds a central producer budget through serialization and the final transport flush. */
+/** Holds a central producer budget through request decoding and the final response flush. */
 public final class ResourceResponseServerProcessor<
     I extends RemoteInterpreterEventService.Iface>
     extends RemoteInterpreterEventService.Processor<I> {
+  private static final ScheduledThreadPoolExecutor DEADLINE_EXECUTOR = createDeadlineExecutor();
+
   private final I iface;
   private final long permitWaitMillis;
+  private final long responseDeadlineMillis;
 
   public ResourceResponseServerProcessor(I iface) {
-    this(iface, ResourceResponseLimits.PERMIT_WAIT_MILLIS);
+    this(iface, ResourceResponseLimits.PERMIT_WAIT_MILLIS,
+        ResourceResponseLimits.RPC_SERVER_RESPONSE_TIMEOUT_MILLIS);
   }
 
   ResourceResponseServerProcessor(I iface, long permitWaitMillis) {
+    this(iface, permitWaitMillis, ResourceResponseLimits.RPC_SERVER_RESPONSE_TIMEOUT_MILLIS);
+  }
+
+  ResourceResponseServerProcessor(
+      I iface, long permitWaitMillis, long responseDeadlineMillis) {
     super(iface);
+    if (responseDeadlineMillis <= 0) {
+      throw new IllegalArgumentException("Response deadline must be positive");
+    }
     this.iface = iface;
     this.permitWaitMillis = permitWaitMillis;
+    this.responseDeadlineMillis = responseDeadlineMillis;
   }
 
   @Override
@@ -69,9 +88,22 @@ public final class ResourceResponseServerProcessor<
           TTransportException.TIMED_OUT,
           "Remote resource response producer slot unavailable", e);
     }
-    try (ResourceResponseLimits.Permit ignored = permit) {
+    // Resources close in reverse order, so the one-shot transport closes before permit release.
+    try (ResourceResponseLimits.Permit permitScope = permit;
+         ProducerDeadline deadlineScope = new ProducerDeadline(
+             input.getTransport(), output.getTransport(), responseDeadlineMillis)) {
       function.process(message.seqid, input, output, iface);
     }
+  }
+
+  private static ScheduledThreadPoolExecutor createDeadlineExecutor() {
+    ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, runnable -> {
+      Thread thread = new Thread(runnable, "resource-response-deadline");
+      thread.setDaemon(true);
+      return thread;
+    });
+    executor.setRemoveOnCancelPolicy(true);
+    return executor;
   }
 
   private static boolean isResourceResponseMethod(String methodName) {
@@ -89,5 +121,43 @@ public final class ResourceResponseServerProcessor<
     exception.write(output);
     output.writeMessageEnd();
     output.getTransport().flush();
+  }
+
+  /**
+   * Closes both sides of the one-shot call when its absolute deadline expires. Closing an accepted
+   * socket interrupts both incomplete argument reads and writes to a peer that stopped reading.
+   * Normal completion also closes the transports, but only after the generated final flush.
+   */
+  private static final class ProducerDeadline implements AutoCloseable {
+    private final TTransport input;
+    private final TTransport output;
+    private final AtomicBoolean closed = new AtomicBoolean();
+    private final ScheduledFuture<?> deadline;
+
+    private ProducerDeadline(TTransport input, TTransport output, long deadlineMillis) {
+      this.input = input;
+      this.output = output;
+      if (input instanceof TSocket) {
+        ((TSocket) input).setSocketTimeout(
+            (int) Math.min(Integer.MAX_VALUE, deadlineMillis));
+      }
+      this.deadline = DEADLINE_EXECUTOR.schedule(
+          this::closeTransports, deadlineMillis, TimeUnit.MILLISECONDS);
+    }
+
+    @Override
+    public void close() {
+      deadline.cancel(false);
+      closeTransports();
+    }
+
+    private void closeTransports() {
+      if (closed.compareAndSet(false, true)) {
+        input.close();
+        if (output != input) {
+          output.close();
+        }
+      }
+    }
   }
 }

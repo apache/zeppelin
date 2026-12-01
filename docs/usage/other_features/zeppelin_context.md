@@ -92,8 +92,9 @@ references, 50,000 reference-array slots and graph edges, 4 MiB of primitive-arr
 100,000 visited values, an independent 4 MiB limit for decoded string data measured as standard
 UTF-8, a separate 4 MiB limit for Java serialization string payloads measured as modified UTF-8,
 and an estimated 16 MiB for the decoded value plus its defensive copy. The string counters are
-independent; `U+0000` and supplementary characters can consume more of the modified UTF-8 wire
-budget. Primitive array elements are measured by byte width rather than as individual objects.
+independent. The modified UTF-8 limit is not a standard UTF-8 measurement: `U+0000` counts as two
+modified UTF-8 bytes instead of one, and a supplementary character counts as six bytes instead of
+four. Primitive array elements are measured by byte width rather than as individual objects.
 The consumer admits at most four concurrent response reads and decodes. The
 central event server separately admits at most four response producers, holding each permit from
 handler entry through serialization and the final transport flush so slow readers cannot retain
@@ -101,8 +102,9 @@ additional response graphs or buffers. Each complete encoded message is limited 
 Java serialization payload reserves the maximum 40-byte strict-binary Thrift success envelope.
 This bounds encoded buffers to 32 MiB on each side of the central boundary; the decoded and
 defensive-copy heap budget is separate. Connecting, waiting for either response slot, and reading
-the RPC all have deadlines. Each resource-response connection carries one response and is then
-closed, whether the operation succeeds or fails.
+the RPC all have deadlines. The accepted producer operation also has one deadline from argument
+reads through the final response flush. Each resource-response connection carries one response
+and is then closed, whether the operation succeeds or fails.
 
 <div class="codetabs" markdown="block">
   <div data-lang="scala" markdown="1">

@@ -47,6 +47,7 @@ public final class ResourceResponseLimits {
   public static final int PERMIT_WAIT_MILLIS = 5_000;
   public static final int RPC_CONNECT_TIMEOUT_MILLIS = 5_000;
   public static final int RPC_READ_TIMEOUT_MILLIS = 10_000;
+  public static final int RPC_SERVER_RESPONSE_TIMEOUT_MILLIS = 10_000;
   public static final long MAX_IN_FLIGHT_MESSAGE_BYTES =
       (long) MAX_MESSAGE_BYTES * MAX_CONCURRENT_RESPONSES;
 
