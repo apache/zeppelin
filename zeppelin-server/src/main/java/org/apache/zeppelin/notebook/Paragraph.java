@@ -184,13 +184,17 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
 
   public void parseText() {
     // parse text to get interpreter component
-    if (this.text != null) {
-      // clean localProperties, otherwise previous localProperties will be used for the next run
-      ParagraphTextParser.ParseResult result = ParagraphTextParser.parse(this.text);
-      localProperties = result.getLocalProperties();
-      setIntpText(result.getIntpText());
-      this.scriptText = result.getScriptText();
+    if (this.text == null) {
+      localProperties = new HashMap<>();
+      setIntpText(null);
+      scriptText = null;
+      return;
     }
+    // clean localProperties, otherwise previous localProperties will be used for the next run
+    ParagraphTextParser.ParseResult result = ParagraphTextParser.parse(this.text);
+    localProperties = result.getLocalProperties();
+    setIntpText(result.getIntpText());
+    this.scriptText = result.getScriptText();
   }
 
   public AuthenticationInfo getAuthenticationInfo() {
