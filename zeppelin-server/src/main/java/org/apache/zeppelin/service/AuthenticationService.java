@@ -41,10 +41,6 @@ public interface AuthenticationService {
    */
   Set<String> getAssociatedRoles();
 
-  default boolean hasRole(String role) {
-    return getAssociatedRoles().contains(role);
-  }
-
   Collection<Realm> getRealmsList();
 
   boolean isAuthenticated();

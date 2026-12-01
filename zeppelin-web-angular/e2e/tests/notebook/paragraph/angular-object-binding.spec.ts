@@ -105,7 +105,7 @@ test.describe('Notebook-scoped Angular objects', () => {
         group: python.group,
         properties: python.properties,
         dependencies: python.dependencies,
-        option: { ...python.option, isExistingProcess: false }
+        option: { ...python.option, isExistingProcess: false, perNote: 'scoped' }
       }
     });
     expect(settingResponse.ok()).toBeTruthy();

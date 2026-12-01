@@ -357,11 +357,13 @@ class InterpreterRestApiTest extends AbstractTestRestApi {
       for (InterpreterSetting setting : settings) {
         if (setting.getName().equals("md")) {
           // call restart interpreter API
+          setting.getOption().setPerNote(InterpreterOption.SCOPED);
           JsonObject request = new JsonObject();
           request.addProperty("noteId", noteId);
           CloseableHttpResponse put = httpPut("/interpreter/setting/restart/" + setting.getId(),
               request.toString());
           assertThat("test interpreter restart:", put, isAllowed());
+          assertSettingResponse(put, setting.getId());
           put.close();
           break;
         }
@@ -473,16 +475,27 @@ class InterpreterRestApiTest extends AbstractTestRestApi {
       assertThat("scoped interpreter restart:", put, isAllowed());
       put.close();
 
-      // Restart shared mode of Interpreter for note.
+      // A note-scoped request must not close a target shared by other notes or users.
       mdIntpSetting.getOption().setPerNote(InterpreterOption.SHARED);
       put = httpPut("/interpreter/setting/restart/" + mdIntpSetting.getId(), jsonRequest);
-      assertThat("shared interpreter restart:", put, isAllowed());
+      assertThat("shared interpreter restart:", put, isForbidden());
       put.close();
 
     } finally {
       if (null != noteId) {
         notebook.removeNote(noteId, anonymous);
       }
+    }
+  }
+
+  @Test
+  void testRestartInterpreterSettingGlobally() throws IOException {
+    InterpreterSetting setting = notebook.getInterpreterSettingManager().getByName("md");
+
+    try (CloseableHttpResponse put =
+        httpPut("/interpreter/restart/" + setting.getId(), "")) {
+      assertThat("global interpreter restart:", put, isAllowed());
+      assertSettingResponse(put, setting.getId());
     }
   }
 
@@ -513,6 +526,14 @@ class InterpreterRestApiTest extends AbstractTestRestApi {
   private JsonObject getBodyFieldFromResponse(String rawResponse) {
     JsonObject response = gson.fromJson(rawResponse, JsonElement.class).getAsJsonObject();
     return response.getAsJsonObject("body");
+  }
+
+  private void assertSettingResponse(CloseableHttpResponse response, String settingId)
+      throws IOException {
+    String rawResponse = EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
+    JsonObject json = gson.fromJson(rawResponse, JsonObject.class);
+    assertEquals("OK", json.get("status").getAsString());
+    assertEquals(settingId, json.getAsJsonObject("body").get("id").getAsString());
   }
 
   private JsonArray getArrayBodyFieldFromResponse(String rawResponse) {
