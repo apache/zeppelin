@@ -1449,8 +1449,11 @@ public class NotebookService {
           new IllegalArgumentException("Target note required for Angular object writes"), context);
       return false;
     }
-    return checkPermission(
-        noteId, Permission.WRITER, Message.OP.ANGULAR_OBJECT_UPDATED, context, callback);
+    if (!authorizationService.isWriter(noteId, context.getUserAndRoles())) {
+      callback.onFailure(new ForbiddenException("Insufficient privileges"), context);
+      return false;
+    }
+    return true;
   }
 
   public void patchParagraph(final String noteId, final String paragraphId, String patchText,

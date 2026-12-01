@@ -125,7 +125,8 @@ class NotebookServerAngularObjectTest {
 
     send(op, READER, PARAGRAPH, "edited");
 
-    assertResponse(OP.AUTH_INFO);
+    Message response = response(OP.AUTH_INFO);
+    assertEquals("Insufficient privileges", response.get("info"));
     assertEquals(binding, registry.get(NAME, NOTE, PARAGRAPH));
     assertEquals("initial", binding.get());
     verify(note, never()).addOrUpdateAngularObject(anyString(), any());
@@ -181,7 +182,7 @@ class NotebookServerAngularObjectTest {
 
     send(OP.ANGULAR_OBJECT_UPDATED, WRITER, null, "edited");
 
-    assertResponse(OP.ERROR_INFO);
+    response(OP.ERROR_INFO);
     assertEquals("global", shared.get());
     assertEquals("other note", other.get());
     verify(note, never()).addOrUpdateAngularObject(anyString(), any());
@@ -213,10 +214,12 @@ class NotebookServerAngularObjectTest {
     server.onMessage(socket, message.toJson());
   }
 
-  private void assertResponse(OP op) throws IOException {
+  private Message response(OP op) throws IOException {
     ArgumentCaptor<String> response = ArgumentCaptor.forClass(String.class);
     verify(socket).send(response.capture());
-    assertEquals(op, server.deserializeMessage(response.getValue()).op);
+    Message message = server.deserializeMessage(response.getValue());
+    assertEquals(op, message.op);
+    return message;
   }
 
   private static final class LegacyOverrideNotebookServer extends NotebookServer {
