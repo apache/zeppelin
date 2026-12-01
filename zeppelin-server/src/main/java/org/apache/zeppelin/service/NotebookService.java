@@ -1412,12 +1412,7 @@ public class NotebookService {
                                   String varName, Object varValue,
                                   ServiceContext context,
                                   ServiceCallback<AngularObject> callback) throws IOException {
-    if (StringUtils.isBlank(noteId)) {
-      callback.onFailure(new IllegalArgumentException("Target note required for Angular object writes"), context);
-      return;
-    }
-    if (!checkPermission(noteId, Permission.WRITER, Message.OP.ANGULAR_OBJECT_UPDATED, context,
-        callback)) {
+    if (!checkAngularObjectWritePermission(noteId, context, callback)) {
       return;
     }
 
@@ -1433,8 +1428,10 @@ public class NotebookService {
       // A notebook ACL can authorize writes only within that notebook's scope.
       AngularObjectRegistry registry = group.getAngularObjectRegistry();
       AngularObject ao = registry.get(varName, noteId, paragraphId);
-      if (ao != null && noteId.equals(ao.getNoteId())
-          && StringUtils.equals(paragraphId, ao.getParagraphId())) {
+      if (ao == null && paragraphId != null) {
+        ao = registry.get(varName, noteId, null);
+      }
+      if (ao != null && noteId.equals(ao.getNoteId())) {
         ao.set(varValue, false);
         callback.onSuccess(ao, context);
         return;
@@ -1443,6 +1440,17 @@ public class NotebookService {
     }
 
     callback.onFailure(new IllegalArgumentException("Angular object not found in the requested note scope"), context);
+  }
+
+  public <T> boolean checkAngularObjectWritePermission(
+      String noteId, ServiceContext context, ServiceCallback<T> callback) throws IOException {
+    if (StringUtils.isBlank(noteId)) {
+      callback.onFailure(
+          new IllegalArgumentException("Target note required for Angular object writes"), context);
+      return false;
+    }
+    return checkPermission(
+        noteId, Permission.WRITER, Message.OP.ANGULAR_OBJECT_UPDATED, context, callback);
   }
 
   public void patchParagraph(final String noteId, final String paragraphId, String patchText,

@@ -1502,9 +1502,16 @@ public class NotebookServer implements AngularObjectRegistryListener,
   protected void angularObjectClientBind(NotebookSocket conn, ServiceContext context,
                                          Message fromMessage) throws Exception {
     String noteId = fromMessage.getType("noteId");
-    if (!canWriteAngularObject(conn, noteId, context)) {
+    if (!getNotebookService().checkAngularObjectWritePermission(
+        noteId, context, new WebSocketServiceCallback<>(conn))) {
       return;
     }
+    angularObjectClientBind(conn, fromMessage);
+  }
+
+  protected void angularObjectClientBind(NotebookSocket conn, Message fromMessage)
+      throws Exception {
+    String noteId = fromMessage.getType("noteId");
     String varName = fromMessage.getType("name");
     Object varValue = fromMessage.get("value");
     String paragraphId = fromMessage.getType("paragraphId");
@@ -1541,9 +1548,16 @@ public class NotebookServer implements AngularObjectRegistryListener,
   protected void angularObjectClientUnbind(NotebookSocket conn, ServiceContext context,
                                            Message fromMessage) throws Exception {
     String noteId = fromMessage.getType("noteId");
-    if (!canWriteAngularObject(conn, noteId, context)) {
+    if (!getNotebookService().checkAngularObjectWritePermission(
+        noteId, context, new WebSocketServiceCallback<>(conn))) {
       return;
     }
+    angularObjectClientUnbind(conn, fromMessage);
+  }
+
+  protected void angularObjectClientUnbind(NotebookSocket conn, Message fromMessage)
+      throws Exception {
+    String noteId = fromMessage.getType("noteId");
     String varName = fromMessage.getType("name");
     String paragraphId = fromMessage.getType("paragraphId");
     if (paragraphId == null) {
@@ -1569,19 +1583,6 @@ public class NotebookServer implements AngularObjectRegistryListener,
         }
         return null;
       });
-  }
-
-  private boolean canWriteAngularObject(NotebookSocket conn, String noteId, ServiceContext context)
-      throws IOException {
-    if (StringUtils.isBlank(noteId)) {
-      throw new IllegalArgumentException("Target note required for Angular object writes");
-    }
-    if (!authorizationService.isWriter(noteId, context.getUserAndRoles())) {
-      permissionError(conn, "change Angular objects in", context.getAutheInfo().getUser(),
-          context.getUserAndRoles(), authorizationService.getWriters(noteId));
-      return false;
-    }
-    return true;
   }
 
   private InterpreterGroup findInterpreterGroupForParagraph(Note note, String paragraphId) throws Exception {
