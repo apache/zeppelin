@@ -18,10 +18,10 @@ package org.apache.zeppelin.service;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Set;
 import org.apache.zeppelin.common.SessionInfo;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
-import org.apache.zeppelin.interpreter.ExecutionContext;
-import org.apache.zeppelin.interpreter.InterpreterSetting;
+import org.apache.zeppelin.conf.ZeppelinConfiguration.ConfVars;
 import org.apache.zeppelin.interpreter.InterpreterSettingManager;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
@@ -40,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -49,8 +50,10 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class SessionManagerServiceTest {
-  private final AuthenticationInfo owner = new AuthenticationInfo("owner");
-  private final AuthenticationInfo otherUser = new AuthenticationInfo("otherUser");
+  private final AuthenticationInfo owner =
+      new AuthenticationInfo("owner", Set.of("shared-role"), null);
+  private final AuthenticationInfo otherUser =
+      new AuthenticationInfo("otherUser", Set.of("shared-role"), null);
   private final Notebook notebook = mock(Notebook.class);
   private final InterpreterSettingManager settings = mock(InterpreterSettingManager.class);
   private SessionManagerService service;
@@ -58,7 +61,9 @@ class SessionManagerServiceTest {
   @BeforeEach
   void setUp() throws IOException {
     when(notebook.createNote(anyString(), any(AuthenticationInfo.class))).thenReturn("note-id");
-    service = new SessionManagerService(notebook, settings, ZeppelinConfiguration.load());
+    ZeppelinConfiguration zConf = ZeppelinConfiguration.load();
+    zConf.setProperty(ConfVars.ZEPPELIN_OWNER_ROLE.getVarName(), "zeppelin-admin");
+    service = new SessionManagerService(notebook, settings, zConf);
   }
 
   @AfterEach
@@ -86,25 +91,38 @@ class SessionManagerServiceTest {
   }
 
   @Test
-  void ownerStopsInterpreterAndRemovesNote() throws Exception {
+  void ownerStopsExactInterpreterGroupAndRemovesNoteAsOwner() throws Exception {
     SessionInfo session = service.createSession("md", owner);
     String sessionId = session.getSessionId();
     ManagedInterpreterGroup group = mock(ManagedInterpreterGroup.class);
-    InterpreterSetting setting = mock(InterpreterSetting.class);
     when(settings.getInterpreterGroupById(sessionId)).thenReturn(group);
-    when(group.getInterpreterSetting()).thenReturn(setting);
 
     AuthenticationInfo caller = new AuthenticationInfo(owner.getUser());
     assertTrue(service.stopSession(sessionId, caller));
 
-    ArgumentCaptor<ExecutionContext> context = ArgumentCaptor.forClass(ExecutionContext.class);
-    verify(setting).closeInterpreters(context.capture());
-    assertEquals(owner.getUser(), context.getValue().getUser());
-    assertEquals(session.getNoteId(), context.getValue().getNoteId());
-    assertEquals(sessionId, context.getValue().getInterpreterGroupId());
-    verify(notebook).removeNote(session.getNoteId(), caller);
+    verify(group).close();
+    verifyNoMoreInteractions(group);
+    ArgumentCaptor<AuthenticationInfo> subject = ArgumentCaptor.forClass(AuthenticationInfo.class);
+    verify(notebook).removeNote(eq(session.getNoteId()), subject.capture());
+    assertEquals(owner.getUser(), subject.getValue().getUser());
     assertNull(service.getSessionInfo(sessionId, owner));
     assertFalse(service.stopSession(sessionId, owner));
+  }
+
+  @Test
+  void configuredAdministratorCanManageAnotherUsersSession() throws Exception {
+    SessionInfo session = service.createSession("md", owner);
+    AuthenticationInfo administrator =
+        new AuthenticationInfo("administrator", Set.of("zeppelin-admin"), null);
+
+    assertEquals(List.of(session), service.listSessions(null, administrator));
+    assertEquals(session, service.getSessionInfo(session.getSessionId(), administrator));
+    assertTrue(service.stopSession(session.getSessionId(), administrator));
+
+    ArgumentCaptor<AuthenticationInfo> subject = ArgumentCaptor.forClass(AuthenticationInfo.class);
+    verify(notebook).removeNote(eq(session.getNoteId()), subject.capture());
+    assertEquals(owner.getUser(), subject.getValue().getUser());
+    assertNull(service.getSessionInfo(session.getSessionId(), administrator));
   }
 
   @Test
@@ -112,7 +130,8 @@ class SessionManagerServiceTest {
     SessionInfo session = service.createSession("md", owner);
     String sessionId = session.getSessionId();
     doThrow(new IOException("Temporary notebook failure")).doNothing()
-        .when(notebook).removeNote(session.getNoteId(), owner);
+        .when(notebook).removeNote(eq(session.getNoteId()),
+            argThat(subject -> owner.getUser().equals(subject.getUser())));
 
     assertThrows(IOException.class, () -> service.stopSession(sessionId, owner));
     assertEquals(session, service.getSessionInfo(sessionId, owner));
@@ -134,6 +153,7 @@ class SessionManagerServiceTest {
     assertEquals("RUNNING", service.getSessionInfo(sessionId, owner).getState());
     service.checkSessions();
 
+    verify(group).close();
     ArgumentCaptor<AuthenticationInfo> subject = ArgumentCaptor.forClass(AuthenticationInfo.class);
     verify(notebook).removeNote(eq(session.getNoteId()), subject.capture());
     assertEquals(owner.getUser(), subject.getValue().getUser());

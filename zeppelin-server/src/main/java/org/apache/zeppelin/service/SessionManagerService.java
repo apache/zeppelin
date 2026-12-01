@@ -21,7 +21,6 @@ package org.apache.zeppelin.service;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.zeppelin.common.SessionInfo;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
-import org.apache.zeppelin.interpreter.ExecutionContext;
 import org.apache.zeppelin.interpreter.InterpreterSettingManager;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
@@ -51,11 +50,13 @@ public class SessionManagerService {
   private final Map<String, Session> sessions = new ConcurrentHashMap<>();
   private final InterpreterSettingManager interpreterSettingManager;
   private final Notebook notebook;
+  private final ZeppelinConfiguration zConf;
 
   public SessionManagerService(Notebook notebook,
       InterpreterSettingManager interpreterSettingManager, ZeppelinConfiguration zConf) {
     this.notebook = notebook;
     this.interpreterSettingManager = interpreterSettingManager;
+    this.zConf = zConf;
     ScheduledExecutorService sessionCheckerExecutor =
         ExecutorFactory.singleton().createOrGetScheduled("Session-Checker-Executor", 1);
     int sessionCheckerInterval =
@@ -75,7 +76,7 @@ public class SessionManagerService {
           updateSessionState(session.info);
           if (SessionState.STOPPED.name().equals(session.info.getState())) {
             LOGGER.info("Session {} has stopped, removing its session note", sessionId);
-            removeSession(session, new AuthenticationInfo(session.owner));
+            removeSession(session);
           }
         } catch (Exception e) {
           LOGGER.warn("Failed to check or clean up session {}", sessionId, e);
@@ -108,10 +109,10 @@ public class SessionManagerService {
   }
 
   /**
-   * Stop the caller's session and remove its backing note.
+   * Stop a session the caller may manage and remove its backing note.
    */
   public boolean stopSession(String sessionId, AuthenticationInfo subject) throws IOException {
-    Session session = getOwnedSession(sessionId, subject);
+    Session session = getManageableSession(sessionId, subject);
     if (session == null) {
       return false;
     }
@@ -120,35 +121,43 @@ public class SessionManagerService {
       if (sessions.get(sessionId) != session) {
         return false;
       }
-      ManagedInterpreterGroup interpreterGroup =
-          interpreterSettingManager.getInterpreterGroupById(sessionId);
-      if (interpreterGroup != null) {
-        ExecutionContext context = new ExecutionContext();
-        context.setUser(session.owner);
-        context.setNoteId(session.info.getNoteId());
-        context.setInterpreterGroupId(sessionId);
-        interpreterGroup.getInterpreterSetting().closeInterpreters(context);
-      }
-      removeSession(session, subject);
+      removeSession(session);
       return true;
     }
   }
 
-  private void removeSession(Session session, AuthenticationInfo subject) throws IOException {
-    notebook.removeNote(session.info.getNoteId(), subject);
+  private void removeSession(Session session) throws IOException {
+    ManagedInterpreterGroup interpreterGroup =
+        interpreterSettingManager.getInterpreterGroupById(session.info.getSessionId());
+    if (interpreterGroup != null) {
+      interpreterGroup.close();
+    }
+    notebook.removeNote(session.info.getNoteId(), new AuthenticationInfo(session.owner));
     sessions.remove(session.info.getSessionId(), session);
   }
 
-  private Session getOwnedSession(String sessionId, AuthenticationInfo subject) {
+  private Session getManageableSession(String sessionId, AuthenticationInfo subject) {
     Session session = sessions.get(sessionId);
-    return session != null && session.owner.equals(subject.getUser()) ? session : null;
+    return session != null && canManage(session, subject) ? session : null;
+  }
+
+  private boolean canManage(Session session, AuthenticationInfo subject) {
+    if (subject == null) {
+      return false;
+    }
+    if (session.owner.equals(subject.getUser())) {
+      return true;
+    }
+    String adminRole = zConf.getString(ZeppelinConfiguration.ConfVars.ZEPPELIN_OWNER_ROLE);
+    return StringUtils.isNotBlank(adminRole)
+        && subject.getUsersAndRoles().contains(adminRole);
   }
 
   /**
-   * Get and refresh the caller's session.
+   * Get and refresh a session the caller may manage.
    */
   public SessionInfo getSessionInfo(String sessionId, AuthenticationInfo subject) {
-    Session session = getOwnedSession(sessionId, subject);
+    Session session = getManageableSession(sessionId, subject);
     return session == null ? null : getCurrentSessionInfo(session);
   }
 
@@ -185,12 +194,12 @@ public class SessionManagerService {
   }
 
   /**
-   * List the caller's sessions, optionally filtered by interpreter.
+   * List sessions the caller may manage, optionally filtered by interpreter.
    */
   public List<SessionInfo> listSessions(String interpreter, AuthenticationInfo subject) {
     List<SessionInfo> sessionList = new ArrayList<>();
     for (Session session : sessions.values()) {
-      if (!session.owner.equals(subject.getUser())
+      if (!canManage(session, subject)
           || (StringUtils.isNotBlank(interpreter)
               && !interpreter.equals(session.info.getInterpreter()))) {
         continue;
