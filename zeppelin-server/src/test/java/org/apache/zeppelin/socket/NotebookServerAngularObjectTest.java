@@ -19,6 +19,7 @@ package org.apache.zeppelin.socket;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -48,6 +49,7 @@ import org.apache.zeppelin.notebook.Notebook;
 import org.apache.zeppelin.notebook.Notebook.NoteProcessor;
 import org.apache.zeppelin.notebook.Paragraph;
 import org.apache.zeppelin.service.NotebookService;
+import org.apache.zeppelin.service.ServiceContext;
 import org.apache.zeppelin.storage.ConfigStorage;
 import org.apache.zeppelin.ticket.TicketContainer;
 import org.apache.zeppelin.user.AuthenticationInfo;
@@ -161,6 +163,18 @@ class NotebookServerAngularObjectTest {
   }
 
   @Test
+  void paragraphUpdateFallsBackToNotebookValue() throws IOException {
+    AngularObject binding = registry.add(NAME, "initial", NOTE, null, false);
+
+    send(OP.ANGULAR_OBJECT_UPDATED, WRITER, PARAGRAPH, "edited");
+
+    assertEquals("edited", binding.get());
+    verify(note).addOrUpdateAngularObject(GROUP, binding);
+    verify(process).updateRemoteAngularObject(NAME, NOTE, null, "edited");
+    verify(socket, never()).send(anyString());
+  }
+
+  @Test
   void writerCannotUpdateBindingsOutsideTheRequestedNote() throws IOException {
     AngularObject shared = registry.add(NAME, "global", null, null, false);
     AngularObject other = registry.add(NAME, "other note", "other-note", null, false);
@@ -172,6 +186,22 @@ class NotebookServerAngularObjectTest {
     assertEquals("other note", other.get());
     verify(note, never()).addOrUpdateAngularObject(anyString(), any());
     verifyNoInteractions(connections, process);
+  }
+
+  @Test
+  void permissionWrappersDispatchToLegacyOverrides() throws Exception {
+    LegacyOverrideNotebookServer compatibilityServer = new LegacyOverrideNotebookServer();
+    NotebookService service = mock(NotebookService.class);
+    when(service.checkAngularObjectWritePermission(eq(NOTE), any(), any())).thenReturn(true);
+    compatibilityServer.setNotebookService(() -> service);
+    Message message = new Message(OP.ANGULAR_OBJECT_CLIENT_BIND).put("noteId", NOTE);
+    ServiceContext context = mock(ServiceContext.class);
+
+    compatibilityServer.angularObjectClientBind(socket, context, message);
+    compatibilityServer.angularObjectClientUnbind(socket, context, message);
+
+    assertTrue(compatibilityServer.bindCalled);
+    assertTrue(compatibilityServer.unbindCalled);
   }
 
   private void send(OP op, String user, String paragraphId, Object value) {
@@ -187,5 +217,20 @@ class NotebookServerAngularObjectTest {
     ArgumentCaptor<String> response = ArgumentCaptor.forClass(String.class);
     verify(socket).send(response.capture());
     assertEquals(op, server.deserializeMessage(response.getValue()).op);
+  }
+
+  private static final class LegacyOverrideNotebookServer extends NotebookServer {
+    private boolean bindCalled;
+    private boolean unbindCalled;
+
+    @Override
+    protected void angularObjectClientBind(NotebookSocket conn, Message fromMessage) {
+      bindCalled = true;
+    }
+
+    @Override
+    protected void angularObjectClientUnbind(NotebookSocket conn, Message fromMessage) {
+      unbindCalled = true;
+    }
   }
 }
