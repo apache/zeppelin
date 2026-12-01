@@ -98,6 +98,15 @@ public class FileSystemNotebookRepo extends AbstractNotebookRepo {
   }
 
   @Override
+  public void validateNoteMove(String noteId,
+                               String notePath,
+                               String newNotePath,
+                               AuthenticationInfo subject) throws IOException {
+    resolvePath(buildNoteFileName(noteId, notePath));
+    resolvePath(buildNoteFileName(noteId, newNotePath));
+  }
+
+  @Override
   public void move(String folderPath, String newFolderPath, AuthenticationInfo subject)
       throws IOException {
     Path src = resolveFolderPath(folderPath);

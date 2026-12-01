@@ -85,6 +85,20 @@ public interface NotebookRepo extends Closeable {
             AuthenticationInfo subject) throws IOException;
 
   /**
+   * Validates a note move without changing repository state.
+   *
+   * <p>Repositories that need destination preflight checks can override this method. The default
+   * implementation preserves the existing behavior of repository implementations that do not
+   * require a preflight.
+   */
+  default void validateNoteMove(String noteId,
+                                String notePath,
+                                String newNotePath,
+                                AuthenticationInfo subject) throws IOException {
+    // no-op
+  }
+
+  /**
    * Move folder to another path
    *
    * @param folderPath

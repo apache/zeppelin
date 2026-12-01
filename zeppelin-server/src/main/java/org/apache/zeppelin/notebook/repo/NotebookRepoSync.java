@@ -185,6 +185,14 @@ public class NotebookRepoSync implements NotebookRepoWithVersionControl {
   }
 
   @Override
+  public void validateNoteMove(String noteId,
+                               String notePath,
+                               String newNotePath,
+                               AuthenticationInfo subject) throws IOException {
+    getRepo(0).validateNoteMove(noteId, notePath, newNotePath, subject);
+  }
+
+  @Override
   public void move(String noteId, String notePath, String newNotePath,
                    AuthenticationInfo subject) throws IOException {
     getRepo(0).move(noteId, notePath, newNotePath, subject);

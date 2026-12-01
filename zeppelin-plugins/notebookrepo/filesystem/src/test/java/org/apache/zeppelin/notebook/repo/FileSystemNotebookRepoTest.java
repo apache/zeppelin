@@ -39,6 +39,7 @@ import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -49,12 +50,14 @@ class FileSystemNotebookRepoTest {
   private FileSystem fs;
   private FileSystemNotebookRepo hdfsNotebookRepo;
   private String notebookDir;
+  private File outsideDir;
   private AuthenticationInfo authInfo = AuthenticationInfo.ANONYMOUS;
   private NoteParser noteParser;
 
   @BeforeEach
   void setUp() throws IOException {
     notebookDir = Files.createTempDirectory("FileSystemNotebookRepoTest").toFile().getAbsolutePath();
+    outsideDir = Files.createTempDirectory("FileSystemNotebookRepoTestOutside").toFile();
     zConf = ZeppelinConfiguration.load();
     noteParser = new GsonNoteParser(zConf);
     zConf.setProperty(ZeppelinConfiguration.ConfVars.ZEPPELIN_NOTEBOOK_DIR.getVarName(),
@@ -68,6 +71,7 @@ class FileSystemNotebookRepoTest {
   @AfterEach
   void tearDown() throws IOException {
     FileUtils.deleteDirectory(new File(notebookDir));
+    FileUtils.deleteDirectory(outsideDir);
   }
 
   @Test
@@ -139,18 +143,23 @@ class FileSystemNotebookRepoTest {
     note.setPath(originalPath);
     hdfsNotebookRepo.save(note, authInfo);
 
-    String invalidPath = "/" + notebookDir + originalPath;
+    String invalidPath = outsidePath("note");
+    assertDoesNotThrow(() -> NotebookPathValidator.rejectTraversalSegments(invalidPath));
     String id = note.getId();
     note.setPath(invalidPath);
-    assertThrows(IOException.class, () -> hdfsNotebookRepo.save(note, authInfo));
-    assertThrows(IOException.class, () -> hdfsNotebookRepo.get(id, invalidPath, authInfo));
-    assertThrows(IOException.class,
+    assertContainmentRejection(() -> hdfsNotebookRepo.save(note, authInfo));
+    note.setPath(originalPath);
+    assertContainmentRejection(() -> hdfsNotebookRepo.get(id, invalidPath, authInfo));
+    assertContainmentRejection(
+        () -> hdfsNotebookRepo.validateNoteMove(id, originalPath, invalidPath, authInfo));
+    assertContainmentRejection(
         () -> hdfsNotebookRepo.move(id, invalidPath, "/renamed", authInfo));
-    assertThrows(IOException.class,
+    assertContainmentRejection(
         () -> hdfsNotebookRepo.move(id, originalPath, invalidPath, authInfo));
-    assertThrows(IOException.class, () -> hdfsNotebookRepo.remove(id, invalidPath, authInfo));
+    assertContainmentRejection(() -> hdfsNotebookRepo.remove(id, invalidPath, authInfo));
 
     assertEquals(originalPath, hdfsNotebookRepo.list(authInfo).get(id).getPath());
+    assertEquals(note.getName(), hdfsNotebookRepo.get(id, originalPath, authInfo).getName());
   }
 
   @Test
@@ -161,13 +170,32 @@ class FileSystemNotebookRepoTest {
     note.setPath("/folder/note");
     hdfsNotebookRepo.save(note, authInfo);
 
-    String invalidPath = "/" + notebookDir + "/folder";
-    assertThrows(IOException.class, () -> hdfsNotebookRepo.move(invalidPath, "/renamed", authInfo));
-    assertThrows(IOException.class, () -> hdfsNotebookRepo.move("/folder", invalidPath, authInfo));
-    assertThrows(IOException.class, () -> hdfsNotebookRepo.remove(invalidPath, authInfo));
+    String invalidPath = outsidePath("folder");
+    assertDoesNotThrow(() -> NotebookPathValidator.rejectTraversalSegments(invalidPath));
+    assertContainmentRejection(
+        () -> hdfsNotebookRepo.move(invalidPath, "/renamed", authInfo));
+    assertContainmentRejection(
+        () -> hdfsNotebookRepo.move("/folder", invalidPath, authInfo));
+    assertContainmentRejection(() -> hdfsNotebookRepo.remove(invalidPath, authInfo));
     assertThrows(IOException.class, () -> hdfsNotebookRepo.remove("/", authInfo));
 
     assertEquals(note.getPath(), hdfsNotebookRepo.list(authInfo).get(note.getId()).getPath());
+    assertEquals(note.getName(),
+        hdfsNotebookRepo.get(note.getId(), note.getPath(), authInfo).getName());
+  }
+
+  private String outsidePath(String name) {
+    return "/" + new Path(outsideDir.toURI()) + "/" + name;
+  }
+
+  private void assertContainmentRejection(ThrowingOperation operation) {
+    IOException exception = assertThrows(IOException.class, operation::run);
+    assertEquals("Path must resolve below the notebook directory", exception.getMessage());
+  }
+
+  @FunctionalInterface
+  private interface ThrowingOperation {
+    void run() throws IOException;
   }
 
   @Test

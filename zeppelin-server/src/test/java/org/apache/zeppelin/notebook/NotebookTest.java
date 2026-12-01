@@ -47,6 +47,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.ArgumentCaptor;
 import org.quartz.SchedulerException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -77,9 +78,18 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 
 class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListener {
@@ -1922,6 +1932,150 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
       });
   }
 
+  @Test
+  void testCreateNoteRollsBackMetadataAndAuthorizationWhenSaveFails() throws IOException {
+    NotebookRepo rejectingRepo = mock(NotebookRepo.class);
+    when(rejectingRepo.list(AuthenticationInfo.ANONYMOUS)).thenReturn(new HashMap<>());
+    when(rejectingRepo.getNoteParser()).thenReturn(noteParser);
+    ArgumentCaptor<Note> rejectedNote = ArgumentCaptor.forClass(Note.class);
+    AuthenticationInfo owner = new AuthenticationInfo("owner");
+    doThrow(new IOException("Repository rejected path"))
+        .when(rejectingRepo).save(rejectedNote.capture(), eq(owner));
+    doThrow(new IOException("Repository rejected cleanup path"))
+        .when(rejectingRepo).remove(any(String.class), any(String.class), eq(owner));
+
+    NoteManager rejectingNoteManager = new NoteManager(rejectingRepo, zConf);
+    AuthorizationService rejectingAuthorizationService =
+        new AuthorizationService(rejectingNoteManager, zConf, storage);
+    Notebook rejectingNotebook = new Notebook(zConf, rejectingAuthorizationService,
+        rejectingRepo, rejectingNoteManager, interpreterFactory, interpreterSettingManager,
+        credentials, eventBus);
+
+    IOException failure = assertThrows(IOException.class,
+        () -> rejectingNotebook.createNote("/file:/outside/note", owner));
+
+    assertEquals("Repository rejected path", failure.getMessage());
+    assertEquals(1, failure.getSuppressed().length);
+    String rejectedNoteId = rejectedNote.getValue().getId();
+    assertFalse(rejectingNoteManager.getNotesInfo().containsKey(rejectedNoteId));
+    assertFalse(rejectingNotebook.containsNote("/file:/outside/note"));
+    assertTrue(rejectingAuthorizationService.getOwners(rejectedNoteId).isEmpty());
+    assertFalse(storage.loadNotebookAuthorization().getAuthInfo().containsKey(rejectedNoteId));
+    verify(rejectingRepo).remove(rejectedNoteId, "/file:/outside/note", owner);
+  }
+
+  @Test
+  void testCreateNoteCleanupRuntimeFailuresDoNotMaskSaveFailure() throws IOException {
+    NotebookRepo rejectingRepo = mock(NotebookRepo.class);
+    when(rejectingRepo.list(AuthenticationInfo.ANONYMOUS)).thenReturn(new HashMap<>());
+    when(rejectingRepo.getNoteParser()).thenReturn(noteParser);
+    ArgumentCaptor<Note> rejectedNote = ArgumentCaptor.forClass(Note.class);
+    AuthenticationInfo owner = new AuthenticationInfo("owner");
+    doThrow(new IOException("Repository rejected path"))
+        .when(rejectingRepo).save(rejectedNote.capture(), eq(owner));
+    doThrow(new IllegalStateException("Repository cleanup failed"))
+        .when(rejectingRepo).remove(any(String.class), any(String.class), eq(owner));
+
+    NoteManager rejectingNoteManager = new NoteManager(rejectingRepo, zConf);
+    AuthorizationService rejectingAuthorizationService = spy(
+        new AuthorizationService(rejectingNoteManager, zConf, storage));
+    AtomicInteger authorizationSaveCount = new AtomicInteger();
+    doAnswer(invocation -> {
+      if (authorizationSaveCount.incrementAndGet() == 2) {
+        throw new IllegalStateException("Authorization cleanup persistence failed");
+      }
+      return invocation.callRealMethod();
+    }).when(rejectingAuthorizationService).saveNoteAuth();
+    Notebook rejectingNotebook = new Notebook(zConf, rejectingAuthorizationService,
+        rejectingRepo, rejectingNoteManager, interpreterFactory, interpreterSettingManager,
+        credentials, eventBus);
+
+    IOException failure = assertThrows(IOException.class,
+        () -> rejectingNotebook.createNote("/file:/outside/note", owner));
+
+    assertEquals("Repository rejected path", failure.getMessage());
+    assertEquals(2, failure.getSuppressed().length);
+    assertEquals("Repository cleanup failed", failure.getSuppressed()[0].getMessage());
+    assertEquals("Authorization cleanup persistence failed",
+        failure.getSuppressed()[1].getMessage());
+    String rejectedNoteId = rejectedNote.getValue().getId();
+    assertFalse(rejectingNoteManager.getNotesInfo().containsKey(rejectedNoteId));
+    assertTrue(rejectingAuthorizationService.getOwners(rejectedNoteId).isEmpty());
+    assertEquals(2, authorizationSaveCount.get());
+    verify(rejectingRepo).remove(rejectedNoteId, "/file:/outside/note", owner);
+  }
+
+  @Test
+  void testCreateNoteCleansPublishedNoteWhenAddNoteFails() throws Exception {
+    NotebookRepo notebookRepo = mock(NotebookRepo.class);
+    when(notebookRepo.list(AuthenticationInfo.ANONYMOUS)).thenReturn(new HashMap<>());
+    when(notebookRepo.getNoteParser()).thenReturn(noteParser);
+    GatedNoteManager gatedNoteManager = new GatedNoteManager(notebookRepo, zConf);
+    AuthorizationService gatedAuthorizationService =
+        new AuthorizationService(gatedNoteManager, zConf, storage);
+    Notebook gatedNotebook = new Notebook(zConf, gatedAuthorizationService,
+        notebookRepo, gatedNoteManager, interpreterFactory, interpreterSettingManager,
+        credentials, eventBus);
+    AuthenticationInfo owner = new AuthenticationInfo("owner");
+    List<Throwable> errors = new ArrayList<>();
+    Thread creator = new Thread(() -> {
+      try {
+        gatedNotebook.createNote("/authorized/note", "test", owner, false);
+      } catch (Throwable t) {
+        errors.add(t);
+      }
+    }, "authorized-note-creator");
+
+    creator.start();
+    String publishedNoteId;
+    try {
+      assertTrue(gatedNoteManager.awaitPublication(30, TimeUnit.SECONDS));
+      publishedNoteId = gatedNoteManager.getNotesInfo().keySet().iterator().next();
+      assertTrue(gatedAuthorizationService.getOwners(publishedNoteId).contains("owner"));
+    } finally {
+      gatedNoteManager.releasePublication();
+      creator.join(30_000L);
+    }
+    assertFalse(creator.isAlive());
+    assertEquals(1, errors.size());
+    assertEquals("addNote failed after publication", errors.get(0).getMessage());
+    assertFalse(gatedNoteManager.getNotesInfo().containsKey(publishedNoteId));
+    assertFalse(gatedNotebook.containsNote("/authorized/note"));
+    assertTrue(gatedAuthorizationService.getOwners(publishedNoteId).isEmpty());
+    assertFalse(storage.loadNotebookAuthorization().getAuthInfo().containsKey(publishedNoteId));
+  }
+
+  @Test
+  void testMoveNoteKeepsMetadataWhenPreflightFails() throws IOException {
+    NotebookRepo rejectingRepo = mock(NotebookRepo.class);
+    when(rejectingRepo.list(AuthenticationInfo.ANONYMOUS)).thenReturn(new HashMap<>());
+    when(rejectingRepo.getNoteParser()).thenReturn(noteParser);
+
+    NoteManager rejectingNoteManager = new NoteManager(rejectingRepo, zConf);
+    AuthorizationService rejectingAuthorizationService =
+        new AuthorizationService(rejectingNoteManager, zConf, storage);
+    Notebook rejectingNotebook = new Notebook(zConf, rejectingAuthorizationService,
+        rejectingRepo, rejectingNoteManager, interpreterFactory, interpreterSettingManager,
+        credentials, eventBus);
+    AuthenticationInfo owner = new AuthenticationInfo("owner");
+    String originalPath = "/folder/note";
+    String rejectedPath = "/file:/outside/note";
+    String noteId = rejectingNotebook.createNote(originalPath, owner);
+    doThrow(new IOException("Repository rejected path"))
+        .when(rejectingRepo).validateNoteMove(noteId, originalPath, rejectedPath, owner);
+
+    assertThrows(IOException.class,
+        () -> rejectingNotebook.moveNote(noteId, rejectedPath, owner));
+
+    assertEquals(originalPath, rejectingNoteManager.getNotesInfo().get(noteId));
+    assertTrue(rejectingNotebook.containsNote(originalPath));
+    assertFalse(rejectingNotebook.containsNote(rejectedPath));
+    assertEquals(originalPath,
+        rejectingNotebook.processNote(noteId, Note::getPath));
+    verify(rejectingRepo).validateNoteMove(noteId, originalPath, rejectedPath, owner);
+    verify(rejectingRepo, never()).move(noteId, originalPath, rejectedPath, owner);
+  }
+
   @ParameterizedTest
   @MethodSource("provideMoveTestParameters")
   void testMoveNote(String oldName, String newPath) throws InterruptedException, IOException {
@@ -1973,6 +2127,38 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
   public void onStatusChange(Job<?> paragraph, Status before, Status after) {
     if (afterStatusChangedListener != null) {
       afterStatusChangedListener.onStatusChanged(paragraph, before, after);
+    }
+  }
+
+  private static class GatedNoteManager extends NoteManager {
+    private final CountDownLatch publication = new CountDownLatch(1);
+    private final CountDownLatch release = new CountDownLatch(1);
+
+    GatedNoteManager(NotebookRepo notebookRepo, ZeppelinConfiguration zConf) throws IOException {
+      super(notebookRepo, zConf);
+    }
+
+    @Override
+    public void addNote(Note note, AuthenticationInfo subject) throws IOException {
+      super.addNote(note, subject);
+      publication.countDown();
+      try {
+        if (!release.await(30, TimeUnit.SECONDS)) {
+          throw new IOException("Timed out waiting to release note publication");
+        }
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IOException("Interrupted while waiting to release note publication", e);
+      }
+      throw new IllegalStateException("addNote failed after publication");
+    }
+
+    boolean awaitPublication(long timeout, TimeUnit unit) throws InterruptedException {
+      return publication.await(timeout, unit);
+    }
+
+    void releasePublication() {
+      release.countDown();
     }
   }
 

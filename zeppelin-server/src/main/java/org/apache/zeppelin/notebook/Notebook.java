@@ -322,12 +322,41 @@ public class Notebook {
                     paragraphJobListener, credentials, noteEventListeners, zConf,
                     notebookRepo.getNoteParser());
     NotebookPathValidator.rejectTraversalSegments(note.getPath());
-    noteManager.addNote(note, subject);
-    // init noteMeta
-    authorizationService.createNoteAuth(note.getId(), subject);
-    authorizationService.saveNoteAuth();
-    if (save) {
-      noteManager.saveNote(note, subject);
+    boolean noteAdded = false;
+    boolean noteAuthCreated = false;
+    try {
+      // Create the in-memory authorization before publishing the note through NoteManager.
+      authorizationService.createNoteAuth(note.getId(), subject);
+      noteAuthCreated = true;
+      // addNote may publish tree/cache state before a later failure escapes, so rollback must
+      // attempt note removal even when addNote does not return normally.
+      noteAdded = true;
+      noteManager.addNote(note, subject);
+      authorizationService.saveNoteAuth();
+      if (save) {
+        noteManager.saveNote(note, subject);
+      }
+    } catch (IOException | RuntimeException e) {
+      if (noteAdded) {
+        try {
+          noteManager.removeNote(note.getId(), subject);
+        } catch (IOException | RuntimeException cleanupException) {
+          e.addSuppressed(cleanupException);
+        }
+      }
+      if (noteAuthCreated) {
+        try {
+          authorizationService.removeNoteAuth(note.getId());
+        } catch (RuntimeException cleanupException) {
+          e.addSuppressed(cleanupException);
+        }
+        try {
+          authorizationService.saveNoteAuth();
+        } catch (IOException | RuntimeException cleanupException) {
+          e.addSuppressed(cleanupException);
+        }
+      }
+      throw e;
     }
     fireNoteCreateEvent(note, subject);
     return note.getId();

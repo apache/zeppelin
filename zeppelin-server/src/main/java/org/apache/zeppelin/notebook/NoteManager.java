@@ -247,6 +247,12 @@ public class NoteManager {
       // move the old NoteNode from notePath to newNotePath
       notePath = tree.notesInfo.get(noteId);
       NoteNode noteNode = getNoteNode(tree, notePath);
+
+      // Repositories with a non-mutating preflight can reject invalid destinations before
+      // in-memory metadata changes. The move itself remains in its original sequence because
+      // remote repositories may mutate state before reporting a failure.
+      this.notebookRepo.validateNoteMove(noteId, notePath, newNotePath, subject);
+
       noteNode.getParent().removeNote(getNoteName(notePath));
       noteNode.setNotePath(newNotePath);
       String newParent = getFolderName(newNotePath);

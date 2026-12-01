@@ -18,6 +18,7 @@
 package org.apache.zeppelin.notebook.repo;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -476,6 +477,39 @@ class NotebookRepoSyncTest {
 
       verify(primaryRepo, times(1)).remove("noteId", "notePath", anonymous);
       verify(secondaryRepo, never()).remove("noteId", "notePath", anonymous);
+    }
+  }
+
+  @Test
+  void testPrimaryMovePreflightFailureLeavesNoteManagerUnchanged() throws IOException {
+    NotebookRepo primaryRepo = mock(NotebookRepo.class);
+    NotebookRepo secondaryRepo = mock(NotebookRepo.class);
+
+    try (NotebookRepoSync repoSync = newSyncWithRepos(primaryRepo, secondaryRepo)) {
+      NoteManager manager = new NoteManager(repoSync, zConf);
+      Note note = new Note();
+      note.setZeppelinConfiguration(zConf);
+      note.setNoteParser(noteParser);
+      String originalPath = "/folder/note";
+      String rejectedPath = "/file:/outside/note";
+      note.setPath(originalPath);
+      manager.addNote(note, anonymous);
+      doThrow(new IOException("primary preflight failed"))
+          .when(primaryRepo)
+          .validateNoteMove(note.getId(), originalPath, rejectedPath, anonymous);
+
+      assertThrows(IOException.class,
+          () -> manager.moveNote(note.getId(), rejectedPath, anonymous));
+
+      assertEquals(originalPath, manager.getNotesInfo().get(note.getId()));
+      assertTrue(manager.containsNote(originalPath));
+      assertFalse(manager.containsNote(rejectedPath));
+      assertEquals(originalPath, manager.processNote(note.getId(), Note::getPath));
+      verify(primaryRepo).validateNoteMove(note.getId(), originalPath, rejectedPath, anonymous);
+      verify(secondaryRepo, never())
+          .validateNoteMove(note.getId(), originalPath, rejectedPath, anonymous);
+      verify(primaryRepo, never()).move(note.getId(), originalPath, rejectedPath, anonymous);
+      verify(secondaryRepo, never()).move(note.getId(), originalPath, rejectedPath, anonymous);
     }
   }
 
