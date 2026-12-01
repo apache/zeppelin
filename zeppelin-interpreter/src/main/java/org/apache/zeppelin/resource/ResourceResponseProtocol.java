@@ -27,6 +27,7 @@ import org.apache.thrift.protocol.TProtocolException;
 import org.apache.thrift.protocol.TSet;
 import org.apache.thrift.protocol.TStruct;
 import org.apache.thrift.protocol.TType;
+import org.apache.thrift.transport.TSocket;
 import org.apache.thrift.transport.TTransport;
 import org.apache.thrift.transport.TTransportException;
 
@@ -36,6 +37,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Binary protocol for the four resource-response RPC methods.
@@ -46,7 +48,8 @@ import java.util.Set;
  */
 final class ResourceResponseProtocol extends TBinaryProtocol {
   private static final int MAX_FIELDS = 64;
-  private static final int MAX_METHOD_NAME_BYTES = 20;
+  private static final int MAX_METHOD_NAME_BYTES =
+      ResourceResponseLimits.MAX_RESOURCE_RESPONSE_METHOD_NAME_BYTES;
   private static final int MAX_NESTING_DEPTH = 32;
   private static final int MAX_CONTAINER_ELEMENTS =
       ResourceResponseLimits.MAX_CONTAINER_ELEMENTS;
@@ -60,7 +63,11 @@ final class ResourceResponseProtocol extends TBinaryProtocol {
   private boolean readingMethodName;
 
   ResourceResponseProtocol(TTransport transport) {
-    this(new BudgetTransport(transport));
+    this(transport, ResourceResponseLimits.RPC_READ_TIMEOUT_MILLIS);
+  }
+
+  ResourceResponseProtocol(TTransport transport, int readDeadlineMillis) {
+    this(new BudgetTransport(transport, readDeadlineMillis));
   }
 
   private ResourceResponseProtocol(BudgetTransport transport) {
@@ -346,16 +353,24 @@ final class ResourceResponseProtocol extends TBinaryProtocol {
 
   private static final class BudgetTransport extends TTransport {
     private final TTransport delegate;
+    private final int readDeadlineMillis;
     private int bytesConsumed;
     private int reservedPayloadBytes;
+    private long readDeadlineNanos;
 
-    private BudgetTransport(TTransport delegate) {
+    private BudgetTransport(TTransport delegate, int readDeadlineMillis) {
+      if (readDeadlineMillis <= 0) {
+        throw new IllegalArgumentException("Read deadline must be positive");
+      }
       this.delegate = delegate;
+      this.readDeadlineMillis = readDeadlineMillis;
     }
 
     private void resetBudget() {
       bytesConsumed = 0;
       reservedPayloadBytes = 0;
+      readDeadlineNanos = System.nanoTime()
+          + TimeUnit.MILLISECONDS.toNanos(readDeadlineMillis);
     }
 
     private void reservePayload(int bytes) throws TProtocolException {
@@ -403,6 +418,7 @@ final class ResourceResponseProtocol extends TBinaryProtocol {
 
     @Override
     public int read(byte[] buffer, int offset, int length) throws TTransportException {
+      applyReadDeadline();
       int unreserved = Math.max(0, length - reservedPayloadBytes);
       if (unreserved > ResourceResponseLimits.MAX_MESSAGE_BYTES - bytesConsumed) {
         throw new TTransportException(
@@ -412,6 +428,23 @@ final class ResourceResponseProtocol extends TBinaryProtocol {
       int count = delegate.read(buffer, offset, length);
       consume(count);
       return count;
+    }
+
+    private void applyReadDeadline() throws TTransportException {
+      long remainingNanos = readDeadlineNanos - System.nanoTime();
+      if (remainingNanos <= 0) {
+        throw new TTransportException(
+            TTransportException.TIMED_OUT,
+            "Remote resource response exceeded the read deadline");
+      }
+      if (delegate instanceof TSocket) {
+        long remainingMillis = TimeUnit.NANOSECONDS.toMillis(remainingNanos);
+        if (remainingMillis <= 0) {
+          remainingMillis = 1;
+        }
+        ((TSocket) delegate).setSocketTimeout(
+            (int) Math.min(Integer.MAX_VALUE, remainingMillis));
+      }
     }
 
     @Override

@@ -30,6 +30,10 @@ package org.apache.zeppelin.resource;
  * response types. A non-serializable, unsupported, failed, timed-out, or over-limit remote
  * response fails with
  * {@link RemoteResourceResponseException}; it is not returned as a successful null value.
+ * Remote method dispatch is limited to the parameter-free {@code columns} and {@code rows}
+ * operations declared by {@link org.apache.zeppelin.tabledata.TableData}, and {@code hasNext}
+ * and {@code next} declared by {@link java.util.Iterator}. Other methods remain available only
+ * when the resource is local to the caller.
  */
 public interface ResourcePool {
   /**

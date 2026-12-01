@@ -30,6 +30,18 @@ import java.util.concurrent.TimeUnit;
 /** Allocation limits shared by the two remote-resource response channels. */
 public final class ResourceResponseLimits {
   public static final int MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
+  static final int MAX_RESOURCE_RESPONSE_METHOD_NAME_BYTES =
+      "resourceInvokeMethod".length();
+  /**
+   * Maximum strict-binary success-envelope bytes outside the serialized payload. This uses the
+   * longest allowed response method and includes version/type, method length and name, sequence
+   * id, result field header, binary length, and the final STOP byte. Exception responses contain
+   * no serialized payload, and shorter method names remain below this conservative reservation.
+   */
+  public static final int MAX_THRIFT_SUCCESS_ENVELOPE_BYTES =
+      4 + 4 + MAX_RESOURCE_RESPONSE_METHOD_NAME_BYTES + 4 + 3 + 4 + 1;
+  public static final int MAX_SERIALIZED_RESPONSE_BYTES =
+      MAX_MESSAGE_BYTES - MAX_THRIFT_SUCCESS_ENVELOPE_BYTES;
   public static final int MAX_CONTAINER_ELEMENTS = 50_000;
   public static final int MAX_CONCURRENT_RESPONSES = 4;
   public static final int PERMIT_WAIT_MILLIS = 5_000;
@@ -40,6 +52,8 @@ public final class ResourceResponseLimits {
 
   private static final Semaphore IN_FLIGHT_RESPONSES =
       new Semaphore(MAX_CONCURRENT_RESPONSES, true);
+  private static final Semaphore IN_FLIGHT_PRODUCER_RESPONSES =
+      new Semaphore(MAX_CONCURRENT_RESPONSES, true);
 
   private ResourceResponseLimits() {
   }
@@ -49,7 +63,11 @@ public final class ResourceResponseLimits {
    * Libthrift checks these declared lengths before allocating its result byte array.
    */
   public static TProtocol newBoundedProtocol(TTransport transport) {
-    return new ResourceResponseProtocol(transport);
+    return newBoundedProtocol(transport, RPC_READ_TIMEOUT_MILLIS);
+  }
+
+  static TProtocol newBoundedProtocol(TTransport transport, int readDeadlineMillis) {
+    return new ResourceResponseProtocol(transport, readDeadlineMillis);
   }
 
   public static void configureSocket(TSocket socket) {
@@ -76,13 +94,27 @@ public final class ResourceResponseLimits {
    * The per-message cap therefore also establishes a 32 MiB process-wide in-flight cap.
    */
   public static Permit acquire() throws InterruptedIOException {
-    return acquire(PERMIT_WAIT_MILLIS);
+    return acquire(IN_FLIGHT_RESPONSES, PERMIT_WAIT_MILLIS);
   }
 
   static Permit acquire(long timeoutMillis) throws InterruptedIOException {
+    return acquire(IN_FLIGHT_RESPONSES, timeoutMillis);
+  }
+
+  /** Reserves one central server response through handler serialization and transport flush. */
+  public static Permit acquireProducer() throws InterruptedIOException {
+    return acquireProducer(PERMIT_WAIT_MILLIS);
+  }
+
+  static Permit acquireProducer(long timeoutMillis) throws InterruptedIOException {
+    return acquire(IN_FLIGHT_PRODUCER_RESPONSES, timeoutMillis);
+  }
+
+  private static Permit acquire(Semaphore semaphore, long timeoutMillis)
+      throws InterruptedIOException {
     try {
-      if (IN_FLIGHT_RESPONSES.tryAcquire(timeoutMillis, TimeUnit.MILLISECONDS)) {
-        return new Permit();
+      if (semaphore.tryAcquire(timeoutMillis, TimeUnit.MILLISECONDS)) {
+        return new Permit(semaphore);
       }
       throw new SocketTimeoutException("Timed out waiting for a remote resource response slot");
     } catch (InterruptedException e) {
@@ -95,16 +127,18 @@ public final class ResourceResponseLimits {
   }
 
   public static final class Permit implements AutoCloseable {
+    private final Semaphore semaphore;
     private boolean released;
 
-    private Permit() {
+    private Permit(Semaphore semaphore) {
+      this.semaphore = semaphore;
     }
 
     @Override
     public void close() {
       if (!released) {
         released = true;
-        IN_FLIGHT_RESPONSES.release();
+        semaphore.release();
       }
     }
   }

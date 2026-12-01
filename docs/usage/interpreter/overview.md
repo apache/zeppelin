@@ -184,12 +184,15 @@ In such cases, interpreter process recovery is necessary. Starting from 0.8.0, u
  which means recovery is not enabled. `zeppelin.recovery.dir` is used for specify where to store the recovery metadata. 
 Enabling recovery means shutting down Zeppelin would not terminate interpreter processes, and when Zeppelin is restarted, it would try to reconnect to the existing running interpreter processes. If you want to kill all the interpreter processes after terminating Zeppelin even when recovery is enabled, you can run `bin/stop-interpreter.sh`.
 
-When upgrading a deployment that keeps interpreter processes running, upgrade the Zeppelin
-server before the interpreter shaded JARs, or upgrade both at the same time. An older interpreter
-can reconnect to an upgraded server, which applies the current remote-resource response contract.
-Do not run a newer interpreter shaded JAR against an older server: that order leaves remote
-resource responses on the older server path until the server is upgraded. Restart or reconnect
-the interpreter processes after the server upgrade completes.
+Use a coordinated server-first upgrade: deploy the Zeppelin server, immediately deploy the
+matching interpreter shaded JARs, and restart or reconnect every interpreter process before
+resuming normal use. A new server with an old interpreter is wire-compatible only as a temporary
+upgrade state; the interpreter retains its older producer and method-dispatch behavior until it
+restarts. A new interpreter against an old server is not a supported upgrade order because the
+server response path remains old. Full remote-resource behavior applies only after both sides are
+new. Before upgrading, migrate cross-process `z.put`/`z.get` values to the documented data-only
+types and replace arbitrary `Resource.invokeMethod` calls with the documented table and iterator
+operations.
  
 In 0.8.x, Zeppelin server would reconnect to the running interpreter process only when you run paragraph again, but it won't recover the running paragraph. E.g. if you restart zeppelin server when some paragraph is still running,
 then when you restart Zeppelin, although the interpreter process is still running, you won't see the paragraph is running in frontend. In 0.9.x, we fix it by recovering the running paragraphs.

@@ -43,6 +43,7 @@ import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -150,6 +151,43 @@ class ResourceResponseLimitsTest {
   }
 
   @Test
+  void completeMessageLimitIncludesTheLongestResourceResponseEnvelope() throws Exception {
+    byte[] response = response("resourceInvokeMethod", output -> {
+      output.writeFieldBegin(SUCCESS);
+      output.writeBinary(ByteBuffer.allocate(
+          ResourceResponseLimits.MAX_SERIALIZED_RESPONSE_BYTES));
+      output.writeFieldEnd();
+      output.writeFieldStop();
+      output.writeStructEnd();
+      output.writeMessageEnd();
+    });
+    assertEquals(ResourceResponseLimits.MAX_MESSAGE_BYTES, response.length);
+    TProtocol protocol = ResourceResponseLimits.newBoundedProtocol(
+        new TMemoryInputTransport(response));
+    ByteBuffer result =
+        new RemoteInterpreterService.Client(protocol).recv_resourceInvokeMethod();
+    assertEquals(ResourceResponseLimits.MAX_SERIALIZED_RESPONSE_BYTES, result.remaining());
+
+    byte[] oversized = response("resourceInvokeMethod", output -> {
+      output.writeFieldBegin(SUCCESS);
+      output.writeBinary(ByteBuffer.allocate(
+          ResourceResponseLimits.MAX_SERIALIZED_RESPONSE_BYTES + 1));
+      output.writeFieldEnd();
+      output.writeFieldStop();
+      output.writeStructEnd();
+      output.writeMessageEnd();
+    });
+    assertEquals(ResourceResponseLimits.MAX_MESSAGE_BYTES + 1, oversized.length);
+    TProtocol oversizedProtocol = ResourceResponseLimits.newBoundedProtocol(
+        new TMemoryInputTransport(oversized));
+    RemoteInterpreterService.Client oversizedClient =
+        new RemoteInterpreterService.Client(oversizedProtocol);
+    IllegalStateException failure = assertThrows(
+        IllegalStateException.class, oversizedClient::recv_resourceInvokeMethod);
+    assertTrue(failure.getCause() instanceof TTransportException);
+  }
+
+  @Test
   void reentrantFifthResponseTimesOutAndPermitsRecover() throws Exception {
     ResourceResponseLimits.Permit[] permits =
         new ResourceResponseLimits.Permit[ResourceResponseLimits.MAX_CONCURRENT_RESPONSES];
@@ -247,10 +285,58 @@ class ResourceResponseLimitsTest {
     }
   }
 
+  @Test
+  void trickledResourceResponseCannotExtendTheAbsoluteReadDeadline() throws Exception {
+    ByteBuffer serialized = Resource.serializeObject("value");
+    byte[] response = response(output -> {
+      output.writeFieldBegin(SUCCESS);
+      output.writeBinary(serialized);
+      output.writeFieldEnd();
+      output.writeFieldStop();
+      output.writeStructEnd();
+      output.writeMessageEnd();
+    });
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try (ServerSocket server = new ServerSocket(0)) {
+      executor.submit(() -> {
+        try (Socket peer = server.accept()) {
+          for (byte value : response) {
+            peer.getOutputStream().write(value);
+            peer.getOutputStream().flush();
+            Thread.sleep(10);
+          }
+        } catch (IOException ignored) {
+          // The client closes the one-shot connection when its absolute deadline expires.
+        }
+        return null;
+      });
+      TSocket transport = new TSocket("localhost", server.getLocalPort());
+      ResourceResponseLimits.configureSocket(transport, 1_000, 1_000);
+      transport.open();
+      long started = System.nanoTime();
+      try {
+        RemoteInterpreterService.Client client = new RemoteInterpreterService.Client(
+            ResourceResponseLimits.newBoundedProtocol(transport, 50));
+        assertThrows(TTransportException.class,
+            () -> client.resourceGet("note", "paragraph", "resource"));
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        assertTrue(elapsedMillis < 500, "absolute read deadline was not enforced");
+      } finally {
+        transport.close();
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
   private byte[] response(ProtocolWriter writer) throws Exception {
+    return response("resourceGet", writer);
+  }
+
+  private byte[] response(String methodName, ProtocolWriter writer) throws Exception {
     TMemoryBuffer memory = new TMemoryBuffer(128);
     TProtocol output = new TBinaryProtocol(memory);
-    output.writeMessageBegin(new TMessage("resourceGet", TMessageType.REPLY, 0));
+    output.writeMessageBegin(new TMessage(methodName, TMessageType.REPLY, 0));
     output.writeStructBegin(RESULT);
     writer.write(output);
     return Arrays.copyOf(memory.getArray(), memory.length());
