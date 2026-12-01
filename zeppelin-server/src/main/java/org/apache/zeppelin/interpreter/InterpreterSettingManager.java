@@ -18,7 +18,6 @@
 package org.apache.zeppelin.interpreter;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -1039,10 +1038,33 @@ public class InterpreterSettingManager implements NoteEventListener {
 
   public void restart(InterpreterSetting setting, ExecutionContext executionContext)
       throws InterpreterException {
-    // Check if dependency in specified path is changed
-    // If it did, overwrite old dependency jar with new one
+    synchronized (setting) {
+      restart(setting, setting.getRestartTarget(executionContext));
+    }
+  }
+
+  /**
+   * Restarts the exact group and session selected for a note request. Returns false when that
+   * target is shared across execution contexts and therefore requires the global restart endpoint.
+   */
+  public boolean restartForNote(
+      InterpreterSetting setting, ExecutionContext executionContext) throws InterpreterException {
+    synchronized (setting) {
+      InterpreterSetting.RestartTarget target = setting.getRestartTarget(executionContext);
+      if (target.isSharedAcrossContexts()) {
+        return false;
+      }
+      restart(setting, target);
+      return true;
+    }
+  }
+
+  private void restart(InterpreterSetting setting, InterpreterSetting.RestartTarget target)
+      throws InterpreterException {
+    // Check if dependency in specified path is changed.
+    // If it did, overwrite old dependency jar with new one.
     copyDependenciesFromLocalPath(setting);
-    setting.closeInterpreters(executionContext);
+    setting.closeInterpreters(target);
   }
 
   @VisibleForTesting

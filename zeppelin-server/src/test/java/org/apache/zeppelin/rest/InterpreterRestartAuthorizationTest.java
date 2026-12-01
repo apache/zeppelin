@@ -16,12 +16,13 @@
  */
 package org.apache.zeppelin.rest;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import jakarta.ws.rs.core.Response;
 import java.util.List;
 import java.util.Set;
-import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.interpreter.ExecutionContext;
+import org.apache.zeppelin.interpreter.InterpreterException;
 import org.apache.zeppelin.interpreter.InterpreterOption;
 import org.apache.zeppelin.interpreter.InterpreterSetting;
 import org.apache.zeppelin.interpreter.InterpreterSettingManager;
@@ -36,7 +37,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -50,26 +50,23 @@ class InterpreterRestartAuthorizationTest {
   private static final String SETTING_ID = "test-setting";
   private static final String USER = "analyst";
 
-  private final ZeppelinConfiguration conf = mock(ZeppelinConfiguration.class);
   private final Notebook notebook = mock(Notebook.class);
   private final Note note = mock(Note.class);
   private final AuthenticationService authentication = mock(AuthenticationService.class);
   private final AuthorizationService authorization = mock(AuthorizationService.class);
   private final InterpreterSettingManager manager = mock(InterpreterSettingManager.class);
-  private final InterpreterOption option =
-      new InterpreterOption(InterpreterOption.SHARED, InterpreterOption.SHARED);
-  private final TestSetting setting = new TestSetting();
+  private final InterpreterSetting setting = new InterpreterSetting();
   private final InterpreterRestApi api =
-      new InterpreterRestApi(conf, notebook, authentication, authorization, null, manager, null);
+      new InterpreterRestApi(notebook, authentication, authorization, null, manager, null);
 
   @BeforeEach
   void setUp() throws Exception {
     setting.setId(SETTING_ID);
-    setting.setOption(option);
-    when(authentication.isAuthenticated()).thenReturn(true);
+    setting.setOption(new InterpreterOption(InterpreterOption.SCOPED, InterpreterOption.SHARED));
     when(authentication.getPrincipal()).thenReturn(USER);
     when(authentication.getAssociatedRoles()).thenReturn(Set.of());
     when(manager.get(SETTING_ID)).thenReturn(setting);
+    when(manager.restartForNote(eq(setting), any(ExecutionContext.class))).thenReturn(true);
     when(notebook.processNote(eq(NOTE_ID), any())).thenAnswer(invocation ->
         invocation.<Notebook.NoteProcessor<Response>>getArgument(1).process(note));
     when(note.getExecutionContext()).thenAnswer(invocation -> {
@@ -82,49 +79,72 @@ class InterpreterRestartAuthorizationTest {
   }
 
   @Test
-  void globalRestartRequiresAdminRole() {
-    when(authentication.getPrincipal()).thenReturn("admin");
-    assertEquals(403, api.restartSetting(null, SETTING_ID).getStatus());
-    verifyNoInteractions(manager);
+  void invalidJsonIsRejectedBeforeAuthorization() {
+    assertEquals(400, api.restartSetting("{", SETTING_ID).getStatus());
+    verifyNoInteractions(authentication, authorization, notebook, manager);
   }
 
   @Test
-  void globalRestartRequiresAuthentication() {
-    when(conf.isAnonymousAllowed()).thenReturn(true);
-    when(authentication.isAuthenticated()).thenReturn(false);
-    assertEquals(403, api.restartSetting(null, SETTING_ID).getStatus());
-    verifyNoInteractions(manager);
+  void noteIdIsRequiredForLegacyRestartUrl() {
+    assertEquals(400, api.restartSetting(null, SETTING_ID).getStatus());
+    assertEquals(400, api.restartSetting("{}", SETTING_ID).getStatus());
+    assertEquals(400, api.restartSetting("{\"noteId\":\"  \"}", SETTING_ID).getStatus());
+    verifyNoInteractions(authentication, authorization, notebook, manager);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {InterpreterOption.SCOPED, InterpreterOption.ISOLATED})
+  void authenticatedNotebookUserCanRestartOwnPerUserTarget(String perUser) throws Exception {
+    setting.setOption(new InterpreterOption(perUser, InterpreterOption.SHARED));
+
+    Response response = restartForNoteResponse();
+    assertEquals(200, response.getStatus());
+    assertSettingResponse(response);
+    verifyNoteRestart();
   }
 
   @Test
-  void adminCanRestartSettingGlobally() {
-    when(authentication.hasRole("admin")).thenReturn(true);
-    assertEquals(200, api.restartSetting(null, SETTING_ID).getStatus());
-    assertTrue(setting.closed);
-    verifyNoInteractions(notebook);
+  void authenticatedNotebookUserCanRestartPerNoteScopedTarget() throws Exception {
+    setting.setOption(new InterpreterOption(InterpreterOption.SHARED, InterpreterOption.SCOPED));
+
+    Response response = restartForNoteResponse();
+    assertEquals(200, response.getStatus());
+    assertSettingResponse(response);
+    verifyNoteRestart();
   }
 
   @Test
-  void noteRunPermissionIsRequired() {
+  void noteRunPermissionIsRequiredBeforeSettingLookup() {
     when(authorization.hasRunPermission(Set.of(USER), NOTE_ID)).thenReturn(false);
+
     assertEquals(403, restartForNote());
     verifyNoInteractions(notebook, manager);
   }
 
   @Test
-  void noteMustExist() throws Exception {
+  void missingSettingReturnsNotFoundWithoutLoadingNote() throws Exception {
+    when(manager.get(SETTING_ID)).thenReturn(null);
+
+    assertEquals(404, restartForNote());
+    verifyNoInteractions(notebook);
+    verify(manager, never()).restartForNote(any(), any());
+  }
+
+  @Test
+  void missingNoteReturnsNotFoundWithoutRestart() throws Exception {
     when(notebook.processNote(eq(NOTE_ID), any())).thenAnswer(invocation ->
         invocation.<Notebook.NoteProcessor<Response>>getArgument(1).process(null));
+
     assertEquals(404, restartForNote());
-    verify(manager, never()).restart(any(InterpreterSetting.class), any(ExecutionContext.class));
+    verify(manager, never()).restartForNote(any(), any());
   }
 
   @Test
   void settingMustBeBoundToNote() throws Exception {
-    option.setPerNote(InterpreterOption.SCOPED);
     when(note.getBindedInterpreterSettings(any())).thenReturn(List.of());
+
     assertEquals(403, restartForNote());
-    verify(manager, never()).restart(any(InterpreterSetting.class), any(ExecutionContext.class));
+    verify(manager, never()).restartForNote(any(), any());
   }
 
   @Test
@@ -135,71 +155,69 @@ class InterpreterRestartAuthorizationTest {
         return List.of("operators");
       }
     };
-    restricted.setPerNote(InterpreterOption.SCOPED);
+    restricted.setPerUser(InterpreterOption.SCOPED);
+    restricted.setPerNote(InterpreterOption.SHARED);
     restricted.setUserPermission(true);
     setting.setOption(restricted);
 
     assertEquals(403, restartForNote());
-    verify(manager, never()).restart(any(InterpreterSetting.class), any(ExecutionContext.class));
+    verify(manager, never()).restartForNote(any(), any());
   }
 
   @Test
-  void sharedAcrossNotesRequiresAdmin() throws Exception {
+  void sharedTargetIsRejectedWithoutClosingAnything() throws Exception {
+    when(manager.restartForNote(eq(setting), any(ExecutionContext.class))).thenReturn(false);
+
     assertEquals(403, restartForNote());
-    verify(manager, never()).restart(any(InterpreterSetting.class), any(ExecutionContext.class));
-
-    when(authentication.hasRole("admin")).thenReturn(true);
-    assertEquals(200, restartForNote());
-    verifyNoteRestart();
+    verify(manager).restartForNote(eq(setting), any(ExecutionContext.class));
+    verify(manager, never()).close(any(String.class));
   }
 
   @Test
-  void existingProcessRequiresAdminEvenWithPerNoteOptions() throws Exception {
-    option.setPerNote(InterpreterOption.ISOLATED);
-    option.setExistingProcess(true);
-    assertEquals(403, restartForNote());
-    verify(manager, never()).restart(any(InterpreterSetting.class), any(ExecutionContext.class));
-  }
+  void restartFailureReturnsServerError() throws Exception {
+    when(manager.restartForNote(eq(setting), any(ExecutionContext.class)))
+        .thenThrow(new InterpreterException("restart failed"));
 
-  @ParameterizedTest
-  @ValueSource(strings = {InterpreterOption.SCOPED, InterpreterOption.ISOLATED})
-  void notebookUserCanRestartNoteSession(String perNote) throws Exception {
-    option.setPerNote(perNote);
-    assertEquals(200, restartForNote());
-    verifyNoteRestart();
+    assertEquals(500, restartForNote());
   }
 
   @Test
-  void notebookUserCanRestartIsolatedNote() throws Exception {
-    ExecutionContext context = new ExecutionContext();
-    context.setNoteId(NOTE_ID);
-    context.setInIsolatedMode(true);
-    when(note.getExecutionContext()).thenReturn(context);
+  void globalRestartUsesSeparateEndpointWithoutApplicationRolePolicy() {
+    Response response = api.restartSettingGlobally(SETTING_ID);
+    assertEquals(200, response.getStatus());
+    assertSettingResponse(response);
+    verify(manager, never()).close(any(String.class));
+    verifyNoInteractions(notebook, authorization);
+  }
 
-    assertEquals(200, restartForNote());
-    verify(manager).restart(setting, context);
-    assertTrue(context.isInIsolatedMode());
+  @Test
+  void missingGlobalSettingReturnsNotFoundWithoutClose() {
+    when(manager.get(SETTING_ID)).thenReturn(null);
+
+    assertEquals(404, api.restartSettingGlobally(SETTING_ID).getStatus());
+    verify(manager, never()).close(any(String.class));
   }
 
   private int restartForNote() {
+    return restartForNoteResponse().getStatus();
+  }
+
+  private Response restartForNoteResponse() {
     JsonObject request = new JsonObject();
     request.addProperty("noteId", NOTE_ID);
-    return api.restartSetting(request.toString(), SETTING_ID).getStatus();
+    return api.restartSetting(request.toString(), SETTING_ID);
+  }
+
+  private void assertSettingResponse(Response response) {
+    JsonObject json = new Gson().fromJson((String) response.getEntity(), JsonObject.class);
+    assertEquals("OK", json.get("status").getAsString());
+    assertEquals(SETTING_ID, json.getAsJsonObject("body").get("id").getAsString());
   }
 
   private void verifyNoteRestart() throws Exception {
     ArgumentCaptor<ExecutionContext> context = ArgumentCaptor.forClass(ExecutionContext.class);
-    verify(manager).restart(eq(setting), context.capture());
+    verify(manager).restartForNote(eq(setting), context.capture());
     assertEquals(NOTE_ID, context.getValue().getNoteId());
     assertEquals(USER, context.getValue().getUser());
-  }
-
-  private static class TestSetting extends InterpreterSetting {
-    private transient boolean closed;
-
-    @Override
-    public void close() {
-      closed = true;
-    }
   }
 }
