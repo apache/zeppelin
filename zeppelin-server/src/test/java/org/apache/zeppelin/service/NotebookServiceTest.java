@@ -704,6 +704,9 @@ class NotebookServiceTest {
         Collections.singleton("runner"));
     Map<String, Object> runnerParams = Collections.singletonMap("name", "runner value");
 
+    paragraph.completion("invalid_code", "invalid_code".length());
+    assertEquals("1+1", paragraph.getText());
+
     reset(callback);
     Boolean runnerRunStatus = notebook.processNote(noteId,
       note -> notebookService.runParagraph(note, paragraph.getId(), "Injected title",
