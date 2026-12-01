@@ -209,6 +209,52 @@ test.describe('Interpreter repositories', () => {
   });
 
   test('preserves repository ID entry when the opening animation ends', async ({ page }) => {
+    page.on('console', message => {
+      if (message.text().startsWith('[modal-animation]')) {
+        console.log(message.text());
+      }
+    });
+    await page.evaluate(() => {
+      for (const type of ['animationstart', 'animationend', 'animationcancel']) {
+        document.addEventListener(
+          type,
+          event => {
+            const animation = event as AnimationEvent;
+            const target = animation.target as Element;
+            const panel = target.closest('.ant-modal');
+            if (panel) {
+              console.log(
+                '[modal-animation]',
+                JSON.stringify({
+                  type,
+                  time: performance.now(),
+                  animation: animation.animationName,
+                  target: target.className,
+                  panel: panel.className
+                })
+              );
+            }
+          },
+          true
+        );
+      }
+      new MutationObserver(mutations => {
+        for (const mutation of mutations) {
+          const panel = mutation.target as Element;
+          if (panel.classList.contains('ant-modal')) {
+            console.log(
+              '[modal-animation]',
+              JSON.stringify({
+                type: 'class',
+                time: performance.now(),
+                previous: mutation.oldValue,
+                current: panel.className
+              })
+            );
+          }
+        }
+      }).observe(document, { subtree: true, attributes: true, attributeFilter: ['class'], attributeOldValue: true });
+    });
     const pauseOpening = await page.addStyleTag({
       content: '.ant-modal.ant-zoom-enter-active { animation-play-state: paused !important; }'
     });
