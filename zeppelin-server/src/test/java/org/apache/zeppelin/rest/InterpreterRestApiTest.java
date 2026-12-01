@@ -315,6 +315,8 @@ class InterpreterRestApiTest extends AbstractTestRestApi {
   void testInterpreterRestart() throws IOException, InterruptedException {
     String noteId = null;
     try {
+      notebook.getInterpreterSettingManager().getByName("md")
+          .getOption().setPerNote(InterpreterOption.SCOPED);
       // when: create new note
       noteId = notebook.createNote("note1", anonymous);
 
@@ -357,7 +359,6 @@ class InterpreterRestApiTest extends AbstractTestRestApi {
       for (InterpreterSetting setting : settings) {
         if (setting.getName().equals("md")) {
           // call restart interpreter API
-          setting.getOption().setPerNote(InterpreterOption.SCOPED);
           JsonObject request = new JsonObject();
           request.addProperty("noteId", noteId);
           CloseableHttpResponse put = httpPut("/interpreter/setting/restart/" + setting.getId(),
