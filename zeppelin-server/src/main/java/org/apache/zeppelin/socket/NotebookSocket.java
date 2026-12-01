@@ -82,6 +82,11 @@ public class NotebookSocket {
     return current == null || ticketContainer.canReplace(current, ticket);
   }
 
+  boolean hasDifferentRoles(TicketContainer.Entry ticket) {
+    TicketContainer.Entry current = authenticatedTicket;
+    return current != null && ticket != null && !current.getRoles().equals(ticket.getRoles());
+  }
+
   void bindTicket(TicketContainer.Entry ticket) {
     authenticatedTicket = ticket;
   }

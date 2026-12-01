@@ -23,6 +23,7 @@ import { TicketService } from '@zeppelin/services';
 @Injectable()
 export class AppMessageInterceptor implements MessageInterceptor {
   private prevErrorInfo: string | null = null;
+  private sessionLogoutPromptOpen = false;
 
   constructor(
     private router: Router,
@@ -61,6 +62,25 @@ export class AppMessageInterceptor implements MessageInterceptor {
           }
         });
       }
+    } else if (data.op === OP.SESSION_LOGOUT && !this.sessionLogoutPromptOpen) {
+      const rData = data.data as MessageReceiveDataTypeMap[OP.SESSION_LOGOUT];
+      this.sessionLogoutPromptOpen = true;
+      this.nzModalService.create({
+        nzClosable: false,
+        nzMaskClosable: false,
+        nzTitle: 'WebSocket session expired',
+        nzContent: rData.info,
+        nzOkText: 'Refresh',
+        nzCancelText: 'Sign in',
+        nzOnOk: () => {
+          this.sessionLogoutPromptOpen = false;
+          window.location.reload();
+        },
+        nzOnCancel: () => {
+          this.sessionLogoutPromptOpen = false;
+          this.router.navigate(['/login']).then();
+        }
+      });
     } else if (data.op === OP.ERROR_INFO) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const rData = data.data as any as MessageReceiveDataTypeMap[OP.ERROR_INFO];

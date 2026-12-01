@@ -439,6 +439,9 @@ public class NotebookServer implements AngularObjectRegistryListener,
         return;
       }
 
+      if (conn.hasDifferentRoles(ticketEntry)) {
+        connectionManager.removeConnectionFromAllNote(conn);
+      }
       conn.bindTicket(ticketEntry);
       if (Message.isDisabledForRunningNotes(receivedMessage.op)) {
         boolean noteRunning = getNotebook().processNote((String) receivedMessage.get("noteId"),

@@ -15,17 +15,25 @@
  * limitations under the License.
  */
 
-describe('Controller: LoginCtrl session logout', function() {
-  beforeEach(angular.mock.module('zeppelinWebApp'));
-
+describe('Controller: LoginCtrl', function() {
   let rootScope;
   let scope;
   let fixture;
   let modal;
   let timeout;
+  let httpBackend;
+  let websocketEvents;
 
-  beforeEach(inject(function($controller, $rootScope, $compile, $timeout) {
+  beforeEach(function() {
+    websocketEvents = {reconnect: jasmine.createSpy('reconnect')};
+    angular.mock.module('zeppelinWebApp', function($provide) {
+      $provide.value('websocketEvents', websocketEvents);
+    });
+  });
+
+  beforeEach(inject(function($controller, $rootScope, $compile, $timeout, $httpBackend) {
     timeout = $timeout;
+    httpBackend = $httpBackend;
     rootScope = $rootScope;
     scope = rootScope.$new();
     rootScope.userName = 'admin';
@@ -41,7 +49,9 @@ describe('Controller: LoginCtrl session logout', function() {
     modal = fixture.find('#loginModal');
     $controller('LoginCtrl', {
       $scope: scope,
-      baseUrlSrv: {},
+      baseUrlSrv: {getRestApiBase: function() {
+        return '/api';
+      }},
       $location: {path: function() {
         return {search: angular.noop};
       }},
@@ -71,5 +81,25 @@ describe('Controller: LoginCtrl session logout', function() {
     timeout.flush(1000);
     expect(modal.hasClass('in')).toBe(true);
     timeout.flush(500);
+  });
+
+  it('reconnects before post-login requests are broadcast', function() {
+    let order = [];
+    websocketEvents.reconnect.and.callFake(function() {
+      order.push('reconnect');
+    });
+    rootScope.$on('loginSuccess', function() {
+      order.push('loginSuccess');
+    });
+    httpBackend.expectPOST('/api/login').respond(200, {
+      body: {principal: 'alice', ticket: 'new-ticket', roles: '[]'},
+    });
+    scope.loginParams.userName = 'alice';
+    scope.loginParams.password = 'password';
+
+    scope.login();
+    httpBackend.flush();
+
+    expect(order).toEqual(['reconnect', 'loginSuccess']);
   });
 });

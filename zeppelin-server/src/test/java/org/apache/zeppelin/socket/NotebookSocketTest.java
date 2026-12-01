@@ -18,6 +18,8 @@ package org.apache.zeppelin.socket;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -29,6 +31,7 @@ import static org.mockito.Mockito.when;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Collections;
+import java.util.Set;
 
 import jakarta.websocket.CloseReason;
 import jakarta.websocket.RemoteEndpoint;
@@ -72,6 +75,24 @@ class NotebookSocketTest {
     socket.send("update");
 
     verify(broadcastRemote).sendText(eq("update"), any(SendHandler.class));
+  }
+
+  @Test
+  void detectsReplacementTicketWithDifferentRoles() {
+    TicketContainer.Entry replacement = mock(TicketContainer.Entry.class);
+    when(ticket.getRoles()).thenReturn(Set.of("reader", "writer"));
+    when(replacement.getRoles()).thenReturn(Set.of("reader"));
+
+    assertTrue(socket.hasDifferentRoles(replacement));
+  }
+
+  @Test
+  void keepsSubscriptionsForReplacementTicketWithSameRoles() {
+    TicketContainer.Entry replacement = mock(TicketContainer.Entry.class);
+    when(ticket.getRoles()).thenReturn(Set.of("reader"));
+    when(replacement.getRoles()).thenReturn(Set.of("reader"));
+
+    assertFalse(socket.hasDifferentRoles(replacement));
   }
 
   @Test
