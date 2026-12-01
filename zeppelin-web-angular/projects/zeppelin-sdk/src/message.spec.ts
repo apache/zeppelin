@@ -191,4 +191,16 @@ describe('Message.send', () => {
     expect(next.mock.calls.map(([sent]) => sent.msgId)).toEqual([noteMsgId, revisionMsgId]);
     expect(noteMsgId).not.toBe(revisionMsgId);
   });
+
+  it('groups live-note revision history without grouping revision views', () => {
+    const { message, next } = connectedMessage();
+
+    message.listRevisionHistory('live-note', 'get-note-msg');
+    message.listRevisionHistory('revision-note');
+
+    expect(next.mock.calls.map(([sent]) => sent.data)).toEqual([
+      { noteId: 'live-note', requestGroupId: 'get-note-msg' },
+      { noteId: 'revision-note' }
+    ]);
+  });
 });

@@ -43,7 +43,8 @@ const createComponent = () => {
     receiveEnvelope: vi.fn(() => NEVER),
     consumeLocalAddFocusMsgId: vi.fn(() => false),
     getInterpreterBindings: vi.fn(),
-    getNote: vi.fn(),
+    getNote: vi.fn(() => 'live-get-msg'),
+    noteRevision: vi.fn(() => 'revision-msg'),
     listRevisionHistory: vi.fn(),
     connectedStatus: true,
     connectedStatus$: new Subject<boolean>()
@@ -99,6 +100,28 @@ afterEach(() => {
 });
 
 describe('NotebookComponent', () => {
+  it('groups live-note history with the GET_NOTE msgId', () => {
+    const { component, messageService } = createComponent();
+
+    component.ngOnInit();
+
+    expect(messageService.getNote).toHaveBeenCalledWith('note-b');
+    expect(messageService.listRevisionHistory).toHaveBeenCalledWith('note-b', 'live-get-msg');
+    component.ngOnDestroy();
+  });
+
+  it('leaves revision-view history ungrouped', () => {
+    const { component, messageService, params, routeParams } = createComponent();
+    routeParams.revisionId = 'revision-1';
+    params.next({ ...routeParams });
+
+    component.ngOnInit();
+
+    expect(messageService.noteRevision).toHaveBeenCalledWith('note-b', 'revision-1');
+    expect(messageService.listRevisionHistory).toHaveBeenCalledWith('note-b');
+    component.ngOnDestroy();
+  });
+
   it('ignores stale interpreter bindings replies', () => {
     const { component } = createComponent();
 
