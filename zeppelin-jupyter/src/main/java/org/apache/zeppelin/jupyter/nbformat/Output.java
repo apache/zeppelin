@@ -67,6 +67,14 @@ public abstract class Output {
     if (data != null) {
       for (JupyterOutputType type : DISPLAY_PRIORITY) {
         if (data.containsKey(type.toString())) {
+          String outputData = getOutputData(data, type);
+          if (StringUtils.isBlank(outputData)) {
+            continue;
+          }
+          if (type == JupyterOutputType.TEXT_HTML
+              && !ImportedHtml.hasRenderableContent(ImportedHtml.clean(outputData))) {
+            continue;
+          }
           return type;
         }
       }
@@ -76,19 +84,7 @@ public abstract class Output {
 
 
   protected TypeData getZeppelinResult(Map<String, Object> data, JupyterOutputType type) {
-    Object outputsObject = data == null ? null : data.get(type.toString());
-    List<String> outputsRaws = new ArrayList<>();
-    if (outputsObject instanceof String) {
-      outputsRaws.add((String) outputsObject);
-    } else if (outputsObject instanceof List<?>) {
-      for (Object output : (List<?>) outputsObject) {
-        if (output instanceof String) {
-          outputsRaws.add((String) output);
-        }
-      }
-    }
-    List<String> outputs = verifyEndOfLine(outputsRaws);
-    String outputData = StringUtils.join(outputs, "");
+    String outputData = getOutputData(data, type);
     if (type == JupyterOutputType.IMAGE_PNG) {
       outputData = outputData.replace("\r", "").replace("\n", "");
     } else if (type == JupyterOutputType.SVG_XML) {
@@ -101,6 +97,22 @@ public abstract class Output {
       outputData = "<div class=\"tex2jax_ignore\">" + ImportedHtml.clean(outputData) + "</div>";
     }
     return new TypeData(type.getZeppelinType().toString(), outputData);
+  }
+
+  private String getOutputData(Map<String, Object> data, JupyterOutputType type) {
+    Object outputsObject = data == null ? null : data.get(type.toString());
+    List<String> outputsRaws = new ArrayList<>();
+    if (outputsObject instanceof String) {
+      outputsRaws.add((String) outputsObject);
+    } else if (outputsObject instanceof List<?>) {
+      for (Object output : (List<?>) outputsObject) {
+        if (output instanceof String) {
+          outputsRaws.add((String) output);
+        }
+      }
+    }
+    List<String> outputs = verifyEndOfLine(outputsRaws);
+    return StringUtils.join(outputs, "");
   }
 
   public abstract ZeppelinOutputType getTypeOfZeppelin();

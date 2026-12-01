@@ -116,6 +116,11 @@ class JupyterUtilTest {
         + "{\"output_type\":\"display_data\",\"data\":{"
         + "\"text/html\":\"<b>preferred</b>\",\"text/plain\":\"fallback\","
         + "\"application/javascript\":\"alert(1)\"}},"
+        + "{\"output_type\":\"display_data\",\"data\":{"
+        + "\"application/javascript\":\"alert(1)\",\"text/plain\":\"fallback\","
+        + "\"text/html\":\"<b>preferred</b>\"}},"
+        + "{\"output_type\":\"display_data\",\"data\":{"
+        + "\"image/png\":\"Yg==\",\"text/html\":[\" \\n\",\"<canvas></canvas>\",\"\\n\"]}},"
         + "{\"output_type\":\"display_data\",\"data\":{\"application/javascript\":\"// example\"}},"
         + "{\"output_type\":\"display_data\",\"data\":{\"text/latex\":\"x < y\"}},"
         + "{\"output_type\":\"display_data\",\"data\":{\"image/png\":[\"YQ==\\r\\n\"]}},"
@@ -139,7 +144,7 @@ class JupyterUtilTest {
     Paragraph code = note.getParagraphs().get(1);
     assertEquals("%python\nprint(1)", code.getText());
     List<TypeData> results = code.getResults().getMsg();
-    assertEquals(7, results.size());
+    assertEquals(9, results.size());
     assertEquals("HTML", results.get(0).getType());
     String html = results.get(0).getData();
     assertTrue(html.startsWith("<div class=\"tex2jax_ignore\">"));
@@ -154,21 +159,72 @@ class JupyterUtilTest {
     assertFalse(html.contains("data:image"));
     assertFalse(html.contains("<svg"));
     assertFalse(html.contains("<script"));
-    assertEquals("HTML", results.get(1).getType());
-    assertTrue(results.get(1).getData().contains("<b>preferred</b>"));
-    assertFalse(results.get(1).getData().contains("fallback"));
-    assertFalse(results.get(1).getData().contains("alert(1)"));
-    assertEquals("TEXT", results.get(2).getType());
-    assertEquals("// example", results.get(2).getData());
-    assertEquals("TEXT", results.get(3).getType());
-    assertEquals("x < y", results.get(3).getData());
-    assertEquals("IMG", results.get(4).getType());
-    assertEquals("YQ==", results.get(4).getData());
-    assertEquals("HTML", results.get(5).getType());
+    for (int i = 1; i <= 2; i++) {
+      assertEquals("HTML", results.get(i).getType());
+      assertTrue(results.get(i).getData().contains("<b>preferred</b>"));
+      assertFalse(results.get(i).getData().contains("fallback"));
+      assertFalse(results.get(i).getData().contains("alert(1)"));
+    }
+    assertEquals(results.get(1).getData(), results.get(2).getData());
+    assertEquals("IMG", results.get(3).getType());
+    assertEquals("Yg==", results.get(3).getData());
+    assertEquals("TEXT", results.get(4).getType());
+    assertEquals("// example", results.get(4).getData());
+    assertEquals("TEXT", results.get(5).getType());
+    assertEquals("x < y", results.get(5).getData());
+    assertEquals("IMG", results.get(6).getType());
+    assertEquals("YQ==", results.get(6).getData());
+    assertEquals("HTML", results.get(7).getType());
     assertEquals("<img alt=\"\" src=\"data:image/svg+xml;base64,PHN2Zy8+\">",
-        results.get(5).getData());
-    assertEquals("TEXT", results.get(6).getType());
-    assertEquals("", results.get(6).getData());
+        results.get(7).getData());
+    assertEquals("TEXT", results.get(8).getType());
+    assertEquals("", results.get(8).getData());
+  }
+
+  @Test
+  void fallsBackFromEmptyMimeCandidates() {
+    String notebook = "{\"metadata\":{},\"nbformat\":4,\"nbformat_minor\":2,\"cells\":["
+        + "{\"cell_type\":\"code\",\"source\":\"print(1)\",\"outputs\":["
+        + "{\"output_type\":\"display_data\",\"data\":{"
+        + "\"text/html\":\"<div>&nbsp;<canvas></canvas></div>\","
+        + "\"image/png\":\"YQ==\"}},"
+        + "{\"output_type\":\"display_data\",\"data\":{"
+        + "\"text/html\":\"<img src='data:image/svg+xml;base64,PHN2Zy8+'>\","
+        + "\"image/png\":\"Yg==\"}},"
+        + "{\"output_type\":\"display_data\",\"data\":{"
+        + "\"image/svg+xml\":[\"\",\" \\n\"],\"image/png\":\"Yw==\"}},"
+        + "{\"output_type\":\"display_data\",\"data\":{"
+        + "\"image/png\":[\"\",\" \\r\\n\"],\"text/latex\":\"x\"}},"
+        + "{\"output_type\":\"display_data\",\"data\":{"
+        + "\"text/latex\":\" \",\"application/javascript\":\"// preview\"}},"
+        + "{\"output_type\":\"display_data\",\"data\":{"
+        + "\"application/javascript\":[\"\",\"\\n\"],\"text/plain\":\"fallback\"}},"
+        + "{\"output_type\":\"display_data\",\"data\":{"
+        + "\"text/html\":\"<img src='https://example.com/preview.png'>\","
+        + "\"image/png\":\"ZA==\"}},"
+        + "{\"output_type\":\"display_data\",\"data\":{"
+        + "\"text/html\":\"<hr>\",\"image/png\":\"ZQ==\"}}]}]}";
+    Note note = new JupyterUtil().getNote(new StringReader(notebook), "id", "%python", "%md");
+
+    List<TypeData> results = note.getParagraphs().get(0).getResults().getMsg();
+    assertEquals(8, results.size());
+    assertEquals("IMG", results.get(0).getType());
+    assertEquals("YQ==", results.get(0).getData());
+    assertEquals("IMG", results.get(1).getType());
+    assertEquals("Yg==", results.get(1).getData());
+    assertEquals("IMG", results.get(2).getType());
+    assertEquals("Yw==", results.get(2).getData());
+    assertEquals("TEXT", results.get(3).getType());
+    assertEquals("x", results.get(3).getData());
+    assertEquals("TEXT", results.get(4).getType());
+    assertEquals("// preview", results.get(4).getData());
+    assertEquals("TEXT", results.get(5).getType());
+    assertEquals("fallback", results.get(5).getData());
+    assertEquals("HTML", results.get(6).getType());
+    assertTrue(results.get(6).getData().contains(
+        "<img src=\"https://example.com/preview.png\">"));
+    assertEquals("HTML", results.get(7).getType());
+    assertTrue(results.get(7).getData().contains("<hr>"));
   }
 
   @Test

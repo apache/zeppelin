@@ -34,6 +34,7 @@
 
   <properties>
     <zeppelin.version>${project.version}</zeppelin.version>
+    <jupyter.jsoup.version>1.24.1</jupyter.jsoup.version>
   </properties>
 
   <dependencies>
@@ -66,7 +67,7 @@
     <dependency>
       <groupId>org.jsoup</groupId>
       <artifactId>jsoup</artifactId>
-      <version>${jsoup.version}</version>
+      <version>${jupyter.jsoup.version}</version>
     </dependency>
 
     <dependency>
