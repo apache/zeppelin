@@ -300,17 +300,37 @@ class ResourceResponseDeserializerTest {
   }
 
   @Test
-  void senderEnforcesDepthBeforeRecursionCanExhaustTheStack() throws Exception {
-    Object atLimit = "leaf";
-    for (int depth = 1; depth < ResourceResponseDeserializer.MAX_DEPTH; depth++) {
-      atLimit = new Object[] {atLimit};
+  void acceptsArraysAndWrappersAtTheExactGraphDepthLimit() throws Exception {
+    for (Object leaf : new Object[] {
+        "leaf", true, 'z', (byte) 1, (short) 2, 3, 4L, 5.0F, 6.0D,
+        ColumnDef.TYPE.STRING, new byte[] {7}
+    }) {
+      assertNotNull(roundTrip(nestedObjectArrays(
+          ResourceResponseDeserializer.MAX_DEPTH - 1, leaf)));
     }
+  }
+
+  @Test
+  void rejectsArraysAndWrappersBeyondTheExactGraphDepthLimit() throws Exception {
+    Object beyondLimit = nestedObjectArrays(ResourceResponseDeserializer.MAX_DEPTH, 3);
+
+    IOException senderFailure = assertThrows(IOException.class,
+        () -> ResourceResponseSerializer.serializeResourceResponse(beyondLimit));
+    assertEquals("Remote resource response exceeds the depth limit", senderFailure.getMessage());
+    assertRejected(beyondLimit);
+  }
+
+  @Test
+  void acceptsRowsAtTheExactGraphDepthLimitAndRejectsTheNextLevel() throws Exception {
+    Object rows = nestedRows((ResourceResponseDeserializer.MAX_DEPTH - 2) / 2, "leaf");
+    Object atLimit = new Object[] {rows};
     assertNotNull(roundTrip(atLimit));
 
     Object beyondLimit = new Object[] {atLimit};
-    IOException failure = assertThrows(IOException.class,
+    IOException senderFailure = assertThrows(IOException.class,
         () -> ResourceResponseSerializer.serializeResourceResponse(beyondLimit));
-    assertEquals("Remote resource response exceeds the depth limit", failure.getMessage());
+    assertEquals("Remote resource response exceeds the depth limit", senderFailure.getMessage());
+    assertRejected(beyondLimit);
   }
 
   @Test
@@ -438,6 +458,22 @@ class ResourceResponseDeserializerTest {
   private Object roundTrip(Object value) throws Exception {
     return ResourceResponseDeserializer.deserializeResourceResponse(
         ResourceResponseSerializer.serializeResourceResponse(value));
+  }
+
+  private static Object nestedObjectArrays(int count, Object leaf) {
+    Object value = leaf;
+    for (int index = 0; index < count; index++) {
+      value = new Object[] {value};
+    }
+    return value;
+  }
+
+  private static Object nestedRows(int count, Object leaf) {
+    Object value = leaf;
+    for (int index = 0; index < count; index++) {
+      value = new Row(new Object[] {value});
+    }
+    return value;
   }
 
   private void assertRejected(Object value) throws Exception {

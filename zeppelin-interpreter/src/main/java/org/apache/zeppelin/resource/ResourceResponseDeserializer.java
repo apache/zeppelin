@@ -52,9 +52,9 @@ import java.util.Set;
  * 4 MiB of primitive-array payload, an independent 4 MiB limit for decoded string data measured
  * as standard UTF-8, a separate 4 MiB limit for Java serialization string payloads measured as
  * modified UTF-8, and a 16 MiB estimate for decoded values plus defensive copies. The two string
- * counters are independent; {@code U+0000} and supplementary characters can consume more of the
- * modified UTF-8 wire budget. Primitive elements consume their byte budget, not decoded-value
- * slots.
+ * counters are independent: {@code U+0000} counts as two modified UTF-8 bytes instead of one
+ * standard UTF-8 byte, and a supplementary character counts as six instead of four. Primitive
+ * elements consume their byte budget, not decoded-value slots.
  */
 public final class ResourceResponseDeserializer {
   static final int MAX_BYTES = ResourceResponseLimits.MAX_MESSAGE_BYTES;
@@ -67,6 +67,8 @@ public final class ResourceResponseDeserializer {
   static final int MAX_TOTAL_PRIMITIVE_ARRAY_BYTES = 4 * 1024 * 1024;
   static final int MAX_TOTAL_STRING_BYTES = 4 * 1024 * 1024;
   static final long MAX_ESTIMATED_GRAPH_BYTES = 16L * 1024 * 1024;
+  // Bounds implementation recursion independently of the public value-graph depth contract.
+  private static final int MAX_PARSER_NESTING = 128;
   static final int MAX_CLASS_DESCRIPTORS = 64;
   static final int MAX_DESCRIPTOR_FIELDS = 128;
   static final int MAX_DESCRIPTOR_UTF_BYTES = 64 * 1024;
@@ -395,7 +397,7 @@ public final class ResourceResponseDeserializer {
     private int totalReferenceArrayElements;
     private long totalPrimitiveArrayBytes;
     private long estimatedArrayBytes;
-    private long totalStringBytes;
+    private long totalModifiedUtfStringBytes;
 
     private SerializationStreamValidator(ByteBuffer input) {
       this.input = input;
@@ -407,14 +409,15 @@ public final class ResourceResponseDeserializer {
           || validator.readUnsignedShort() != ObjectStreamConstants.STREAM_VERSION) {
         throw invalidObject("Remote resource response has an invalid stream header");
       }
-      validator.readContent(1);
+      validator.readContent(1, 1);
       if (validator.input.hasRemaining()) {
         throw invalidObject("Remote resource response contains trailing data");
       }
     }
 
-    private void readContent(int depth) throws IOException {
-      requireDepth(depth);
+    private void readContent(int graphDepth, int parserDepth) throws IOException {
+      requireGraphDepth(graphDepth);
+      requireParserDepth(parserDepth);
       recordReferenceEvent();
       decodedValues = GraphBudget.addWithinLimit(
           decodedValues, 1, MAX_DECODED_VALUES, "decoded value");
@@ -432,13 +435,13 @@ public final class ResourceResponseDeserializer {
           readNewString(true);
           return;
         case ObjectStreamConstants.TC_OBJECT:
-          readNewObject(depth);
+          readNewObject(graphDepth, parserDepth + 1);
           return;
         case ObjectStreamConstants.TC_ARRAY:
-          readNewArray(depth);
+          readNewArray(graphDepth, parserDepth + 1);
           return;
         case ObjectStreamConstants.TC_ENUM:
-          readNewEnum(depth);
+          readNewEnum(parserDepth + 1);
           return;
         case ObjectStreamConstants.TC_PROXYCLASSDESC:
           throw invalidObject("Proxy descriptors are not remote resource data");
@@ -454,20 +457,22 @@ public final class ResourceResponseDeserializer {
       }
     }
 
-    private void readNewObject(int depth) throws IOException {
-      Descriptor descriptor = readClassDesc(depth + 1);
+    private void readNewObject(int graphDepth, int parserDepth) throws IOException {
+      requireParserDepth(parserDepth);
+      Descriptor descriptor = readClassDesc(parserDepth + 1);
       if (descriptor == null || descriptor.type.isArray() || descriptor.type.isEnum()
           || descriptor.type == Enum.class) {
         throw invalidObject("Object token has an incompatible class descriptor");
       }
       addHandle(CONTENT_HANDLE);
-      readClassData(descriptor, depth + 1);
+      readClassData(descriptor, graphDepth, parserDepth + 1);
     }
 
-    private void readClassData(Descriptor descriptor, int depth) throws IOException {
-      requireDepth(depth);
+    private void readClassData(Descriptor descriptor, int graphDepth, int parserDepth)
+        throws IOException {
+      requireParserDepth(parserDepth);
       if (descriptor.superDescriptor != null) {
-        readClassData(descriptor.superDescriptor, depth + 1);
+        readClassData(descriptor.superDescriptor, graphDepth, parserDepth + 1);
       }
       for (ExpectedField field : descriptor.fields) {
         switch (field.typeCode) {
@@ -490,7 +495,7 @@ public final class ResourceResponseDeserializer {
           case 'L':
           case '[':
             visitEdge();
-            readContent(depth + 1);
+            readContent(graphDepth + 1, parserDepth + 1);
             break;
           default:
             throw invalidObject("Invalid field type in trusted resource descriptor");
@@ -498,8 +503,9 @@ public final class ResourceResponseDeserializer {
       }
     }
 
-    private void readNewArray(int depth) throws IOException {
-      Descriptor descriptor = readClassDesc(depth + 1);
+    private void readNewArray(int graphDepth, int parserDepth) throws IOException {
+      requireParserDepth(parserDepth);
+      Descriptor descriptor = readClassDesc(parserDepth + 1);
       if (descriptor == null || !descriptor.type.isArray()) {
         throw invalidObject("Array token has an incompatible class descriptor");
       }
@@ -535,13 +541,14 @@ public final class ResourceResponseDeserializer {
       } else {
         for (int index = 0; index < length; index++) {
           visitEdge();
-          readContent(depth + 1);
+          readContent(graphDepth + 1, parserDepth + 1);
         }
       }
     }
 
-    private void readNewEnum(int depth) throws IOException {
-      Descriptor descriptor = readClassDesc(depth + 1);
+    private void readNewEnum(int parserDepth) throws IOException {
+      requireParserDepth(parserDepth);
+      Descriptor descriptor = readClassDesc(parserDepth + 1);
       if (descriptor == null || !descriptor.type.isEnum()) {
         throw invalidObject("Enum token has an incompatible class descriptor");
       }
@@ -549,8 +556,8 @@ public final class ResourceResponseDeserializer {
       readStringObject(256);
     }
 
-    private Descriptor readClassDesc(int depth) throws IOException {
-      requireDepth(depth);
+    private Descriptor readClassDesc(int parserDepth) throws IOException {
+      requireParserDepth(parserDepth);
       recordReferenceEvent();
       int token = readUnsignedByte();
       switch (token) {
@@ -561,7 +568,7 @@ public final class ResourceResponseDeserializer {
         case ObjectStreamConstants.TC_PROXYCLASSDESC:
           throw invalidObject("Proxy descriptors are not remote resource data");
         case ObjectStreamConstants.TC_CLASSDESC:
-          return readNewClassDesc(depth);
+          return readNewClassDesc(parserDepth + 1);
         case ObjectStreamConstants.TC_RESET:
           throw invalidObject("Serialization resets are not remote resource data");
         default:
@@ -569,7 +576,8 @@ public final class ResourceResponseDeserializer {
       }
     }
 
-    private Descriptor readNewClassDesc(int depth) throws IOException {
+    private Descriptor readNewClassDesc(int parserDepth) throws IOException {
+      requireParserDepth(parserDepth);
       descriptorCount = GraphBudget.addWithinLimit(
           descriptorCount, 1, MAX_CLASS_DESCRIPTORS, "class descriptor");
       String name = readDescriptorUtf(1024);
@@ -618,7 +626,7 @@ public final class ResourceResponseDeserializer {
       if (readUnsignedByte() != ObjectStreamConstants.TC_ENDBLOCKDATA) {
         throw invalidObject("Remote resource descriptor annotations are not permitted");
       }
-      descriptor.superDescriptor = readClassDesc(depth + 1);
+      descriptor.superDescriptor = readClassDesc(parserDepth + 1);
       Class<?> expectedSuper = serializableSuper(type);
       Class<?> actualSuper = descriptor.superDescriptor == null
           ? null : descriptor.superDescriptor.type;
@@ -660,10 +668,11 @@ public final class ResourceResponseDeserializer {
       // UTF-8 limit after decoding.
       long length = longString ? readLong() : readUnsignedShort();
       if (length < 0 || length > MAX_TOTAL_STRING_BYTES
-          || totalStringBytes > MAX_TOTAL_STRING_BYTES - length) {
-        throw invalidObject("Remote resource response exceeds the string byte limit");
+          || totalModifiedUtfStringBytes > MAX_TOTAL_STRING_BYTES - length) {
+        throw invalidObject(
+            "Remote resource response exceeds the modified UTF-8 string byte limit");
       }
-      totalStringBytes += length;
+      totalModifiedUtfStringBytes += length;
       requireRemaining(length);
       StringHandle handle = new StringHandle(input.position(), (int) length);
       addHandle(handle);
@@ -769,9 +778,15 @@ public final class ResourceResponseDeserializer {
           graphEdges, 1, MAX_GRAPH_EDGES, "graph edge");
     }
 
-    private void requireDepth(int depth) throws InvalidObjectException {
-      if (depth > MAX_DEPTH) {
+    private void requireGraphDepth(int graphDepth) throws InvalidObjectException {
+      if (graphDepth > MAX_DEPTH) {
         throw invalidObject("Remote resource response exceeds the depth limit");
+      }
+    }
+
+    private void requireParserDepth(int parserDepth) throws InvalidObjectException {
+      if (parserDepth > MAX_PARSER_NESTING) {
+        throw invalidObject("Remote resource response exceeds the parser nesting limit");
       }
     }
 
@@ -846,7 +861,7 @@ public final class ResourceResponseDeserializer {
     private long estimatedArrayBytes;
 
     private ObjectInputFilter.Status checkInput(ObjectInputFilter.FilterInfo info) {
-      if (info.depth() > MAX_DEPTH || info.references() > MAX_REFERENCES
+      if (info.depth() > MAX_PARSER_NESTING || info.references() > MAX_REFERENCES
           || info.streamBytes() > MAX_BYTES) {
         return ObjectInputFilter.Status.REJECTED;
       }
