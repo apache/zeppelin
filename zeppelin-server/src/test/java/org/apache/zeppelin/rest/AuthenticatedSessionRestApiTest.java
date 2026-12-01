@@ -52,6 +52,8 @@ class AuthenticatedSessionRestApiTest extends AbstractTestRestApi {
     zeppelin.addInterpreter("md");
     zeppelin.getZeppelinConfiguration().setProperty(
         ConfVars.ZEPPELIN_NOTEBOOK_PUBLIC.getVarName(), "false");
+    zeppelin.getZeppelinConfiguration().setProperty(
+        ConfVars.ZEPPELIN_OWNER_ROLE.getVarName(), "admin");
     zeppelin.start();
   }
 
@@ -99,7 +101,12 @@ class AuthenticatedSessionRestApiTest extends AbstractTestRestApi {
     }
     assertEquals(Set.of(otherUser), authorization.getOwners(otherSession.getNoteId()));
 
-    try (CloseableHttpResponse response = httpDelete(otherSessionPath, otherUser, otherPassword)) {
+    assertEquals(Set.of(ownedSession.getSessionId(), otherSession.getSessionId()),
+        listedSessions("/session", "admin", "password1"));
+    try (CloseableHttpResponse response = httpGet(ownedSessionPath, "admin", "password1")) {
+      assertEquals(OK.getStatusCode(), response.getStatusLine().getStatusCode());
+    }
+    try (CloseableHttpResponse response = httpDelete(otherSessionPath, "admin", "password1")) {
       assertEquals(OK.getStatusCode(), response.getStatusLine().getStatusCode());
     }
     try (CloseableHttpResponse response = httpGet(otherSessionPath, otherUser, otherPassword)) {
