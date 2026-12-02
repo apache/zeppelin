@@ -269,8 +269,16 @@ class SaveTestParagraph extends ParagraphBase {
   changeColWidth(): void {}
   updateParagraphResult(): void {}
 
-  trackSave(msgId: string): void {
-    this.trackParagraphSave(msgId);
+  trackSave(msgId: string, checked?: boolean): void {
+    this.trackParagraphSave(msgId, checked);
+  }
+
+  /** Types `text` in collaborative mode, which sends it to the server as a patch right away. */
+  type(text: string): void {
+    this.recordOwnPatch(this.diffMatchPatch.patch_make(this.originalText!, text));
+    this.paragraph!.text = text;
+    this.originalText = text;
+    this.dirtyText = text;
   }
 }
 
@@ -565,5 +573,56 @@ describe('ParagraphBase save responses', () => {
     expect(paragraph.paragraph?.text).toBe('latest edit');
     expect(paragraph.dirtyText).toBe('latest edit');
     expect(paragraph.originalText).toBe('previous save');
+  });
+});
+
+describe('ParagraphBase rejected commits', () => {
+  // In collaborative mode a commit carries the checksum of the text it was based on, and the
+  // server answers a stale one with its own text instead of storing the commit.
+  const commitInCollaborativeMode = (text: string) => {
+    const paragraph = createSaveTestParagraph(text, text);
+    paragraph.originalText = text;
+    paragraph.trackSave('save-a', true);
+    return paragraph;
+  };
+
+  it('takes the server text when a commit is rejected', () => {
+    const paragraph = commitInCollaborativeMode('select a');
+
+    paragraph.updateAllScopeTexts(paragraph.paragraph!, { text: 'select a!' } as ParagraphItem, 'save-a');
+
+    expect(paragraph.paragraph?.text).toBe('select a!');
+    expect(paragraph.originalText).toBe('select a!');
+    expect(paragraph.dirtyText).toBeUndefined();
+  });
+
+  it('keeps an edit typed while the rejected commit was waiting', () => {
+    const paragraph = commitInCollaborativeMode('select a');
+    paragraph.type('select a, b');
+
+    paragraph.updateAllScopeTexts(paragraph.paragraph!, { text: 'select a -- B' } as ParagraphItem, 'save-a');
+
+    // the server applied the same patch after answering, so both now hold this text
+    expect(paragraph.paragraph?.text).toBe('select a, b -- B');
+    expect(paragraph.originalText).toBe('select a, b -- B');
+    expect(paragraph.dirtyText).toBeUndefined();
+  });
+
+  it('does not apply a remote edit twice when it arrives before the rejection', () => {
+    const paragraph = commitInCollaborativeMode('select a');
+    paragraph.paragraph!.id = 'A';
+    // the server stored this edit before the commit, so the rejection already carries it
+    paragraph.patchParagraph({
+      paragraphId: 'A',
+      noteId: 'note',
+      patch: paragraph.diffMatchPatch.patch_make('select a!', 'select a! -- B').toString(),
+      baseChecksum: textChecksum('select a!'),
+      afterChecksum: textChecksum('select a! -- B')
+    });
+
+    paragraph.updateAllScopeTexts(paragraph.paragraph!, { text: 'select a! -- B' } as ParagraphItem, 'save-a');
+
+    expect(paragraph.paragraph?.text).toBe('select a! -- B');
+    expect(paragraph.originalText).toBe('select a! -- B');
   });
 });

@@ -60,7 +60,10 @@ export abstract class ParagraphBase extends MessageListenersManager {
   colWidthOption = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
   editorSetting: ParagraphEditorSetting = {};
   private readonly outputState = new ParagraphOutputState();
-  private readonly pendingParagraphSaves = new Map<string, { sequence: number; originalText?: string }>();
+  private readonly pendingParagraphSaves = new Map<
+    string,
+    { sequence: number; originalText?: string; checked: boolean; ownPatches: Array<typeof DiffMatchPatch.patch_obj> }
+  >();
   private paragraphSaveSequence = 0;
   // Recovery requests are tracked apart from saves: a save acknowledges text this client sent,
   // while a recovery answer carries text it has not seen and must not discard edits made since.
@@ -349,17 +352,29 @@ export abstract class ParagraphBase extends MessageListenersManager {
     );
   }
 
-  protected trackParagraphSave(msgId: string): void {
-    this.pendingParagraphSaves.set(msgId, { sequence: ++this.paragraphSaveSequence, originalText: this.originalText });
+  /** `checked` marks a commit that carries a base checksum, so the server may reject it. */
+  protected trackParagraphSave(msgId: string, checked = false): void {
+    this.pendingParagraphSaves.set(msgId, {
+      sequence: ++this.paragraphSaveSequence,
+      originalText: this.originalText,
+      checked,
+      ownPatches: []
+    });
+  }
+
+  protected recordOwnPatch(patches: Array<typeof DiffMatchPatch.patch_obj>): void {
+    for (const pendingSave of this.pendingParagraphSaves.values()) {
+      pendingSave.ownPatches.push(...patches);
+    }
   }
 
   private consumeParagraphSave(
     msgId: string | undefined,
     savedText: string
-  ): { acknowledged: boolean; hasNewerSave: boolean } {
+  ): { acknowledged: boolean; hasNewerSave: boolean; rebased: boolean } {
     const pendingSave = msgId === undefined ? undefined : this.pendingParagraphSaves.get(msgId);
     if (pendingSave === undefined) {
-      return { acknowledged: false, hasNewerSave: false };
+      return { acknowledged: false, hasNewerSave: false, rebased: false };
     }
     const hasNewerSave = Array.from(this.pendingParagraphSaves.values()).some(
       ({ sequence }) => sequence > pendingSave.sequence
@@ -371,21 +386,28 @@ export abstract class ParagraphBase extends MessageListenersManager {
         this.pendingParagraphSaves.delete(pendingMsgId);
       }
     }
-    // Skip when a newer save or a patch has already moved the saved baseline past this acknowledgement.
-    if (!hasNewerSave && this.originalText === pendingSave.originalText) {
+    // A checked commit is answered with the text the server held then: the committed text, or its
+    // own text when it rejected the commit. The patches sent since then reached the server after
+    // that answer, so replaying them onto it gives the text the server holds now.
+    if (pendingSave.checked && this.paragraph) {
+      this.paragraph.text = this.diffMatchPatch.patch_apply(pendingSave.ownPatches, savedText)[0];
+      this.originalText = this.paragraph.text;
+      this.dirtyText = undefined;
+    } else if (!hasNewerSave && this.originalText === pendingSave.originalText) {
+      // Skip when a newer save or a patch has already moved the saved baseline past this acknowledgement.
       this.originalText = savedText;
     }
-    return { acknowledged: true, hasNewerSave };
+    return { acknowledged: true, hasNewerSave, rebased: pendingSave.checked };
   }
 
   updateAllScopeTexts(oldPara: ParagraphItem, newPara: ParagraphItem, msgId?: string) {
     if (!this.paragraph) {
       throw new Error('paragraph is not defined');
     }
-    const { acknowledged, hasNewerSave } = this.consumeParagraphSave(msgId, newPara.text);
+    const { acknowledged, hasNewerSave, rebased } = this.consumeParagraphSave(msgId, newPara.text);
     const recovery = this.consumeParagraphFetch(msgId);
 
-    if (oldPara.text !== newPara.text) {
+    if (!rebased && oldPara.text !== newPara.text) {
       const hasLocalEdit = this.dirtyText !== undefined && this.dirtyText !== newPara.text;
       const staleSaveAcknowledgement = acknowledged && (hasLocalEdit || hasNewerSave);
       const staleBroadcastOfSavedText = hasLocalEdit && this.originalText === newPara.text;

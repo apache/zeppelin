@@ -26,13 +26,21 @@ export function makeParagraphPatch(
   diffMatchPatch: DiffMatchPatch,
   originalText: string | undefined,
   dirtyText: string | undefined
-): { patch: string; originalText: string; baseChecksum: number; afterChecksum: number } {
+): {
+  patch: string;
+  patches: Array<typeof DiffMatchPatch.patch_obj>;
+  originalText: string;
+  baseChecksum: number;
+  afterChecksum: number;
+} {
   if (dirtyText === undefined) {
     throw new Error('dirtyText is required');
   }
   const previousText = originalText ? originalText : '';
+  const patches = diffMatchPatch.patch_make(previousText, dirtyText);
   return {
-    patch: diffMatchPatch.patch_make(previousText, dirtyText).toString(),
+    patch: patches.toString(),
+    patches,
     originalText: dirtyText,
     baseChecksum: textChecksum(previousText),
     afterChecksum: textChecksum(dirtyText)
