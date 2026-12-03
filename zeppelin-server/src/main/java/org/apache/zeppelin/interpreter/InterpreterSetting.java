@@ -460,6 +460,17 @@ public class InterpreterSetting {
     }
   }
 
+  void removeInterpreterGroup(String groupId, ManagedInterpreterGroup expectedGroup) {
+    try {
+      interpreterGroupWriteLock.lock();
+      if (this.interpreterGroups.get(groupId) == expectedGroup) {
+        this.interpreterGroups.remove(groupId);
+      }
+    } finally {
+      interpreterGroupWriteLock.unlock();
+    }
+  }
+
   public ManagedInterpreterGroup getInterpreterGroup(String user, String noteId) {
     return getInterpreterGroup(getExecutionContext(user, noteId));
   }
@@ -518,7 +529,7 @@ public class InterpreterSetting {
       String sessionId = getInterpreterSessionId(executionContext);
       interpreterGroup.close(sessionId);
       if (interpreterGroup.isEmpty()) {
-        interpreterGroups.remove(interpreterGroup.getId());
+        removeInterpreterGroup(interpreterGroup.getId(), interpreterGroup);
       }
     }
   }

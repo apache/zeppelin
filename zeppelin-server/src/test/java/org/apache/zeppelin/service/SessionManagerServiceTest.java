@@ -26,6 +26,7 @@ import org.apache.zeppelin.interpreter.InterpreterSettingManager;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
 import org.apache.zeppelin.notebook.Notebook;
+import org.apache.zeppelin.rest.SessionRestApi;
 import org.apache.zeppelin.scheduler.ExecutorFactory;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.junit.jupiter.api.AfterEach;
@@ -35,6 +36,7 @@ import org.mockito.ArgumentCaptor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -44,6 +46,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -84,10 +87,57 @@ class SessionManagerServiceTest {
     verifyNoInteractions(settings);
     verifyNoMoreInteractions(notebook);
 
-    assertEquals(List.of(session), service.listSessions(null, owner));
-    assertEquals(List.of(session), service.listSessions("md", owner));
+    assertSessionListEquals(List.of(session), service.listSessions(null, owner));
+    assertSessionListEquals(List.of(session), service.listSessions("md", owner));
     assertTrue(service.listSessions("shell", owner).isEmpty());
-    assertEquals(session, service.getSessionInfo(sessionId, owner));
+    assertSessionEquals(session, service.getSessionInfo(sessionId, owner));
+  }
+
+  @Test
+  void legacyPublicDescriptorsRetainAnonymousSemantics() throws Exception {
+    assertNotNull(SessionRestApi.class.getConstructor(Notebook.class,
+        InterpreterSettingManager.class, ZeppelinConfiguration.class));
+    assertNotNull(SessionManagerService.class.getMethod("createSession", String.class));
+    assertNotNull(SessionManagerService.class.getMethod("stopSession", String.class));
+    assertNotNull(SessionManagerService.class.getMethod("getSessionInfo", String.class));
+    assertNotNull(SessionManagerService.class.getMethod("listSessions"));
+    assertNotNull(SessionManagerService.class.getMethod("listSessions", String.class));
+
+    SessionInfo session = service.createSession("md");
+    String sessionId = session.getSessionId();
+    verify(notebook).createNote("/_ZSession/md/" + sessionId, AuthenticationInfo.ANONYMOUS);
+    assertSessionListEquals(List.of(session), service.listSessions());
+    assertSessionListEquals(List.of(session), service.listSessions("md"));
+    assertSessionEquals(session, service.getSessionInfo(sessionId));
+
+    service.stopSession(sessionId);
+
+    verify(notebook).removeNote(eq(session.getNoteId()),
+        argThat(subject -> AuthenticationInfo.ANONYMOUS.getUser().equals(subject.getUser())),
+        eq(sessionId));
+    assertNull(service.getSessionInfo(sessionId));
+  }
+
+  @Test
+  void returnedSessionInfoCannotMutateInternalIdentity() throws Exception {
+    SessionInfo returned = service.createSession("md", owner);
+    String sessionId = returned.getSessionId();
+    String noteId = returned.getNoteId();
+
+    returned.setSessionId("changed-session");
+    returned.setNoteId("changed-note");
+    returned.setInterpreter("changed-interpreter");
+    returned.setState("STOPPED");
+
+    SessionInfo current = service.getSessionInfo(sessionId, owner);
+    assertEquals(sessionId, current.getSessionId());
+    assertEquals(noteId, current.getNoteId());
+    assertEquals("md", current.getInterpreter());
+    assertNull(service.getSessionInfo("changed-session", owner));
+
+    assertTrue(service.stopSession(sessionId, owner));
+    verify(notebook).removeNote(eq(noteId),
+        argThat(subject -> owner.getUser().equals(subject.getUser())), eq(sessionId));
   }
 
   @Test
@@ -95,7 +145,7 @@ class SessionManagerServiceTest {
     SessionInfo session = service.createSession("md", owner);
     String sessionId = session.getSessionId();
     ManagedInterpreterGroup group = mock(ManagedInterpreterGroup.class);
-    when(settings.getInterpreterGroupById(sessionId)).thenReturn(group);
+    when(settings.getInterpreterGroupById("md", sessionId)).thenReturn(group);
 
     AuthenticationInfo caller = new AuthenticationInfo(owner.getUser());
     assertTrue(service.stopSession(sessionId, caller));
@@ -103,7 +153,7 @@ class SessionManagerServiceTest {
     verify(group).close();
     verifyNoMoreInteractions(group);
     ArgumentCaptor<AuthenticationInfo> subject = ArgumentCaptor.forClass(AuthenticationInfo.class);
-    verify(notebook).removeNote(eq(session.getNoteId()), subject.capture());
+    verify(notebook).removeNote(eq(session.getNoteId()), subject.capture(), eq(sessionId));
     assertEquals(owner.getUser(), subject.getValue().getUser());
     assertNull(service.getSessionInfo(sessionId, owner));
     assertFalse(service.stopSession(sessionId, owner));
@@ -115,12 +165,14 @@ class SessionManagerServiceTest {
     AuthenticationInfo administrator =
         new AuthenticationInfo("administrator", Set.of("zeppelin-admin"), null);
 
-    assertEquals(List.of(session), service.listSessions(null, administrator));
-    assertEquals(session, service.getSessionInfo(session.getSessionId(), administrator));
+    assertSessionListEquals(List.of(session), service.listSessions(null, administrator));
+    assertSessionEquals(session,
+        service.getSessionInfo(session.getSessionId(), administrator));
     assertTrue(service.stopSession(session.getSessionId(), administrator));
 
     ArgumentCaptor<AuthenticationInfo> subject = ArgumentCaptor.forClass(AuthenticationInfo.class);
-    verify(notebook).removeNote(eq(session.getNoteId()), subject.capture());
+    verify(notebook).removeNote(eq(session.getNoteId()), subject.capture(),
+        eq(session.getSessionId()));
     assertEquals(owner.getUser(), subject.getValue().getUser());
     assertNull(service.getSessionInfo(session.getSessionId(), administrator));
   }
@@ -131,13 +183,56 @@ class SessionManagerServiceTest {
     String sessionId = session.getSessionId();
     doThrow(new IOException("Temporary notebook failure")).doNothing()
         .when(notebook).removeNote(eq(session.getNoteId()),
-            argThat(subject -> owner.getUser().equals(subject.getUser())));
+            argThat(subject -> owner.getUser().equals(subject.getUser())), eq(sessionId));
 
     assertThrows(IOException.class, () -> service.stopSession(sessionId, owner));
-    assertEquals(session, service.getSessionInfo(sessionId, owner));
+    assertSessionEquals(session, service.getSessionInfo(sessionId, owner));
     assertFalse(service.stopSession(sessionId, otherUser));
     assertTrue(service.stopSession(sessionId, owner));
     assertNull(service.getSessionInfo(sessionId, owner));
+  }
+
+  @Test
+  void noteRemovalRetryDoesNotCloseSameIdReplacement() throws Exception {
+    SessionInfo session = service.createSession("md", owner);
+    String sessionId = session.getSessionId();
+    ManagedInterpreterGroup originalGroup = mock(ManagedInterpreterGroup.class);
+    ManagedInterpreterGroup replacementGroup = mock(ManagedInterpreterGroup.class);
+    when(settings.getInterpreterGroupById("md", sessionId))
+        .thenReturn(originalGroup, replacementGroup);
+    doThrow(new IOException("Temporary notebook failure")).doNothing()
+        .when(notebook).removeNote(eq(session.getNoteId()),
+            argThat(subject -> owner.getUser().equals(subject.getUser())), eq(sessionId));
+
+    assertThrows(IOException.class, () -> service.stopSession(sessionId, owner));
+    assertTrue(service.stopSession(sessionId, owner));
+
+    verify(settings, times(1)).getInterpreterGroupById("md", sessionId);
+    verify(originalGroup, times(1)).close();
+    verifyNoInteractions(replacementGroup);
+    verify(notebook, times(2)).removeNote(eq(session.getNoteId()),
+        argThat(subject -> owner.getUser().equals(subject.getUser())), eq(sessionId));
+    assertNull(service.getSessionInfo(sessionId, owner));
+  }
+
+  @Test
+  void closeRetryKeepsTheExactGroupHandle() throws Exception {
+    SessionInfo session = service.createSession("md", owner);
+    String sessionId = session.getSessionId();
+    ManagedInterpreterGroup originalGroup = mock(ManagedInterpreterGroup.class);
+    ManagedInterpreterGroup replacementGroup = mock(ManagedInterpreterGroup.class);
+    when(settings.getInterpreterGroupById("md", sessionId))
+        .thenReturn(originalGroup, replacementGroup);
+    doThrow(new IllegalStateException("Partial close")).doNothing().when(originalGroup).close();
+
+    assertThrows(IllegalStateException.class, () -> service.stopSession(sessionId, owner));
+    assertTrue(service.stopSession(sessionId, owner));
+
+    verify(settings, times(1)).getInterpreterGroupById("md", sessionId);
+    verify(originalGroup, times(2)).close();
+    verifyNoInteractions(replacementGroup);
+    verify(notebook).removeNote(eq(session.getNoteId()),
+        argThat(subject -> owner.getUser().equals(subject.getUser())), eq(sessionId));
   }
 
   @Test
@@ -146,7 +241,7 @@ class SessionManagerServiceTest {
     String sessionId = session.getSessionId();
     ManagedInterpreterGroup group = mock(ManagedInterpreterGroup.class);
     RemoteInterpreterProcess process = mock(RemoteInterpreterProcess.class);
-    when(settings.getInterpreterGroupById(sessionId)).thenReturn(group);
+    when(settings.getInterpreterGroupById("md", sessionId)).thenReturn(group);
     when(group.getRemoteInterpreterProcess()).thenReturn(process);
     when(process.isRunning()).thenReturn(true, false);
 
@@ -155,9 +250,25 @@ class SessionManagerServiceTest {
 
     verify(group).close();
     ArgumentCaptor<AuthenticationInfo> subject = ArgumentCaptor.forClass(AuthenticationInfo.class);
-    verify(notebook).removeNote(eq(session.getNoteId()), subject.capture());
+    verify(notebook).removeNote(eq(session.getNoteId()), subject.capture(), eq(sessionId));
     assertEquals(owner.getUser(), subject.getValue().getUser());
     assertNull(service.getSessionInfo(sessionId, owner));
     assertFalse(service.stopSession(sessionId, owner));
+  }
+
+  private void assertSessionListEquals(List<SessionInfo> expected, List<SessionInfo> actual) {
+    assertEquals(expected.size(), actual.size());
+    for (int index = 0; index < expected.size(); index++) {
+      assertSessionEquals(expected.get(index), actual.get(index));
+    }
+  }
+
+  private void assertSessionEquals(SessionInfo expected, SessionInfo actual) {
+    assertEquals(expected.getSessionId(), actual.getSessionId());
+    assertEquals(expected.getNoteId(), actual.getNoteId());
+    assertEquals(expected.getInterpreter(), actual.getInterpreter());
+    assertEquals(expected.getState(), actual.getState());
+    assertEquals(expected.getWeburl(), actual.getWeburl());
+    assertEquals(expected.getStartTime(), actual.getStartTime());
   }
 }

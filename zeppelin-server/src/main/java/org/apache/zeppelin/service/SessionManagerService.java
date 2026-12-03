@@ -73,7 +73,7 @@ public class SessionManagerService {
           continue;
         }
         try {
-          updateSessionState(session.info);
+          updateSessionState(session);
           if (SessionState.STOPPED.name().equals(session.info.getState())) {
             LOGGER.info("Session {} has stopped, removing its session note", sessionId);
             removeSession(session);
@@ -88,6 +88,10 @@ public class SessionManagerService {
   /**
    * Create a session and its backing note for the caller.
    */
+  public SessionInfo createSession(String interpreter) throws Exception {
+    return createSession(interpreter, AuthenticationInfo.ANONYMOUS);
+  }
+
   public synchronized SessionInfo createSession(String interpreter, AuthenticationInfo subject)
       throws IOException, InterruptedException {
     String owner = Objects.requireNonNull(subject.getUser());
@@ -96,8 +100,8 @@ public class SessionManagerService {
       if (!sessions.containsKey(sessionId)) {
         String noteId = notebook.createNote(buildNotePath(interpreter, sessionId), subject);
         SessionInfo sessionInfo = new SessionInfo(sessionId, noteId, interpreter);
-        sessions.put(sessionId, new Session(owner, sessionInfo));
-        return sessionInfo;
+        sessions.put(sessionId, new Session(owner, interpreter, sessionId, sessionInfo));
+        return snapshot(sessionInfo);
       }
       Thread.sleep(1);
     }
@@ -111,6 +115,12 @@ public class SessionManagerService {
   /**
    * Stop a session the caller may manage and remove its backing note.
    */
+  public void stopSession(String sessionId) throws Exception {
+    if (!stopSession(sessionId, AuthenticationInfo.ANONYMOUS)) {
+      throw new Exception("No such session: " + sessionId);
+    }
+  }
+
   public boolean stopSession(String sessionId, AuthenticationInfo subject) throws IOException {
     Session session = getManageableSession(sessionId, subject);
     if (session == null) {
@@ -127,12 +137,21 @@ public class SessionManagerService {
   }
 
   private void removeSession(Session session) throws IOException {
-    ManagedInterpreterGroup interpreterGroup =
-        interpreterSettingManager.getInterpreterGroupById(session.info.getSessionId());
-    if (interpreterGroup != null) {
-      interpreterGroup.close();
+    if (!session.interpreterGroupClosed) {
+      if (!session.interpreterGroupResolved) {
+        session.interpreterGroup = interpreterSettingManager.getInterpreterGroupById(
+            session.interpreterSettingName, session.interpreterGroupId);
+        session.interpreterGroupResolved = true;
+      }
+      if (session.interpreterGroup != null) {
+        session.interpreterGroup.close();
+      }
+      // Notebook removal may fail and be retried. Do not resolve the id again on that retry:
+      // another group may have legitimately reused it after the original group was closed.
+      session.interpreterGroupClosed = true;
     }
-    notebook.removeNote(session.info.getNoteId(), new AuthenticationInfo(session.owner));
+    notebook.removeNote(session.info.getNoteId(), new AuthenticationInfo(session.owner),
+        session.interpreterGroupId);
     sessions.remove(session.info.getSessionId(), session);
   }
 
@@ -156,6 +175,10 @@ public class SessionManagerService {
   /**
    * Get and refresh a session the caller may manage.
    */
+  public SessionInfo getSessionInfo(String sessionId) throws Exception {
+    return getSessionInfo(sessionId, AuthenticationInfo.ANONYMOUS);
+  }
+
   public SessionInfo getSessionInfo(String sessionId, AuthenticationInfo subject) {
     Session session = getManageableSession(sessionId, subject);
     return session == null ? null : getCurrentSessionInfo(session);
@@ -166,14 +189,22 @@ public class SessionManagerService {
       if (sessions.get(session.info.getSessionId()) != session) {
         return null;
       }
-      updateSessionState(session.info);
-      return session.info;
+      updateSessionState(session);
+      return snapshot(session.info);
     }
   }
 
-  private void updateSessionState(SessionInfo sessionInfo) {
+  private SessionInfo snapshot(SessionInfo sessionInfo) {
+    return new SessionInfo(sessionInfo.getSessionId(), sessionInfo.getNoteId(),
+        sessionInfo.getInterpreter(), sessionInfo.getState(), sessionInfo.getWeburl(),
+        sessionInfo.getStartTime());
+  }
+
+  private void updateSessionState(Session session) {
+    SessionInfo sessionInfo = session.info;
     ManagedInterpreterGroup interpreterGroup =
-        interpreterSettingManager.getInterpreterGroupById(sessionInfo.getSessionId());
+        interpreterSettingManager.getInterpreterGroupById(
+            session.interpreterSettingName, session.interpreterGroupId);
     if (interpreterGroup != null) {
       RemoteInterpreterProcess remoteInterpreterProcess = interpreterGroup.getRemoteInterpreterProcess();
       if (remoteInterpreterProcess == null) {
@@ -196,6 +227,14 @@ public class SessionManagerService {
   /**
    * List sessions the caller may manage, optionally filtered by interpreter.
    */
+  public List<SessionInfo> listSessions() {
+    return listSessions(null, AuthenticationInfo.ANONYMOUS);
+  }
+
+  public List<SessionInfo> listSessions(String interpreter) {
+    return listSessions(interpreter, AuthenticationInfo.ANONYMOUS);
+  }
+
   public List<SessionInfo> listSessions(String interpreter, AuthenticationInfo subject) {
     List<SessionInfo> sessionList = new ArrayList<>();
     for (Session session : sessions.values()) {
@@ -218,10 +257,18 @@ public class SessionManagerService {
 
   private static class Session {
     private final String owner;
+    private final String interpreterSettingName;
+    private final String interpreterGroupId;
     private final SessionInfo info;
+    private boolean interpreterGroupResolved;
+    private ManagedInterpreterGroup interpreterGroup;
+    private boolean interpreterGroupClosed;
 
-    private Session(String owner, SessionInfo info) {
+    private Session(String owner, String interpreterSettingName, String interpreterGroupId,
+                    SessionInfo info) {
       this.owner = owner;
+      this.interpreterSettingName = interpreterSettingName;
+      this.interpreterGroupId = interpreterGroupId;
       this.info = info;
     }
   }
