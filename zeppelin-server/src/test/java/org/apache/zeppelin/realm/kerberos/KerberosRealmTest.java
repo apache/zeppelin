@@ -86,11 +86,12 @@ class KerberosRealmTest {
 
   @Test
   void rejectsAuthorizationCookieWhenSignerIsUnavailable() throws Exception {
+    String signedToken = signer.sign(validToken("alice").toString());
     setStaticSigner(null);
 
     assertThrows(org.apache.shiro.authc.AuthenticationException.class,
         () -> KerberosRealm.getKerberosTokenFromCookies(
-            authorizationCookie(validToken("alice").toString())));
+            authorizationCookie(signedToken)));
   }
 
   private static AuthenticationToken validToken(String user) {
