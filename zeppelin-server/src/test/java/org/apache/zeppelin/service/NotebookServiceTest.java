@@ -500,6 +500,50 @@ class NotebookServiceTest {
   }
 
   @Test
+  void restoreAllMergesNotesIntoExistingEmptyDestinationParents() throws IOException {
+    ServiceContext caller = contextFor("restore-owner");
+    AuthenticationInfo callerInfo = new AuthenticationInfo("restore-owner");
+    String noteId = notebook.createNote("/merge/nested/note", callerInfo);
+    notebook.moveFolder("/merge", "/~Trash/merge", callerInfo);
+    notebook.getNoteManager().getOrCreateFolder("/merge/nested");
+    Files.createDirectories(notebookDir.toPath().resolve("merge/nested"));
+
+    reset(callback);
+    notebookService.restoreAll(caller, callback);
+
+    verify(callback).onSuccess(null, caller);
+    assertEquals("/merge/nested/note",
+        notebook.getNoteManager().getNotesInfo().get(noteId));
+    assertTrue(notebook.containsFolder("/merge/nested"));
+    assertFalse(notebook.containsNote("/~Trash/merge/nested/note"));
+    assertTrue(Files.exists(
+        notebookDir.toPath().resolve("merge/nested/note_" + noteId + ".zpln")));
+    assertFalse(Files.exists(
+        notebookDir.toPath().resolve("~Trash/merge/nested/note_" + noteId + ".zpln")));
+  }
+
+  @Test
+  void restoreAllStripsOnlyConsecutiveLeadingTrashSegments() throws IOException {
+    ServiceContext caller = contextFor("restore-owner");
+    AuthenticationInfo callerInfo = new AuthenticationInfo("restore-owner");
+    String nestedTrashNote =
+        notebook.createNote("/~Trash/~Trash/folder/note", callerInfo);
+    String middleTrashNote =
+        notebook.createNote("/~Trash/folder/~Trash/note", callerInfo);
+
+    reset(callback);
+    notebookService.restoreAll(caller, callback);
+
+    verify(callback).onSuccess(null, caller);
+    assertEquals("/folder/note",
+        notebook.getNoteManager().getNotesInfo().get(nestedTrashNote));
+    assertEquals("/folder/~Trash/note",
+        notebook.getNoteManager().getNotesInfo().get(middleTrashNote));
+    assertFalse(notebook.containsNote("/~Trash/folder/note"));
+    assertFalse(notebook.containsNote("/~Trash/~Trash/folder/note"));
+  }
+
+  @Test
   void emptyTrashRemovesOwnedNestedNotesAndAuthorization() throws IOException {
     ServiceContext caller = contextFor("trash-owner");
     AuthenticationInfo callerInfo = new AuthenticationInfo("trash-owner");
@@ -571,6 +615,7 @@ class NotebookServiceTest {
         notebook.getNoteManager().getNotesInfo().get(sourceNoteId));
     assertEquals("/source/private",
         notebook.getNoteManager().getNotesInfo().get(victimNoteId));
+    notebook.moveNote(victimNoteId, "/source/owned", new AuthenticationInfo("move-victim"));
 
     reset(callback);
     notebookService.restoreAll(caller, callback);
@@ -579,7 +624,7 @@ class NotebookServiceTest {
         notebook.getNoteManager().getNotesInfo().get(sourceNoteId));
     assertEquals("/~Trash/other",
         notebook.getNoteManager().getNotesInfo().get(otherTrashNoteId));
-    assertEquals("/source/private",
+    assertEquals("/source/owned",
         notebook.getNoteManager().getNotesInfo().get(victimNoteId));
   }
 
@@ -592,6 +637,10 @@ class NotebookServiceTest {
     notebook.moveFolder("/first", "/~Trash/first", callerInfo);
     notebook.moveFolder("/blocked", "/~Trash/blocked", callerInfo);
     Files.createDirectories(notebookDir.toPath().resolve("blocked"));
+    Files.copy(
+        notebookDir.toPath().resolve(
+            "~Trash/blocked/owned_" + blockedNoteId + ".zpln"),
+        notebookDir.toPath().resolve("blocked/owned_" + blockedNoteId + ".zpln"));
 
     reset(callback);
     notebookService.restoreAll(caller, callback);

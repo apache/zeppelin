@@ -175,8 +175,7 @@ class NoteManagerTest {
 
     assertThrows(IOException.class,
         () -> noteManager.removeFolder(
-            "/source", AuthenticationInfo.ANONYMOUS, snapshot.getVersion(),
-            Collections.emptyList()));
+            "/source", AuthenticationInfo.ANONYMOUS, snapshot.getVersion()));
 
     assertEquals("/source/note", noteManager.getNotesInfo().get(sourceNote.getId()));
     assertEquals("/source/private",

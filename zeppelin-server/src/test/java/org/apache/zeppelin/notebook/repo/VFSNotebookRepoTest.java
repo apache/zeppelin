@@ -164,7 +164,7 @@ class VFSNotebookRepoTest {
     notebookRepo.save(sourceNote, AuthenticationInfo.ANONYMOUS);
 
     Note destinationNote = new Note();
-    destinationNote.setPath("/destination/private-note");
+    destinationNote.setPath("/destination/source-note");
     destinationNote.setNoteParser(noteParser);
     notebookRepo.save(destinationNote, AuthenticationInfo.ANONYMOUS);
 
@@ -174,6 +174,23 @@ class VFSNotebookRepoTest {
     assertEquals(2, notebookRepo.list(AuthenticationInfo.ANONYMOUS).size());
     assertEquals(destinationNote, notebookRepo.get(destinationNote.getId(),
         destinationNote.getPath(), AuthenticationInfo.ANONYMOUS));
+  }
+
+  @Test
+  void testValidateFolderMoveCanonicalizesTrailingSlashes() throws IOException {
+    Note sourceNote = new Note();
+    sourceNote.setPath("/source/note");
+    sourceNote.setNoteParser(noteParser);
+    notebookRepo.save(sourceNote, AuthenticationInfo.ANONYMOUS);
+
+    notebookRepo.validateFolderMove("/source/", "/destination/");
+
+    Note collision = new Note();
+    collision.setPath("/destination/note");
+    collision.setNoteParser(noteParser);
+    notebookRepo.save(collision, AuthenticationInfo.ANONYMOUS);
+    assertThrows(IOException.class,
+        () -> notebookRepo.validateFolderMove("/source/", "/destination/"));
   }
 
   @Test

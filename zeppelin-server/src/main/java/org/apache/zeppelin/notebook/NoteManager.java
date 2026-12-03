@@ -382,23 +382,34 @@ public class NoteManager {
    * @return
    * @throws IOException
    */
+  public synchronized List<NoteInfo> prepareFolderRemoval(
+      String folderPath, long expectedMetadataVersion) throws IOException {
+    assertMetadataVersion(expectedMetadataVersion);
+    Folder folder = getFolder(noteTree, folderPath);
+    validateFolderContents(folder);
+    List<NoteInfo> snapshot = new ArrayList<>();
+    for (NoteInfo noteInfo : folder.getNoteInfoRecursively()) {
+      snapshot.add(new NoteInfo(noteInfo.getId(), noteInfo.getPath()));
+    }
+    return Collections.unmodifiableList(snapshot);
+  }
+
   public synchronized List<NoteInfo> removeFolder(
       String folderPath, AuthenticationInfo subject) throws IOException {
-    return removeFolder(folderPath, subject, -1, Collections.emptyList());
+    return removeFolder(folderPath, subject, -1);
   }
 
   public synchronized List<NoteInfo> removeFolder(
       String folderPath,
       AuthenticationInfo subject,
-      long expectedMetadataVersion,
-      List<Note> loadedNotes) throws IOException {
+      long expectedMetadataVersion) throws IOException {
     assertMetadataVersion(expectedMetadataVersion);
     NoteTree tree = this.noteTree;
     Folder folder = getFolder(tree, folderPath);
     validateFolderContents(folder);
-    List<NoteInfo> noteInfos = folder.getNoteInfoRecursively();
+    List<NoteInfo> noteInfos = new ArrayList<>(folder.getNoteInfoRecursively());
 
-    this.notebookRepo.remove(folder.getPath(), subject);
+    notebookRepo.remove(folder.getPath(), subject);
     metadataVersion++;
 
     if (folder == tree.trash) {
@@ -407,17 +418,12 @@ public class NoteManager {
     } else {
       folder.getParent().removeFolder(folder.getName(), subject);
     }
-
-    for (Note note : loadedNotes) {
-      note.setRemoved(true);
-    }
     for (NoteInfo noteInfo : noteInfos) {
       tree.notesInfo.remove(noteInfo.getId());
-      Note cachedNote = this.noteCache.getNote(noteInfo.getId());
+      Note cachedNote = noteCache.removeNote(noteInfo.getId());
       if (cachedNote != null) {
         cachedNote.setRemoved(true);
       }
-      this.noteCache.removeNote(noteInfo.getId());
     }
     return noteInfos;
   }
@@ -427,56 +433,54 @@ public class NoteManager {
     assertMetadataVersion(expectedMetadataVersion);
 
     NoteTree tree = this.noteTree;
-    List<NoteNode> notes = new ArrayList<>(tree.trash.getNotes().values());
-    List<Folder> folders = new ArrayList<>(tree.trash.getFolders().values());
+    List<NoteNode> notes = new ArrayList<>(tree.trash.getNoteNodeRecursively());
     Set<String> plannedDestinations = new HashSet<>();
     String trashPrefix = "/" + TRASH_FOLDER;
+    Map<NoteNode, String> destinations = new LinkedHashMap<>();
 
     for (NoteNode noteNode : notes) {
-      String destination = noteNode.getNotePath().substring(trashPrefix.length());
-      validateRestoreDestination(destination, plannedDestinations);
+      String destination = restoreDestination(noteNode.getNotePath(), trashPrefix);
+      validateRestoreNoteDestination(destination, plannedDestinations);
+      destinations.put(noteNode, destination);
     }
-    for (Folder folder : folders) {
-      String destination = folder.getPath().substring(trashPrefix.length());
-      validateRestoreDestination(destination, plannedDestinations);
-      validateFolderContents(folder);
-      validateFolderMove(folder.getPath(), destination);
+    validateFolderContents(tree.trash);
+    notebookRepo.validateFolderMove(tree.trash.getPath(), "/");
+
+    // Move each exact note so an existing empty destination parent is a normal merge target.
+    // Metadata remains untouched until every repository move has completed.
+    for (NoteNode noteNode : notes) {
+      notebookRepo.move(
+          noteNode.getNoteId(), noteNode.getNotePath(), destinations.get(noteNode), subject);
     }
 
-    if (!notes.isEmpty() || !folders.isEmpty()) {
+    if (!notes.isEmpty() || !tree.trash.getFolders().isEmpty()) {
       metadataVersion++;
     }
-
     for (NoteNode noteNode : notes) {
       String noteId = noteNode.getNoteId();
       String oldPath = noteNode.getNotePath();
-      String newPath = oldPath.substring(trashPrefix.length());
-      notebookRepo.move(noteId, oldPath, newPath, subject);
+      String newPath = destinations.get(noteNode);
       noteNode.getParent().removeNote(getNoteName(oldPath));
       noteNode.setNotePath(newPath);
       getOrCreateFolder(tree, getFolderName(newPath)).addNoteNode(noteNode);
       tree.notesInfo.put(noteId, newPath);
       updateCachedNotePath(noteId, newPath);
     }
-    for (Folder folder : folders) {
-      String oldPath = folder.getPath();
-      String newPath = oldPath.substring(trashPrefix.length());
-      notebookRepo.move(oldPath, newPath, subject);
-      folder.getParent().removeFolder(folder.getName(), subject);
-      Folder destination = getOrCreateFolder(tree, newPath);
-      destination.getParent().addFolder(destination.getName(), folder);
-      for (NoteInfo noteInfo : folder.getNoteInfoRecursively()) {
-        tree.notesInfo.put(noteInfo.getId(), noteInfo.getPath());
-        updateCachedNotePath(noteInfo.getId(), noteInfo.getPath());
-      }
-    }
+    tree.trash.getNotes().clear();
+    tree.trash.getFolders().clear();
   }
 
-  private void validateRestoreDestination(String destination, Set<String> plannedDestinations)
+  private String restoreDestination(String notePath, String trashPrefix) {
+    String destination = notePath;
+    do {
+      destination = destination.substring(trashPrefix.length());
+    } while (destination.startsWith(trashPrefix + "/"));
+    return destination;
+  }
+
+  private void validateRestoreNoteDestination(String destination, Set<String> plannedDestinations)
       throws IOException {
-    if (!plannedDestinations.add(destination)
-        || containsNote(destination)
-        || containsFolder(destination)) {
+    if (!plannedDestinations.add(destination) || containsNote(destination)) {
       throw new NotePathAlreadyExistsException("Path '" + destination + "' existed");
     }
   }

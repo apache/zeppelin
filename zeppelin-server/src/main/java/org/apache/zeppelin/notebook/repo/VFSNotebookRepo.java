@@ -41,6 +41,7 @@ import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.conf.ZeppelinConfiguration.ConfVars;
 import org.apache.zeppelin.notebook.Note;
 import org.apache.zeppelin.notebook.NoteInfo;
+import org.apache.zeppelin.notebook.NoteManager;
 import org.apache.zeppelin.notebook.NoteParser;
 import org.apache.zeppelin.notebook.exception.CorruptedNoteException;
 import org.apache.zeppelin.user.AuthenticationInfo;
@@ -234,11 +235,51 @@ public class VFSNotebookRepo extends AbstractNotebookRepo {
   @Override
   public synchronized void validateFolderMove(String folderPath, String newFolderPath)
       throws IOException {
-    FileObject destFileObject = rootNotebookFileObject.resolveFile(
-        newFolderPath.substring(1), NameScope.DESCENDENT);
-    if (destFileObject.exists()) {
-      throw new IOException("Destination folder already exists: " + newFolderPath);
+    String sourcePath = canonicalFolderPath(folderPath);
+    String destinationFolder = canonicalFolderPath(newFolderPath);
+    FileObject sourceFolder = rootNotebookFileObject.resolveFile(
+        sourcePath.substring(1), NameScope.DESCENDENT);
+    if (!sourceFolder.exists()) {
+      return;
     }
+    Map<String, String> occupiedPaths = new HashMap<>();
+    for (NoteInfo noteInfo : listFolder(rootNotebookFileObject, false).values()) {
+      occupiedPaths.put(noteInfo.getPath(), noteInfo.getId());
+    }
+    for (NoteInfo sourceNote : listFolder(sourceFolder, true).values()) {
+      String suffix = "/".equals(sourcePath)
+          ? sourceNote.getPath() : sourceNote.getPath().substring(sourcePath.length());
+      if (sourcePath.equals("/" + NoteManager.TRASH_FOLDER)
+          && "/".equals(destinationFolder)) {
+        while (suffix.startsWith(sourcePath + "/")) {
+          suffix = suffix.substring(sourcePath.length());
+        }
+      }
+      String destinationPath = "/".equals(destinationFolder)
+          ? suffix : destinationFolder + suffix;
+      String occupant = occupiedPaths.get(destinationPath);
+      if (occupant != null && !occupant.equals(sourceNote.getId())) {
+        throw new IOException("Destination note already exists: " + destinationPath);
+      }
+      FileObject destination = rootNotebookFileObject.resolveFile(
+          buildNoteFileName(sourceNote.getId(), destinationPath), NameScope.DESCENDENT);
+      FileObject source = rootNotebookFileObject.resolveFile(
+          buildNoteFileName(sourceNote.getId(), sourceNote.getPath()), NameScope.DESCENDENT);
+      if (destination.exists()
+          && !destination.getName().getURI().equals(source.getName().getURI())) {
+        throw new IOException("Destination note already exists: " + destinationPath);
+      }
+    }
+  }
+
+  private String canonicalFolderPath(String folderPath) throws IOException {
+    NotebookPathValidator.requireAbsoluteFolderPath(folderPath);
+    NotebookPathValidator.rejectTraversalSegments(folderPath);
+    String canonical = folderPath;
+    while (canonical.length() > 1 && canonical.endsWith("/")) {
+      canonical = canonical.substring(0, canonical.length() - 1);
+    }
+    return canonical;
   }
 
   @Override

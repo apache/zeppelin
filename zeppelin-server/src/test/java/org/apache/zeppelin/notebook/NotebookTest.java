@@ -17,6 +17,8 @@
 
 package org.apache.zeppelin.notebook;
 
+import org.apache.commons.io.FileUtils;
+import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.conf.ZeppelinConfiguration.ConfVars;
@@ -40,7 +42,6 @@ import org.apache.zeppelin.scheduler.Job;
 import org.apache.zeppelin.scheduler.Job.Status;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.apache.zeppelin.user.Credentials;
-import org.apache.commons.io.FilenameUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -69,7 +70,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -77,9 +80,15 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 
 class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListener {
@@ -1712,12 +1721,44 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
   }
 
   @Test
-  void testRemoveFolderFiresNoteRemoveEventForEachNote() throws IOException {
+  void testRemoveFolderProcessesOneInitializedNoteAtATime() throws Exception {
+    File boundedNotebookDir = Files.createTempDirectory("bounded-notebook").toFile();
+    ZeppelinConfiguration boundedConf = ZeppelinConfiguration.load();
+    boundedConf.setProperty(
+        ConfVars.ZEPPELIN_NOTEBOOK_DIR.getVarName(), boundedNotebookDir.getAbsolutePath());
+    boundedConf.setProperty(ConfVars.ZEPPELIN_NOTE_CACHE_THRESHOLD.getVarName(), "1");
+    List<String> lifecycleEvents = new ArrayList<>();
+    VFSNotebookRepo boundedRepo = new VFSNotebookRepo() {
+      @Override
+      public Note get(String noteId, String notePath, AuthenticationInfo subject)
+          throws IOException {
+        lifecycleEvents.add("get:" + noteId);
+        return super.get(noteId, notePath, subject);
+      }
+    };
+    boundedRepo.init(boundedConf, noteParser);
+    NoteManager boundedManager = new NoteManager(boundedRepo, boundedConf);
+    AuthorizationService boundedAuthorization =
+        new AuthorizationService(boundedManager, boundedConf, storage);
+    Notebook boundedNotebook = new Notebook(
+        boundedConf, boundedAuthorization, boundedRepo, boundedManager,
+        interpreterFactory, interpreterSettingManager, credentials, new ZeppelinEventBus());
+    boundedNotebook.initNotebook();
+    boundedNotebook.waitForFinishInit(1, TimeUnit.MINUTES);
+
     final AtomicInteger onNoteRemove = new AtomicInteger(0);
-    notebook.addNotebookEventListener(new NoteEventListener() {
+    final AtomicInteger maxCacheSize = new AtomicInteger(0);
+    final AtomicReference<String> cachedNoteId = new AtomicReference<>();
+    final AtomicReference<Note> listenerIdentity = new AtomicReference<>();
+    boundedNotebook.addNotebookEventListener(new NoteEventListener() {
       @Override
       public void onNoteRemove(Note note, AuthenticationInfo subject) {
+        lifecycleEvents.add("listener:" + note.getId());
         onNoteRemove.incrementAndGet();
+        maxCacheSize.accumulateAndGet(boundedManager.getCacheSize(), Math::max);
+        if (note.getId().equals(cachedNoteId.get())) {
+          listenerIdentity.set(note);
+        }
       }
 
       @Override
@@ -1745,12 +1786,98 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
       }
     });
 
-    notebook.createNote("/folder1/note1", anonymous);
-    notebook.createNote("/folder1/note2", anonymous);
+    try {
+      boundedNotebook.createNote("/folder1/note1", anonymous);
+      boundedNotebook.createNote("/folder1/note2", anonymous);
+      boundedNotebook.createNote("/folder1/note3", anonymous);
+      cachedNoteId.set(
+          boundedManager.prepareFolderRemoval("/folder1", -1).get(0).getId());
+      AtomicReference<Note> cachedIdentity = new AtomicReference<>();
+      boundedNotebook.processNote(cachedNoteId.get(), note -> {
+        cachedIdentity.set(note);
+        return null;
+      });
+      lifecycleEvents.clear();
 
-    notebook.removeFolder("/folder1", anonymous);
+      boundedNotebook.removeFolder("/folder1", anonymous);
 
-    assertEquals(2, onNoteRemove.get());
+      assertEquals(3, onNoteRemove.get());
+      assertSame(cachedIdentity.get(), listenerIdentity.get());
+      assertTrue(maxCacheSize.get() <= 1);
+      assertEquals(0, boundedManager.getCacheSize());
+      int pendingGets = 0;
+      int getCount = 0;
+      for (String event : lifecycleEvents) {
+        if (event.startsWith("get:")) {
+          pendingGets++;
+          getCount++;
+          assertTrue(pendingGets <= 1, lifecycleEvents.toString());
+        } else if (event.startsWith("listener:")) {
+          pendingGets = 0;
+        }
+      }
+      assertTrue(getCount >= 2, lifecycleEvents.toString());
+      assertEquals(0, pendingGets, lifecycleEvents.toString());
+    } finally {
+      boundedNotebook.close();
+      boundedRepo.close();
+      FileUtils.deleteDirectory(boundedNotebookDir);
+    }
+  }
+
+  @Test
+  void testRemoveFolderRejectsStaleVersionBeforeLoadingOrCleanup() throws IOException {
+    String firstNoteId = notebook.createNote("/stale-folder/first", anonymous);
+    NoteManager.FolderSnapshot snapshot =
+        noteManager.getFolderSnapshot("/stale-folder");
+    String secondNoteId = notebook.createNote("/stale-folder/second", anonymous);
+    AtomicReference<Note> cachedIdentity = new AtomicReference<>();
+    notebook.processNote(firstNoteId, note -> {
+      cachedIdentity.set(note);
+      return null;
+    });
+    int cacheSize = noteManager.getCacheSize();
+    Set<String> firstOwners = new HashSet<>(authorizationService.getOwners(firstNoteId));
+    Set<String> secondOwners = new HashSet<>(authorizationService.getOwners(secondNoteId));
+    NoteEventListener listener = mock(NoteEventListener.class);
+    notebook.addNotebookEventListener(listener);
+
+    assertThrows(IOException.class,
+        () -> notebook.removeFolder("/stale-folder", anonymous, snapshot.getVersion()));
+
+    verify(listener, never()).onNoteRemove(any(), any());
+    assertEquals("/stale-folder/first", noteManager.getNotesInfo().get(firstNoteId));
+    assertEquals("/stale-folder/second", noteManager.getNotesInfo().get(secondNoteId));
+    assertEquals(firstOwners, authorizationService.getOwners(firstNoteId));
+    assertEquals(secondOwners, authorizationService.getOwners(secondNoteId));
+    assertEquals(cacheSize, noteManager.getCacheSize());
+    notebook.processNote(firstNoteId, note -> {
+      assertSame(cachedIdentity.get(), note);
+      return null;
+    });
+  }
+
+  @Test
+  void testUnversionedRemoveCleansAuthorizationForNotesAddedByListener() throws IOException {
+    String originalNoteId = notebook.createNote("/dynamic-folder/original", anonymous);
+    AtomicBoolean added = new AtomicBoolean();
+    AtomicReference<String> addedNoteId = new AtomicReference<>();
+    NoteEventListener listener = mock(NoteEventListener.class);
+    doAnswer(invocation -> {
+      if (added.compareAndSet(false, true)) {
+        addedNoteId.set(notebook.createNote("/dynamic-folder/added", anonymous));
+      }
+      return null;
+    }).when(listener).onNoteRemove(any(), any());
+    notebook.addNotebookEventListener(listener);
+
+    notebook.removeFolder("/dynamic-folder", anonymous);
+
+    assertNotNull(addedNoteId.get());
+    assertFalse(noteManager.getNotesInfo().containsKey(originalNoteId));
+    assertFalse(noteManager.getNotesInfo().containsKey(addedNoteId.get()));
+    assertTrue(authorizationService.getOwners(originalNoteId).isEmpty());
+    assertTrue(authorizationService.getOwners(addedNoteId.get()).isEmpty());
   }
 
   @Test

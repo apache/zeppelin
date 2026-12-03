@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -493,6 +494,68 @@ class NotebookRepoSyncTest {
       verify(primaryRepo, times(1)).validateFolderMove("/source", "/destination");
       verify(secondaryRepo, times(1)).validateFolderMove("/source", "/destination");
     }
+  }
+
+  @Test
+  void testValidateFolderContentsChecksEveryRepoAndPropagatesFailure() throws IOException {
+    NotebookRepo primaryRepo = mock(NotebookRepo.class);
+    NotebookRepo secondaryRepo = mock(NotebookRepo.class);
+    Set<String> plannedIds = java.util.Collections.singleton("noteId");
+    doThrow(new IOException("secondary source contains an unplanned note"))
+        .when(secondaryRepo).validateFolderContents("/source", plannedIds);
+
+    try (NotebookRepoSync repoSync = newSyncWithRepos(primaryRepo, secondaryRepo)) {
+      assertThrows(IOException.class,
+          () -> repoSync.validateFolderContents("/source", plannedIds));
+
+      verify(primaryRepo).validateFolderContents("/source", plannedIds);
+      verify(secondaryRepo).validateFolderContents("/source", plannedIds);
+      verify(primaryRepo, never()).remove("/source", anonymous);
+      verify(secondaryRepo, never()).remove("/source", anonymous);
+    }
+  }
+
+  @Test
+  void testDefaultFolderContentValidationFailsClosedBeforeMutation() throws IOException {
+    NotebookRepo unsupportedRepo = mock(AbstractNotebookRepo.class, CALLS_REAL_METHODS);
+
+    assertThrows(IOException.class,
+        () -> unsupportedRepo.validateFolderContents(
+            "/source", java.util.Collections.singleton("noteId")));
+    assertThrows(IOException.class,
+        () -> unsupportedRepo.validateFolderMove("/source", "/destination"));
+
+    verify(unsupportedRepo, never()).move("/source", "/destination", anonymous);
+    verify(unsupportedRepo, never()).remove("/source", anonymous);
+  }
+
+  @Test
+  void testInMemoryValidationUsesExactSourceSetAndFolderBoundary() throws IOException {
+    InMemoryNotebookRepo repo = new InMemoryNotebookRepo();
+    Note owned = new Note();
+    owned.setPath("/foo/owned");
+    repo.save(owned, anonymous);
+    Note sibling = new Note();
+    sibling.setPath("/foobar/sibling");
+    repo.save(sibling, anonymous);
+
+    repo.validateFolderContents(
+        "/foo", java.util.Collections.singleton(owned.getId()));
+
+    Note privateNote = new Note();
+    privateNote.setPath("/foo/private");
+    repo.save(privateNote, anonymous);
+    assertThrows(IOException.class,
+        () -> repo.validateFolderContents(
+            "/foo", java.util.Collections.singleton(owned.getId())));
+    Note source = new Note();
+    source.setPath("/source/note");
+    repo.save(source, anonymous);
+    Note collision = new Note();
+    collision.setPath("/destination/note");
+    repo.save(collision, anonymous);
+    assertThrows(IOException.class,
+        () -> repo.validateFolderMove("/source", "/destination"));
   }
 
   /**

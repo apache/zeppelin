@@ -577,31 +577,25 @@ public class Notebook {
   public void removeFolder(String folderPath, AuthenticationInfo subject,
                            long expectedMetadataVersion) throws IOException {
     LOGGER.info("Remove folder {}", folderPath);
-    // Load notes before deleting storage so listeners can use the note contents after deletion.
-    List<NoteInfo> noteInfos = noteManager.getNoteInfoRecursively(folderPath);
-    Map<String, Note> loadedNotes = new HashMap<>();
-    for (NoteInfo noteInfo : noteInfos) {
-      processNote(noteInfo.getId(),
-        note -> {
-          if (note != null) {
-            loadedNotes.put(note.getId(), note);
-          }
+    List<NoteInfo> removalPlan =
+        noteManager.prepareFolderRemoval(folderPath, expectedMetadataVersion);
+    for (NoteInfo noteInfo : removalPlan) {
+      processNote(noteInfo.getId(), note -> {
+        if (note == null) {
           return null;
-        });
-    }
-    List<NoteInfo> removedNoteInfos = noteManager.removeFolder(
-        folderPath, subject, expectedMetadataVersion, new ArrayList<>(loadedNotes.values()));
-    for (NoteInfo noteInfo : removedNoteInfos) {
-      authorizationService.removeNoteAuth(noteInfo.getId());
-    }
-    for (NoteInfo noteInfo : removedNoteInfos) {
-      Note note = loadedNotes.get(noteInfo.getId());
-      if (note != null) {
+        }
+        note.setRemoved(true);
         fireNoteRemoveEvent(note, subject);
         if (zConf.isEventBusEnabled()) {
           eventBus.post(new NoteRemovedEvent(note, subject));
         }
-      }
+        return null;
+      });
+    }
+    List<NoteInfo> removedNotes =
+        noteManager.removeFolder(folderPath, subject, expectedMetadataVersion);
+    for (NoteInfo noteInfo : removedNotes) {
+      authorizationService.removeNoteAuth(noteInfo.getId());
     }
   }
 

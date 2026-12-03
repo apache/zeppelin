@@ -101,6 +101,8 @@ public interface NotebookRepo extends Closeable {
    * Repositories that resolve filesystem aliases must check the resolved source scope.
    */
   default void validateFolderContents(String folderPath, Set<String> noteIds) throws IOException {
+    throw new IOException("Repository does not support recursive folder validation: "
+        + getClass().getName());
   }
 
   /**
@@ -110,6 +112,8 @@ public interface NotebookRepo extends Closeable {
    * should reject an occupied destination here.
    */
   default void validateFolderMove(String folderPath, String newFolderPath) throws IOException {
+    throw new IOException("Repository does not support recursive folder move validation: "
+        + getClass().getName());
   }
 
   /**
