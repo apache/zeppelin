@@ -355,19 +355,14 @@ describe('ParagraphBase recovery responses', () => {
   it('keeps an edit made while the recovery request was in flight', () => {
     const { paragraph } = createRecoveryParagraph('server text');
     divergeAndRequestRecovery(paragraph);
-    const diverged = paragraph.paragraph!.text;
-    paragraph.dirtyText = 'edit typed while waiting';
+    paragraph.type(`${paragraph.paragraph!.text}!`);
 
-    paragraph.updateAllScopeTexts(
-      { text: diverged } as ParagraphItem,
-      { text: 'recovered text' } as ParagraphItem,
-      'fetch-1'
-    );
+    paragraph.updateAllScopeTexts(paragraph.paragraph!, { text: 'recovered text' } as ParagraphItem, 'fetch-1');
 
-    // the editor re-bases on the server text, and the later edit is still pending
-    expect(paragraph.paragraph?.text).toBe('recovered text');
-    expect(paragraph.originalText).toBe('recovered text');
-    expect(paragraph.dirtyText).toBe('edit typed while waiting');
+    // the server applied the same patch after answering, so both now hold this text
+    expect(paragraph.paragraph?.text).toBe('recovered text!');
+    expect(paragraph.originalText).toBe('recovered text!');
+    expect(paragraph.dirtyText).toBeUndefined();
   });
 
   it('clears the local edit when the recovery answer already contains it', () => {

@@ -67,7 +67,7 @@ export abstract class ParagraphBase extends MessageListenersManager {
   private paragraphSaveSequence = 0;
   // Recovery requests are tracked apart from saves: a save acknowledges text this client sent,
   // while a recovery answer carries text it has not seen and must not discard edits made since.
-  private readonly pendingParagraphFetches = new Map<string, { dirtyText?: string }>();
+  private readonly pendingParagraphFetches = new Map<string, { ownPatches: Array<typeof DiffMatchPatch.patch_obj> }>();
 
   constructor(
     public messageService: Message,
@@ -222,7 +222,7 @@ export abstract class ParagraphBase extends MessageListenersManager {
       if (startedFromSameText && data.afterChecksum !== textChecksum(this.paragraph.text)) {
         // we no longer hold the text the sender produced, so ask for this paragraph again
         const msgId = this.messageService.getParagraph(this.paragraph.id, data.noteId);
-        this.pendingParagraphFetches.set(msgId, { dirtyText: this.dirtyText });
+        this.pendingParagraphFetches.set(msgId, { ownPatches: [] });
       }
       this.cdr.markForCheck();
     }
@@ -363,8 +363,17 @@ export abstract class ParagraphBase extends MessageListenersManager {
   }
 
   protected recordOwnPatch(patches: Array<typeof DiffMatchPatch.patch_obj>): void {
-    for (const pendingSave of this.pendingParagraphSaves.values()) {
-      pendingSave.ownPatches.push(...patches);
+    for (const pending of [...this.pendingParagraphSaves.values(), ...this.pendingParagraphFetches.values()]) {
+      pending.ownPatches.push(...patches);
+    }
+  }
+
+  /** The patches sent after `serverText` reached the server after it, so replaying them gives its current text. */
+  private rebaseOnServerText(serverText: string, ownPatches: Array<typeof DiffMatchPatch.patch_obj>): void {
+    if (this.paragraph) {
+      this.paragraph.text = this.diffMatchPatch.patch_apply(ownPatches, serverText)[0];
+      this.originalText = this.paragraph.text;
+      this.dirtyText = undefined;
     }
   }
 
@@ -387,12 +396,9 @@ export abstract class ParagraphBase extends MessageListenersManager {
       }
     }
     // A checked commit is answered with the text the server held then: the committed text, or its
-    // own text when it rejected the commit. The patches sent since then reached the server after
-    // that answer, so replaying them onto it gives the text the server holds now.
-    if (pendingSave.checked && this.paragraph) {
-      this.paragraph.text = this.diffMatchPatch.patch_apply(pendingSave.ownPatches, savedText)[0];
-      this.originalText = this.paragraph.text;
-      this.dirtyText = undefined;
+    // own text when it rejected the commit.
+    if (pendingSave.checked) {
+      this.rebaseOnServerText(savedText, pendingSave.ownPatches);
     } else if (!hasNewerSave && this.originalText === pendingSave.originalText) {
       // Skip when a newer save or a patch has already moved the saved baseline past this acknowledgement.
       this.originalText = savedText;
@@ -407,23 +413,25 @@ export abstract class ParagraphBase extends MessageListenersManager {
     const { acknowledged, hasNewerSave, rebased } = this.consumeParagraphSave(msgId, newPara.text);
     const recovery = this.consumeParagraphFetch(msgId);
 
-    if (!rebased && oldPara.text !== newPara.text) {
+    if (recovery !== undefined) {
+      this.rebaseOnServerText(newPara.text, recovery.ownPatches);
+    } else if (!rebased && oldPara.text !== newPara.text) {
       const hasLocalEdit = this.dirtyText !== undefined && this.dirtyText !== newPara.text;
       const staleSaveAcknowledgement = acknowledged && (hasLocalEdit || hasNewerSave);
       const staleBroadcastOfSavedText = hasLocalEdit && this.originalText === newPara.text;
       if (!staleSaveAcknowledgement && !staleBroadcastOfSavedText) {
         this.paragraph.text = newPara.text;
-        // A recovery answer re-bases the editor on the server text, but an edit typed while the
-        // request was in flight is not in it, so that edit stays pending instead of being lost.
-        this.dirtyText = recovery !== undefined && this.dirtyText !== recovery.dirtyText ? this.dirtyText : undefined;
+        this.dirtyText = undefined;
         this.originalText = newPara.text;
       }
     }
     this.cdr.markForCheck();
   }
 
-  /** Reports whether this message answers a recovery request, and what was pending when it was sent. */
-  private consumeParagraphFetch(msgId: string | undefined): { dirtyText?: string } | undefined {
+  /** Reports whether this message answers a recovery request, and the patches sent since then. */
+  private consumeParagraphFetch(
+    msgId: string | undefined
+  ): { ownPatches: Array<typeof DiffMatchPatch.patch_obj> } | undefined {
     if (msgId === undefined) {
       return undefined;
     }
