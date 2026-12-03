@@ -120,6 +120,23 @@ class TerminalInterpreterTest extends BaseInterpreterTest {
   }
 
   @Test
+  void testTerminalFailsClosedWithoutExecutionOwner() throws InterpreterException {
+    TerminalInterpreter interpreter = new TerminalInterpreter(new Properties());
+    InterpreterContext context = getIntpContext();
+    context.getAuthenticationInfo().setUser(null);
+    context.getAuthenticationInfo().setExecutionProofKey(EXECUTION_PROOF_KEY);
+    interpreter.open();
+    try {
+      InterpreterResult missingOwnerResult = interpreter.interpret("ls", context);
+
+      assertEquals(InterpreterResult.Code.ERROR, missingOwnerResult.code());
+      assertFalse(interpreter.terminalThreadIsRunning());
+    } finally {
+      interpreter.close();
+    }
+  }
+
+  @Test
   void testInvalidCommand() throws Exception {
     verifyTerminalOutput("invalid_command\r", "invalid_command: command not found");
   }

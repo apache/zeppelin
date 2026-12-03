@@ -26,6 +26,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import org.apache.zeppelin.user.SessionProof;
 
@@ -40,7 +41,7 @@ public class TerminalAuthorizationRegistry {
   private final Clock clock;
   private final long challengeTtlMillis;
   private final Map<String, PendingAuthorization> pendingAuthorizations = new HashMap<>();
-  private final Map<String, String> terminalIdToChallengeDigest = new HashMap<>();
+  private final Map<TerminalScope, String> terminalScopeToChallengeDigest = new HashMap<>();
 
   TerminalAuthorizationRegistry() {
     this(new SecureRandom(), Clock.systemUTC(), DEFAULT_CHALLENGE_TTL_MILLIS);
@@ -52,11 +53,15 @@ public class TerminalAuthorizationRegistry {
     this.challengeTtlMillis = challengeTtlMillis;
   }
 
-  public synchronized String issue(String noteId, String paragraphId, String executionProofKey) {
+  public synchronized String issue(
+      String noteId, String paragraphId, String executionOwner, String executionProofKey) {
+    if (executionOwner == null || executionOwner.isEmpty()) {
+      throw new IllegalArgumentException("A terminal execution owner is required");
+    }
     removeExpired();
 
-    String terminalId = formatId(noteId, paragraphId);
-    String previousChallengeDigest = terminalIdToChallengeDigest.remove(terminalId);
+    TerminalScope terminalScope = new TerminalScope(noteId, paragraphId, executionOwner);
+    String previousChallengeDigest = terminalScopeToChallengeDigest.remove(terminalScope);
     if (previousChallengeDigest != null) {
       pendingAuthorizations.remove(previousChallengeDigest);
     }
@@ -69,8 +74,8 @@ public class TerminalAuthorizationRegistry {
     String challengeDigest = digestKey(challenge);
     pendingAuthorizations.put(challengeDigest,
         new PendingAuthorization(
-            noteId, paragraphId, sha256(expectedProof), clock.millis() + challengeTtlMillis));
-    terminalIdToChallengeDigest.put(terminalId, challengeDigest);
+            terminalScope, sha256(expectedProof), clock.millis() + challengeTtlMillis));
+    terminalScopeToChallengeDigest.put(terminalScope, challengeDigest);
     return challenge;
   }
 
@@ -86,14 +91,14 @@ public class TerminalAuthorizationRegistry {
     String challengeDigest = digestKey(challenge);
     PendingAuthorization authorization = pendingAuthorizations.get(challengeDigest);
     if (authorization == null
-        || !authorization.noteId.equals(noteId)
-        || !authorization.paragraphId.equals(paragraphId)
+        || !authorization.scope.noteId.equals(noteId)
+        || !authorization.scope.paragraphId.equals(paragraphId)
         || !MessageDigest.isEqual(authorization.proofDigest, sha256(proof))) {
       return false;
     }
 
     pendingAuthorizations.remove(challengeDigest);
-    terminalIdToChallengeDigest.remove(formatId(noteId, paragraphId), challengeDigest);
+    terminalScopeToChallengeDigest.remove(authorization.scope, challengeDigest);
     return true;
   }
 
@@ -109,8 +114,7 @@ public class TerminalAuthorizationRegistry {
     while (iterator.hasNext()) {
       Map.Entry<String, PendingAuthorization> entry = iterator.next();
       if (entry.getValue().expiresAtMillis <= now) {
-        terminalIdToChallengeDigest.remove(
-            formatId(entry.getValue().noteId, entry.getValue().paragraphId));
+        terminalScopeToChallengeDigest.remove(entry.getValue().scope, entry.getKey());
         iterator.remove();
       }
     }
@@ -129,20 +133,45 @@ public class TerminalAuthorizationRegistry {
     }
   }
 
-  private static String formatId(String noteId, String paragraphId) {
-    return noteId + "@" + paragraphId;
+  private static final class TerminalScope {
+    private final String noteId;
+    private final String paragraphId;
+    private final String executionOwner;
+
+    private TerminalScope(String noteId, String paragraphId, String executionOwner) {
+      this.noteId = Objects.requireNonNull(noteId, "noteId");
+      this.paragraphId = Objects.requireNonNull(paragraphId, "paragraphId");
+      this.executionOwner = executionOwner;
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      if (this == other) {
+        return true;
+      }
+      if (!(other instanceof TerminalScope)) {
+        return false;
+      }
+      TerminalScope that = (TerminalScope) other;
+      return noteId.equals(that.noteId)
+          && paragraphId.equals(that.paragraphId)
+          && executionOwner.equals(that.executionOwner);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(noteId, paragraphId, executionOwner);
+    }
   }
 
   private static final class PendingAuthorization {
-    private final String noteId;
-    private final String paragraphId;
+    private final TerminalScope scope;
     private final byte[] proofDigest;
     private final long expiresAtMillis;
 
     private PendingAuthorization(
-        String noteId, String paragraphId, byte[] proofDigest, long expiresAtMillis) {
-      this.noteId = noteId;
-      this.paragraphId = paragraphId;
+        TerminalScope scope, byte[] proofDigest, long expiresAtMillis) {
+      this.scope = scope;
       this.proofDigest = proofDigest;
       this.expiresAtMillis = expiresAtMillis;
     }

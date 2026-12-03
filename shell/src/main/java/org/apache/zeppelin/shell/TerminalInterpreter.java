@@ -108,6 +108,7 @@ public class TerminalInterpreter extends KerberosInterpreter {
   @Override
   public synchronized InterpreterResult internalInterpret(String cmd, InterpreterContext context) {
     if (context.getAuthenticationInfo() == null
+        || StringUtils.isEmpty(context.getAuthenticationInfo().getUser())
         || StringUtils.isEmpty(context.getAuthenticationInfo().getExecutionProofKey())) {
       return new InterpreterResult(Code.ERROR, "Terminal session authentication is unavailable");
     }
@@ -142,6 +143,7 @@ public class TerminalInterpreter extends KerberosInterpreter {
     TerminalManager.getInstance().setInterpreterContext(context);
     String terminalChallenge = terminalThread.getAuthorizationRegistry().issue(
         context.getNoteId(), context.getParagraphId(),
+        context.getAuthenticationInfo().getUser(),
         context.getAuthenticationInfo().getExecutionProofKey());
     setParagraphConfig();
     Properties properties = getProperties();

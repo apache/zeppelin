@@ -34,6 +34,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TerminalAuthorizationRegistryTest {
@@ -43,7 +44,7 @@ class TerminalAuthorizationRegistryTest {
   @Test
   void proofCanBeClaimedOnlyOnce() {
     TerminalAuthorizationRegistry registry = newRegistry(1_000);
-    String challenge = registry.issue("note", "paragraph", "execution-key");
+    String challenge = registry.issue("note", "paragraph", "owner", "execution-key");
     String proof = terminalProof("execution-key", challenge, "note", "paragraph");
 
     assertTrue(registry.claim(challenge, proof, "note", "paragraph"));
@@ -53,7 +54,7 @@ class TerminalAuthorizationRegistryTest {
   @Test
   void proofIsBoundToExecutionKeyAndExactNoteAndParagraph() {
     TerminalAuthorizationRegistry registry = newRegistry(1_000);
-    String challenge = registry.issue("note", "paragraph", "execution-key");
+    String challenge = registry.issue("note", "paragraph", "owner", "execution-key");
     String proof = terminalProof("execution-key", challenge, "note", "paragraph");
 
     assertFalse(registry.claim(challenge,
@@ -64,22 +65,64 @@ class TerminalAuthorizationRegistryTest {
   }
 
   @Test
-  void issuingNewChallengeRevokesPreviousChallenge() {
+  void rerunRevokesOnlyTheSameOwnersPreviousChallenge() {
     TerminalAuthorizationRegistry registry = newRegistry(1_000);
-    String oldChallenge = registry.issue("note", "paragraph", "execution-key");
-    String newChallenge = registry.issue("note", "paragraph", "execution-key");
+    String oldAliceChallenge =
+        registry.issue("note", "paragraph", "alice", "alice-old-key");
+    String bobChallenge =
+        registry.issue("note", "paragraph", "bob", "bob-key");
+    String newAliceChallenge =
+        registry.issue("note", "paragraph", "alice", "alice-new-key");
 
-    assertNotEquals(oldChallenge, newChallenge);
-    assertFalse(registry.claim(oldChallenge,
-        terminalProof("execution-key", oldChallenge, "note", "paragraph"), "note", "paragraph"));
-    assertTrue(registry.claim(newChallenge,
-        terminalProof("execution-key", newChallenge, "note", "paragraph"), "note", "paragraph"));
+    assertNotEquals(oldAliceChallenge, newAliceChallenge);
+    assertEquals(2, registry.size());
+    assertFalse(registry.claim(
+        oldAliceChallenge,
+        terminalProof("alice-old-key", oldAliceChallenge, "note", "paragraph"),
+        "note", "paragraph"));
+    assertTrue(registry.claim(
+        bobChallenge,
+        terminalProof("bob-key", bobChallenge, "note", "paragraph"),
+        "note", "paragraph"));
+    assertTrue(registry.claim(
+        newAliceChallenge,
+        terminalProof("alice-new-key", newAliceChallenge, "note", "paragraph"),
+        "note", "paragraph"));
+  }
+
+  @Test
+  void differentOwnersKeepIndependentChallengesForTheSameParagraph() {
+    TerminalAuthorizationRegistry registry = newRegistry(1_000);
+    String aliceChallenge =
+        registry.issue("note", "paragraph", "alice", "alice-key");
+    String bobChallenge =
+        registry.issue("note", "paragraph", "bob", "bob-key");
+
+    assertEquals(2, registry.size());
+    assertTrue(registry.claim(
+        aliceChallenge,
+        terminalProof("alice-key", aliceChallenge, "note", "paragraph"),
+        "note", "paragraph"));
+    assertTrue(registry.claim(
+        bobChallenge,
+        terminalProof("bob-key", bobChallenge, "note", "paragraph"),
+        "note", "paragraph"));
+  }
+
+  @Test
+  void missingExecutionOwnerFailsClosed() {
+    TerminalAuthorizationRegistry registry = newRegistry(1_000);
+
+    assertThrows(IllegalArgumentException.class,
+        () -> registry.issue("note", "paragraph", null, "execution-key"));
+    assertThrows(IllegalArgumentException.class,
+        () -> registry.issue("note", "paragraph", "", "execution-key"));
   }
 
   @Test
   void expiredChallengeCannotBeClaimed() {
     TerminalAuthorizationRegistry registry = newRegistry(0);
-    String challenge = registry.issue("note", "paragraph", "execution-key");
+    String challenge = registry.issue("note", "paragraph", "owner", "execution-key");
 
     assertFalse(registry.claim(challenge,
         terminalProof("execution-key", challenge, "note", "paragraph"), "note", "paragraph"));
@@ -90,7 +133,7 @@ class TerminalAuthorizationRegistryTest {
   void challengeIsScopedToTheIssuingListener() {
     TerminalAuthorizationRegistry listener = newRegistry(1_000);
     TerminalAuthorizationRegistry otherListener = newRegistry(1_000);
-    String challenge = listener.issue("note", "paragraph", "execution-key");
+    String challenge = listener.issue("note", "paragraph", "owner", "execution-key");
     String proof = terminalProof("execution-key", challenge, "note", "paragraph");
 
     assertFalse(otherListener.claim(challenge, proof, "note", "paragraph"));
@@ -100,7 +143,7 @@ class TerminalAuthorizationRegistryTest {
   @Test
   void concurrentClaimsAllowOnlyOneSession() throws Exception {
     TerminalAuthorizationRegistry registry = newRegistry(1_000);
-    String challenge = registry.issue("note", "paragraph", "execution-key");
+    String challenge = registry.issue("note", "paragraph", "owner", "execution-key");
     String proof = terminalProof("execution-key", challenge, "note", "paragraph");
     ExecutorService executor = Executors.newFixedThreadPool(2);
     Callable<Boolean> claim =

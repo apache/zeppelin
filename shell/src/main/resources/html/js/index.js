@@ -14,25 +14,103 @@ var noteId = getFragmentParam("noteId");
 var paragraphId = getFragmentParam("paragraphId");
 var terminalChallenge = getFragmentParam("challenge");
 var terminalProof = null;
+var terminalAuthorizationRetry = null;
+var terminalAuthorizationDeadline = null;
+var terminalAuthorizationStarted = false;
+var terminalAuthorizationFinished = false;
+var terminalAuthorizationRequestCount = 0;
+var terminalPageHidden = false;
 var ws = null;
+var TERMINAL_AUTHORIZATION_RETRY_MILLIS = 250;
+var TERMINAL_AUTHORIZATION_MAX_REQUESTS = 10;
+var TERMINAL_AUTHORIZATION_DEADLINE_MILLIS = 120000;
 
 window.addEventListener("message", (event) => {
     let data = event.data;
     if (event.source !== window.parent || !data ||
         data.type !== "ZEPPELIN_TERMINAL_AUTH_RESPONSE" ||
         data.noteId !== noteId || data.paragraphId !== paragraphId ||
-        data.challenge !== terminalChallenge || !data.proof || ws !== null) {
+        data.challenge !== terminalChallenge || !data.proof ||
+        terminalAuthorizationFinished || ws !== null) {
         return;
     }
 
+    finishTerminalAuthorization();
     terminalProof = data.proof;
     connectTerminalWebSocket();
 });
 
+window.addEventListener("pagehide", () => {
+    terminalPageHidden = true;
+    finishTerminalAuthorization();
+    if (ws !== null && typeof ws.close === "function" &&
+        ws.readyState !== WebSocket.CLOSED) {
+        ws.close();
+    }
+});
+
+function finishTerminalAuthorization() {
+    terminalAuthorizationFinished = true;
+    if (terminalAuthorizationRetry !== null) {
+        window.clearTimeout(terminalAuthorizationRetry);
+        terminalAuthorizationRetry = null;
+    }
+    if (terminalAuthorizationDeadline !== null) {
+        window.clearTimeout(terminalAuthorizationDeadline);
+        terminalAuthorizationDeadline = null;
+    }
+}
+
+function failTerminalAuthorization() {
+    finishTerminalAuthorization();
+    if (!terminalPageHidden && t && t.showOverlay) {
+        t.showOverlay("Run this paragraph again to open a terminal.", 5000);
+    }
+}
+
+function sendTerminalAuthorizationRequest() {
+    if (terminalAuthorizationFinished || terminalPageHidden ||
+        terminalAuthorizationRequestCount >= TERMINAL_AUTHORIZATION_MAX_REQUESTS) {
+        return;
+    }
+    terminalAuthorizationRequestCount++;
+    window.parent.postMessage({
+        type: "ZEPPELIN_TERMINAL_AUTH_REQUEST",
+        noteId: noteId,
+        paragraphId: paragraphId,
+        challenge: terminalChallenge
+    }, "*");
+    if (terminalAuthorizationRequestCount < TERMINAL_AUTHORIZATION_MAX_REQUESTS) {
+        terminalAuthorizationRetry = window.setTimeout(
+            sendTerminalAuthorizationRequest, TERMINAL_AUTHORIZATION_RETRY_MILLIS);
+    }
+}
+
+function startTerminalAuthorization() {
+    if (terminalAuthorizationStarted || terminalAuthorizationFinished) {
+        return;
+    }
+    terminalAuthorizationStarted = true;
+    if (!noteId || !paragraphId || !terminalChallenge) {
+        failTerminalAuthorization();
+        return;
+    }
+    terminalAuthorizationDeadline = window.setTimeout(
+        failTerminalAuthorization, TERMINAL_AUTHORIZATION_DEADLINE_MILLIS);
+    sendTerminalAuthorizationRequest();
+}
+
 function connectTerminalWebSocket() {
+    if (terminalPageHidden) {
+        return;
+    }
     ws = new WebSocket("ws://" + location.host + "/terminal/");
 
     ws.onopen = () => {
+        if (terminalPageHidden) {
+            ws.close();
+            return;
+        }
         // alert("ws.onopen");
         // t.showOverlay("Connection established", 1000);
         app.onTerminalReady();
@@ -116,6 +194,8 @@ function setupHterm() {
         // be used to give control of the terminal to something else.  When that
         // thing is complete, should call io.pop() to restore control to the
         // previous io object.
+
+        startTerminalAuthorization();
     };
 
     t.decorate(document.querySelector('#terminal'));
