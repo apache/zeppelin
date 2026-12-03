@@ -34,7 +34,7 @@ export interface ErrorInfo {
 
 export interface AuthInfo {
   info?: string;
-  requestOp?: OP.GET_NOTE | OP.LIST_REVISION_HISTORY;
+  requestOp?: OP.GET_NOTE | OP.NOTE_REVISION | OP.LIST_REVISION_HISTORY;
   noteId?: string;
   requestGroupId?: string;
 }

@@ -41,7 +41,8 @@ function WebsocketEventFactory($rootScope, $websocket, $location, baseUrlSrv, sa
       data.requestGroupId.trim() : '';
     const requestOp = data.requestOp;
     if (info === '' || noteId === '' || requestGroupId === '' ||
-        (requestOp !== 'GET_NOTE' && requestOp !== 'LIST_REVISION_HISTORY')) {
+        (requestOp !== 'GET_NOTE' && requestOp !== 'NOTE_REVISION' &&
+          requestOp !== 'LIST_REVISION_HISTORY')) {
       return false;
     }
     if (recentAuthGroups.some(function(entry) {

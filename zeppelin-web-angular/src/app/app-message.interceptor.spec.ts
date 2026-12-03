@@ -25,6 +25,7 @@ import sessionLogoutCapture from '../../e2e/fixtures/notebook-auth/ws-session-lo
 import { AppMessageInterceptor } from './app-message.interceptor';
 
 type Message = WebSocketMessage<MessageReceiveDataTypeMap>;
+type PairableReadOp = OP.GET_NOTE | OP.NOTE_REVISION | OP.LIST_REVISION_HISTORY;
 
 /** The first frame of `op` the server sent in a captured fixture. */
 const capturedFrame = (raw: string, op: string): Message => {
@@ -40,7 +41,7 @@ const capturedFrame = (raw: string, op: string): Message => {
 };
 
 const authInfo = (
-  requestOp?: OP.GET_NOTE | OP.LIST_REVISION_HISTORY,
+  requestOp?: PairableReadOp,
   noteId?: string,
   info?: string,
   requestGroupId?: unknown,
@@ -53,7 +54,7 @@ const authInfo = (
   }) as unknown as Message;
 
 const standaloneMetadataCases: Array<
-  [string, string | undefined, string | undefined, OP.GET_NOTE | OP.LIST_REVISION_HISTORY | undefined]
+  [string, string | undefined, string | undefined, PairableReadOp | undefined]
 > = [
   ['missing info', undefined, 'note-1', OP.GET_NOTE],
   ['empty info', '', 'note-1', OP.GET_NOTE],
@@ -62,11 +63,11 @@ const standaloneMetadataCases: Array<
   ['missing operation', 'denied', 'note-1', undefined]
 ];
 
-const pairedOpOrders: Array<
-  [OP.GET_NOTE | OP.LIST_REVISION_HISTORY, OP.GET_NOTE | OP.LIST_REVISION_HISTORY]
-> = [
+const pairedOpOrders: Array<[PairableReadOp, PairableReadOp]> = [
   [OP.GET_NOTE, OP.LIST_REVISION_HISTORY],
-  [OP.LIST_REVISION_HISTORY, OP.GET_NOTE]
+  [OP.LIST_REVISION_HISTORY, OP.GET_NOTE],
+  [OP.NOTE_REVISION, OP.LIST_REVISION_HISTORY],
+  [OP.LIST_REVISION_HISTORY, OP.NOTE_REVISION]
 ];
 
 describe('AppMessageInterceptor with captured shell messages', () => {

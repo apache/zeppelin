@@ -132,6 +132,17 @@ describe('Factory: websocketEvents', function() {
     expect(BootstrapDialog.show).toHaveBeenCalledTimes(2);
   });
 
+  it('shows one dialog for a revision-view request group in both response orders', function() {
+    prepareAuthDialog();
+
+    sendAuthInfo('NOTE_REVISION', 'note-1', 'denied', 'group-1', 'revision-1');
+    sendAuthInfo('LIST_REVISION_HISTORY', 'note-1', 'denied', 'group-1', 'history-1');
+    sendAuthInfo('LIST_REVISION_HISTORY', 'note-1', 'denied', 'group-2', 'history-2');
+    sendAuthInfo('NOTE_REVISION', 'note-1', 'denied', 'group-2', 'revision-2');
+
+    expect(BootstrapDialog.show).toHaveBeenCalledTimes(2);
+  });
+
   it('suppresses duplicate first and second responses without changing group state', function() {
     prepareAuthDialog();
 
