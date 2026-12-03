@@ -39,6 +39,7 @@ import org.apache.zeppelin.common.Message.OP;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.display.AngularObject;
 import org.apache.zeppelin.interpreter.InterpreterSetting;
+import org.apache.zeppelin.interpreter.InterpreterSettingManager;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.interpreter.remote.RemoteAngularObjectRegistry;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
@@ -73,11 +74,13 @@ class NotebookServerAngularObjectTest {
   private final NotebookSocket socket = mock(NotebookSocket.class);
   private final Note note = mock(Note.class);
   private final RemoteInterpreterProcess process = mock(RemoteInterpreterProcess.class);
+  private Note currentNote;
+  private ZeppelinConfiguration configuration;
   private RemoteAngularObjectRegistry registry;
 
   @BeforeEach
   void setUp() throws Exception {
-    ZeppelinConfiguration configuration = mock(ZeppelinConfiguration.class);
+    configuration = mock(ZeppelinConfiguration.class);
     when(configuration.isAnonymousAllowed()).thenReturn(false);
     AuthorizationService authorization = new AuthorizationService(mock(NoteManager.class),
         configuration, mock(ConfigStorage.class));
@@ -96,13 +99,14 @@ class NotebookServerAngularObjectTest {
     InterpreterSetting setting = mock(InterpreterSetting.class);
     when(setting.getInterpreterGroup(WRITER, NOTE)).thenReturn(group);
     when(note.getBindedInterpreterSettings(any())).thenReturn(Collections.singletonList(setting));
+    currentNote = note;
 
     Paragraph paragraph = mock(Paragraph.class, RETURNS_DEEP_STUBS);
     when(note.getParagraph(PARAGRAPH)).thenReturn(paragraph);
     when(paragraph.getBindedInterpreter().getInterpreterGroup()).thenReturn(group);
     Notebook notebook = mock(Notebook.class);
     when(notebook.processNote(eq(NOTE), any())).thenAnswer(
-        call -> call.getArgument(1, NoteProcessor.class).process(note));
+        call -> call.getArgument(1, NoteProcessor.class).process(currentNote));
     NotebookService service = new NotebookService(notebook, authorization, configuration, null);
     server.setNotebook(() -> notebook);
     server.setNotebookService(() -> service);
@@ -173,6 +177,37 @@ class NotebookServerAngularObjectTest {
     verify(note).addOrUpdateAngularObject(GROUP, binding);
     verify(process).updateRemoteAngularObject(NAME, NOTE, null, "edited");
     verify(socket, never()).send(anyString());
+  }
+
+  @Test
+  void writerCannotUpdateThroughUnauthorizedDefaultInterpreter() throws IOException {
+    ManagedInterpreterGroup restrictedGroup = mock(ManagedInterpreterGroup.class);
+    RemoteAngularObjectRegistry restrictedRegistry =
+        new RemoteAngularObjectRegistry(GROUP, null, restrictedGroup);
+    when(restrictedGroup.getId()).thenReturn(GROUP);
+    when(restrictedGroup.getAngularObjectRegistry()).thenReturn(restrictedRegistry);
+    when(restrictedGroup.getRemoteInterpreterProcess()).thenReturn(process);
+
+    InterpreterSetting restrictedSetting = mock(InterpreterSetting.class);
+    when(restrictedSetting.getGroup()).thenReturn("restricted");
+    when(restrictedSetting.isUserAuthorized(any())).thenReturn(false);
+    when(restrictedSetting.getInterpreterGroup(WRITER, NOTE)).thenReturn(restrictedGroup);
+    InterpreterSettingManager settingManager = mock(InterpreterSettingManager.class);
+    when(settingManager.getByName("restricted")).thenReturn(restrictedSetting);
+    when(settingManager.get()).thenReturn(Collections.singletonList(restrictedSetting));
+
+    Note restrictedNote = new Note("/restricted", "restricted", null, settingManager, null, null,
+        Collections.emptyList(), configuration, null);
+    restrictedNote.setId(NOTE);
+    currentNote = restrictedNote;
+    AngularObject binding = restrictedRegistry.add(NAME, "initial", NOTE, PARAGRAPH, false);
+
+    send(OP.ANGULAR_OBJECT_UPDATED, WRITER, PARAGRAPH, "edited");
+
+    response(OP.ERROR_INFO);
+    assertEquals("initial", binding.get());
+    assertTrue(restrictedNote.getAngularObjects(GROUP).isEmpty());
+    verifyNoInteractions(connections, process);
   }
 
   @Test
