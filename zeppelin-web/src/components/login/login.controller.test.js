@@ -52,9 +52,12 @@ describe('Controller: LoginCtrl', function() {
       baseUrlSrv: {getRestApiBase: function() {
         return '/api';
       }},
-      $location: {path: function() {
-        return {search: angular.noop};
-      }},
+      $location: {
+        search: angular.noop,
+        path: function() {
+          return {search: angular.noop};
+        },
+      },
     });
     scope.$digest();
   }));

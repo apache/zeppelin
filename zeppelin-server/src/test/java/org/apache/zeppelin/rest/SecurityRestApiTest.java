@@ -30,6 +30,7 @@ import org.apache.log4j.Level;
 import org.apache.log4j.Logger;
 import org.apache.log4j.spi.LoggingEvent;
 import org.apache.zeppelin.MiniZeppelinServer;
+import org.apache.zeppelin.ticket.TicketContainer;
 import org.hamcrest.CoreMatchers;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -78,6 +79,9 @@ class SecurityRestApiTest extends AbstractTestRestApi {
         CoreMatchers.equalTo("admin"));
     assertThat("Paramater ticket", body.get("ticket"),
         CoreMatchers.not("anonymous"));
+    assertThat("Ticket remains valid after the REST request",
+        TicketContainer.instance.authenticate(body.get("principal"), body.get("ticket")),
+        CoreMatchers.notNullValue());
     get.close();
   }
 

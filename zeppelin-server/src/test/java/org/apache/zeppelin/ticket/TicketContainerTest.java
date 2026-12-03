@@ -21,10 +21,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.common.base.Ticker;
@@ -33,10 +37,20 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import org.apache.shiro.SecurityUtils;
+import org.apache.shiro.UnavailableSecurityManagerException;
+import org.apache.shiro.mgt.SecurityManager;
 import org.apache.shiro.session.ExpiredSessionException;
 import org.apache.shiro.session.Session;
+import org.apache.shiro.session.mgt.SessionKey;
 import org.apache.shiro.subject.Subject;
+import org.apache.shiro.util.ThreadContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -46,16 +60,20 @@ class TicketContainerTest {
   private final TestTicker ticker = new TestTicker();
   private final Map<Serializable, Session> sessions = new HashMap<>();
   private final Set<Serializable> expiredSessions = new HashSet<>();
+  private SecurityManager securityManager;
   private TicketContainer container;
 
   @BeforeEach
   void setUp() {
-    container = new TicketContainer(ticker, TTL_MILLIS, sessionId -> {
+    securityManager = mock(SecurityManager.class);
+    when(securityManager.getSession(any(SessionKey.class))).thenAnswer(invocation -> {
+      Serializable sessionId = ((SessionKey) invocation.getArgument(0)).getSessionId();
       if (expiredSessions.contains(sessionId)) {
         throw new ExpiredSessionException();
       }
       return sessions.get(sessionId);
     });
+    container = new TicketContainer(ticker, TTL_MILLIS, () -> securityManager);
   }
 
   @Test
@@ -95,6 +113,22 @@ class TicketContainerTest {
 
     assertNotEquals(first.getTicket(), second.getTicket());
     assertFalse(container.canReplace(first, second));
+  }
+
+  @Test
+  void refusesReplacementAcrossSecurityManagersWithSameSessionId() {
+    SecurityManager otherSecurityManager = mock(SecurityManager.class);
+    TicketContainer otherContainer =
+        new TicketContainer(ticker, TTL_MILLIS, () -> otherSecurityManager);
+    SessionFixture firstSession = authenticatedSession("shared-session-id");
+    SessionFixture otherSession = authenticatedSession("shared-session-id");
+
+    TicketContainer.Entry first =
+        container.issue(firstSession.subject, "alice", Set.of("users"));
+    TicketContainer.Entry other =
+        otherContainer.issue(otherSession.subject, "alice", Set.of("users"));
+
+    assertFalse(container.canReplace(first, other));
   }
 
   @Test
@@ -167,6 +201,85 @@ class TicketContainerTest {
         container.issue(fixture.subject, "alice", Set.of("users"));
 
     assertNull(container.authenticate("mallory", ticket.getTicket()));
+  }
+
+  @Test
+  void resolvesTicketWithIssuingSecurityManager() {
+    SecurityManager issuingSecurityManager = securityManager;
+    SecurityManager unrelatedSecurityManager = mock(SecurityManager.class);
+    SecurityManager previousThreadSecurityManager = ThreadContext.unbindSecurityManager();
+    SecurityManager previousStaticSecurityManager = null;
+    try {
+      previousStaticSecurityManager = SecurityUtils.getSecurityManager();
+    } catch (UnavailableSecurityManagerException ignored) {
+      // No process-wide security manager was configured before this test.
+    }
+
+    try {
+      SecurityUtils.setSecurityManager(unrelatedSecurityManager);
+      ThreadContext.bind(issuingSecurityManager);
+      TicketContainer contextBoundContainer =
+          new TicketContainer(ticker, TTL_MILLIS, SecurityUtils::getSecurityManager);
+      SessionFixture fixture = authenticatedSession("session-1");
+      TicketContainer.Entry ticket =
+          contextBoundContainer.issue(fixture.subject, "alice", Set.of("users"));
+
+      ThreadContext.unbindSecurityManager();
+
+      assertSame(ticket, contextBoundContainer.authenticate("alice", ticket.getTicket()));
+      verify(issuingSecurityManager).getSession(any(SessionKey.class));
+      verify(unrelatedSecurityManager, never()).getSession(any(SessionKey.class));
+
+      sessions.remove("session-1");
+      assertNull(contextBoundContainer.authenticate("alice", ticket.getTicket()));
+    } finally {
+      ThreadContext.unbindSecurityManager();
+      SecurityUtils.setSecurityManager(previousStaticSecurityManager);
+      if (previousThreadSecurityManager != null) {
+        ThreadContext.bind(previousThreadSecurityManager);
+      }
+    }
+  }
+
+  @Test
+  void revokeWaitsForAnAdmittedTicketUse() throws Exception {
+    SessionFixture fixture = authenticatedSession("session-1");
+    TicketContainer.Entry ticket =
+        container.issue(fixture.subject, "alice", Set.of("users"));
+    CountDownLatch actionStarted = new CountDownLatch(1);
+    CountDownLatch releaseAction = new CountDownLatch(1);
+    CountDownLatch revokeStarted = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+
+    Future<Boolean> use = executor.submit(() -> container.runIfValid(
+        "alice", ticket.getTicket(), () -> {
+          actionStarted.countDown();
+          try {
+            if (!releaseAction.await(5, TimeUnit.SECONDS)) {
+              throw new AssertionError("Timed out waiting to release ticket use");
+            }
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Interrupted while using ticket", e);
+          }
+        }));
+    try {
+      assertTrue(actionStarted.await(5, TimeUnit.SECONDS));
+      Future<?> revoke = executor.submit(() -> {
+        revokeStarted.countDown();
+        container.revoke(fixture.subject);
+      });
+      assertTrue(revokeStarted.await(5, TimeUnit.SECONDS));
+      assertThrows(TimeoutException.class, () -> revoke.get(100, TimeUnit.MILLISECONDS));
+
+      releaseAction.countDown();
+      assertTrue(use.get(5, TimeUnit.SECONDS));
+      revoke.get(5, TimeUnit.SECONDS);
+      assertNull(container.authenticate("alice", ticket.getTicket()));
+    } finally {
+      releaseAction.countDown();
+      executor.shutdownNow();
+    }
   }
 
   private SessionFixture authenticatedSession(String id) {

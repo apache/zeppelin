@@ -46,6 +46,10 @@ public class NotebookSocket {
   private final TicketContainer ticketContainer;
   private String user;
   private volatile TicketContainer.Entry authenticatedTicket;
+  // Invalidates note broadcasts that captured this socket before its subscription changed.
+  private long noteSubscriptionGeneration;
+  // Invalidates user-scoped messages prepared for an older bound ticket.
+  private long ticketGeneration;
 
   // Liveness tracking (ZEPPELIN-6694). Written from the heartbeat thread (sendPing) and from
   // the websocket container thread (onPong), hence atomic/volatile.
@@ -87,24 +91,41 @@ public class NotebookSocket {
     return current != null && ticket != null && !current.getRoles().equals(ticket.getRoles());
   }
 
-  void bindTicket(TicketContainer.Entry ticket) {
+  synchronized void bindTicket(TicketContainer.Entry ticket) {
+    if (authenticatedTicket != ticket) {
+      ticketGeneration++;
+    }
     authenticatedTicket = ticket;
+  }
+
+  synchronized long getTicketGeneration() {
+    return ticketGeneration;
+  }
+
+  synchronized long getNoteSubscriptionGeneration() {
+    return noteSubscriptionGeneration;
+  }
+
+  synchronized void invalidateNoteSubscription() {
+    noteSubscriptionGeneration++;
   }
 
   public void send(String serializeMessage) throws IOException {
     TicketContainer.Entry ticket = authenticatedTicket;
     // Validate subscriptions again when sending updates to an already connected client.
-    if (ticket == null
-        || ticketContainer.authenticate(ticket.getPrincipal(), ticket.getTicket()) != null) {
+    if (ticket == null || ticket == TicketContainer.ANONYMOUS_ENTRY) {
       sendMessage(serializeMessage);
+      return;
     }
+    ticketContainer.runIfValid(
+        ticket.getPrincipal(), ticket.getTicket(), () -> sendMessage(serializeMessage));
   }
 
   void sendSessionLogout(String serializeMessage) throws IOException {
     sendMessage(serializeMessage);
   }
 
-  private void sendMessage(String serializeMessage) throws IOException {
+  private void sendMessage(String serializeMessage) {
     session.getAsyncRemote().sendText(serializeMessage, result -> {
       if (result.getException() != null) {
         LOGGER.error("Failed to send async message for User {} in Session {}: {}", this.user, this.session.getId(), result.getException());
