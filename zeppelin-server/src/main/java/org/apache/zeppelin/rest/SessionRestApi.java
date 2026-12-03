@@ -25,6 +25,7 @@ import org.apache.zeppelin.notebook.Notebook;
 import org.apache.zeppelin.rest.exception.SessionNoteFoundException;
 import org.apache.zeppelin.server.JsonResponse;
 import org.apache.zeppelin.service.AuthenticationService;
+import org.apache.zeppelin.service.NoAuthenticationService;
 import org.apache.zeppelin.service.SessionManagerService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,6 +53,17 @@ public class SessionRestApi extends AbstractRestApi {
   private static final Logger LOGGER = LoggerFactory.getLogger(SessionRestApi.class);
 
   private final SessionManagerService sessionManagerService;
+
+  /**
+   * Compatibility constructor for embedders that instantiate the REST resource directly.
+   *
+   * <p>The injected constructor below supplies the request authentication service in production.
+   * Direct legacy construction keeps the previous anonymous-mode behavior.</p>
+   */
+  public SessionRestApi(Notebook notebook, InterpreterSettingManager interpreterSettingManager,
+      ZeppelinConfiguration zConf) {
+    this(notebook, interpreterSettingManager, zConf, new NoAuthenticationService());
+  }
 
   @Inject
   public SessionRestApi(Notebook notebook, InterpreterSettingManager interpreterSettingManager,

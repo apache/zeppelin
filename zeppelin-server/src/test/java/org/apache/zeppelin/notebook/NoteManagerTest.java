@@ -42,6 +42,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -102,6 +103,34 @@ class NoteManagerTest {
   }
 
   @Test
+  void removeFailureKeepsTheExactNoteReachableForRetry() throws IOException {
+    FailOnceRemoveNotebookRepo repo = new FailOnceRemoveNotebookRepo();
+    repo.init(zConf, noteParser);
+    NoteManager manager = new NoteManager(repo, zConf);
+    Note note = createNote("/session-note");
+    manager.saveNote(note);
+
+    assertThrows(IOException.class,
+        () -> manager.removeNote(note.getId(), AuthenticationInfo.ANONYMOUS));
+
+    assertEquals(1, repo.removeAttempts.get());
+    assertTrue(manager.getNotesInfo().containsKey(note.getId()));
+    assertTrue(manager.containsNote(note.getPath()));
+    assertEquals(1, manager.getCacheSize());
+    assertEquals(note, manager.processNote(note.getId(), current -> current));
+    assertNotNull(repo.get(note.getId(), note.getPath(), AuthenticationInfo.ANONYMOUS));
+
+    manager.removeNote(note.getId(), AuthenticationInfo.ANONYMOUS);
+
+    assertEquals(2, repo.removeAttempts.get());
+    assertFalse(manager.getNotesInfo().containsKey(note.getId()));
+    assertFalse(manager.containsNote(note.getPath()));
+    assertEquals(0, manager.getCacheSize());
+    assertNull(manager.processNote(note.getId(), current -> current));
+    assertNull(repo.get(note.getId(), note.getPath(), AuthenticationInfo.ANONYMOUS));
+  }
+
+  @Test
   void testAddNoteRejectsDuplicatePath() throws IOException {
 
     assertThrows(NotePathAlreadyExistsException.class,
@@ -132,6 +161,21 @@ class NoteManagerTest {
 
   private Note createNote(String notePath) {
     return new Note(notePath, "test", null, null, null, null, null, zConf, noteParser);
+  }
+
+  private static class FailOnceRemoveNotebookRepo extends InMemoryNotebookRepo {
+    private final AtomicBoolean failNextRemove = new AtomicBoolean(true);
+    private final AtomicInteger removeAttempts = new AtomicInteger();
+
+    @Override
+    public void remove(String noteId, String notePath, AuthenticationInfo subject)
+        throws IOException {
+      removeAttempts.incrementAndGet();
+      if (failNextRemove.compareAndSet(true, false)) {
+        throw new IOException("Injected remove failure");
+      }
+      super.remove(noteId, notePath, subject);
+    }
   }
 
   @Test

@@ -222,11 +222,14 @@ public class NoteManager {
   public void removeNote(String noteId, AuthenticationInfo subject) throws IOException {
     synchronized (this) {
       NoteTree tree = this.noteTree;
-      String notePath = tree.notesInfo.remove(noteId);
+      String notePath = tree.notesInfo.get(noteId);
+      // Keep the in-memory identity reachable until durable removal succeeds. Session cleanup
+      // retries use this mapping to reach the same repository entry after a transient failure.
+      this.notebookRepo.remove(noteId, notePath, subject);
+      tree.notesInfo.remove(noteId);
       Folder folder = getOrCreateFolder(tree, getFolderName(notePath));
       folder.removeNote(getNoteName(notePath));
       noteCache.removeNote(noteId);
-      this.notebookRepo.remove(noteId, notePath, subject);
     }
   }
 
