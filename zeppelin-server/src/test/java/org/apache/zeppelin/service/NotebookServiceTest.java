@@ -552,6 +552,26 @@ class NotebookServiceTest {
   }
 
   @Test
+  void testMissingNoteRevisionFailsWithoutRefreshingCron() throws IOException {
+    String noteId = notebookService.createNote(
+        "/revision/missing", "test", true, context, callback);
+    Notebook notebookSpy = spy(notebook);
+    doReturn(null).when(notebookSpy).setNoteRevision(
+        eq(noteId), eq("/revision/missing"), eq("missing-revision"),
+        any(AuthenticationInfo.class));
+    SchedulerService schedulerService = mock(SchedulerService.class);
+    NotebookService service =
+        new NotebookService(notebookSpy, authorizationService, zConf, schedulerService);
+
+    reset(callback);
+    service.setNoteRevision(noteId, "missing-revision", context, callback);
+
+    verify(schedulerService, never()).refreshCron(noteId);
+    verify(callback).onFailure(any(IOException.class), eq(context));
+    verify(callback, never()).onSuccess(any(), eq(context));
+  }
+
+  @Test
   void testCloneNoteForbiddenWhenShiroIsConfigured() throws IOException {
     String noteId = notebookService.createNote("/clone_protected", "test", true, context, callback);
     HashSet<String> otherUser = new HashSet<>();

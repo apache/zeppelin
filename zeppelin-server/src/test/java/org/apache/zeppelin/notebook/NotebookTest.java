@@ -78,9 +78,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 
 class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListener {
@@ -1176,6 +1181,26 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
     verify(noteManager).saveNote(revisionNote, subject);
     verify(notebookRepo, never()).setNoteRevision(
         "note-id", "/note", "revision-id", subject);
+  }
+
+  @Test
+  void testSetNoteRevisionFailsWhenRevisionIsMissing() throws IOException {
+    NotebookRepoSync notebookRepo = mock(NotebookRepoSync.class);
+    NoteManager noteManager = mock(NoteManager.class);
+    AuthenticationInfo subject = new AuthenticationInfo("restoring-user");
+
+    when(notebookRepo.isRevisionSupportedInDefaultRepo()).thenReturn(true);
+    when(notebookRepo.get("note-id", "/note", "missing-revision", subject))
+        .thenReturn(null);
+    Notebook revisionNotebook = new Notebook(zConf, authorizationService, notebookRepo,
+        noteManager, interpreterFactory, interpreterSettingManager, credentials, null);
+
+    assertThrows(IOException.class, () -> revisionNotebook.setNoteRevision(
+        "note-id", "/note", "missing-revision", subject));
+
+    verify(noteManager, never()).saveNote(any(Note.class), any(AuthenticationInfo.class));
+    verify(notebookRepo, never()).setNoteRevision(
+        "note-id", "/note", "missing-revision", subject);
   }
 
   @Test

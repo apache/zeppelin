@@ -633,17 +633,17 @@ public class Notebook {
 
   public Note setNoteRevision(String noteId, String notePath, String revisionId, AuthenticationInfo subject)
       throws IOException {
-    if (((NotebookRepoSync) notebookRepo).isRevisionSupportedInDefaultRepo()) {
-      Note note = ((NotebookRepoWithVersionControl) notebookRepo)
-              .get(noteId, notePath, revisionId, subject);
-      if (note != null) {
-        removeCronConfig(note.getConfig());
-        noteManager.saveNote(note, subject);
-      }
-      return note;
-    } else {
-      return null;
+    if (!((NotebookRepoSync) notebookRepo).isRevisionSupportedInDefaultRepo()) {
+      throw new IOException("Notebook repository does not support revisions");
     }
+    Note note = ((NotebookRepoWithVersionControl) notebookRepo)
+        .get(noteId, notePath, revisionId, subject);
+    if (note == null) {
+      throw new IOException("Revision " + revisionId + " of note " + noteId + " not found");
+    }
+    removeCronConfig(note.getConfig());
+    noteManager.saveNote(note, subject);
+    return note;
   }
 
   private static void removeCronConfig(Map<String, Object> config) {
