@@ -43,15 +43,24 @@ describe('Service: websocketMsgSrv', function() {
     });
   });
 
-  it('adds a request group only to grouped revision history requests', function() {
+  it('returns the synchronously assigned NOTE_REVISION msgId', function() {
+    expect(websocketMsgSrv.getNoteByRevision('note-1', 'revision-1')).toBe('assigned-1');
+    expect(sent[0]).toEqual({
+      op: 'NOTE_REVISION',
+      msgId: 'assigned-1',
+      data: {noteId: 'note-1', revisionId: 'revision-1'},
+    });
+  });
+
+  it('adds request groups to live-note and revision-view history requests', function() {
     websocketMsgSrv.listRevisionHistory('live-note', 'get-note-msg');
-    websocketMsgSrv.listRevisionHistory('revision-note');
+    websocketMsgSrv.listRevisionHistory('revision-note', 'revision-msg');
 
     expect(sent.map(function(event) {
       return event.data;
     })).toEqual([
       {noteId: 'live-note', requestGroupId: 'get-note-msg'},
-      {noteId: 'revision-note'},
+      {noteId: 'revision-note', requestGroupId: 'revision-msg'},
     ]);
   });
 });

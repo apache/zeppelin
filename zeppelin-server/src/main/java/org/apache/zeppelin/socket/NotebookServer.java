@@ -1820,7 +1820,8 @@ public class NotebookServer implements AngularObjectRegistryListener,
     String noteId = (String) fromMessage.get("noteId");
     String revisionId = (String) fromMessage.get("revisionId");
     getNotebookService().getNotebyRevision(noteId, revisionId, context,
-        new WebSocketServiceCallback<Note>(conn, fromMessage.msgId) {
+        new WebSocketServiceCallback<Note>(
+            conn, fromMessage.msgId, OP.NOTE_REVISION, noteId, fromMessage.msgId) {
           @Override
           public void onSuccess(Note note, ServiceContext context) throws IOException {
             super.onSuccess(note, context);
@@ -2516,7 +2517,9 @@ public class NotebookServer implements AngularObjectRegistryListener,
         Message response = new Message(OP.AUTH_INFO)
             .withMsgId(msgId)
             .put("info", jsonObject.get("message"));
-        if (requestOp == OP.GET_NOTE || requestOp == OP.LIST_REVISION_HISTORY) {
+        if (requestOp == OP.GET_NOTE
+            || requestOp == OP.NOTE_REVISION
+            || requestOp == OP.LIST_REVISION_HISTORY) {
           response.put("requestOp", requestOp.name());
           if (noteId != null) {
             response.put("noteId", noteId);

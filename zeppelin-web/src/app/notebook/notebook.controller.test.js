@@ -15,6 +15,7 @@ describe('Controller: NotebookCtrl', function() {
     },
     getNoteByRevision: function(noteId, revisionId) {
       revisionReads.push([noteId, revisionId]);
+      return 'classic-revision-msg';
     },
     listRevisionHistory: function(noteId, requestGroupId) {
       revisionHistoryRequests.push([noteId, requestGroupId]);
@@ -72,7 +73,7 @@ describe('Controller: NotebookCtrl', function() {
     expect(revisionHistoryRequests).toEqual([['note-1', 'classic-get-msg']]);
   });
 
-  it('leaves revision-view history ungrouped', function() {
+  it('groups revision-view history with the NOTE_REVISION msgId', function() {
     noteReads = [];
     revisionReads = [];
     revisionHistoryRequests = [];
@@ -85,7 +86,7 @@ describe('Controller: NotebookCtrl', function() {
 
     expect(noteReads).toEqual([]);
     expect(revisionReads).toEqual([['note-1', 'revision-1']]);
-    expect(revisionHistoryRequests).toEqual([['note-1', undefined]]);
+    expect(revisionHistoryRequests).toEqual([['note-1', 'classic-revision-msg']]);
   });
 
   it('should set default value of "editorToggled" to false', function() {

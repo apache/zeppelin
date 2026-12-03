@@ -110,7 +110,7 @@ describe('NotebookComponent', () => {
     component.ngOnDestroy();
   });
 
-  it('leaves revision-view history ungrouped', () => {
+  it('groups revision-view history with the NOTE_REVISION msgId', () => {
     const { component, messageService, params, routeParams } = createComponent();
     routeParams.revisionId = 'revision-1';
     params.next({ ...routeParams });
@@ -118,7 +118,7 @@ describe('NotebookComponent', () => {
     component.ngOnInit();
 
     expect(messageService.noteRevision).toHaveBeenCalledWith('note-b', 'revision-1');
-    expect(messageService.listRevisionHistory).toHaveBeenCalledWith('note-b');
+    expect(messageService.listRevisionHistory).toHaveBeenCalledWith('note-b', 'revision-msg');
     component.ngOnDestroy();
   });
 

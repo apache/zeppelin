@@ -306,13 +306,15 @@ function WebsocketMessageService($rootScope, websocketEvents) {
     },
 
     getNoteByRevision: function(noteId, revisionId) {
-      websocketEvents.sendNewEvent({
+      const event = {
         op: 'NOTE_REVISION',
         data: {
           noteId: noteId,
           revisionId: revisionId,
         },
-      });
+      };
+      websocketEvents.sendNewEvent(event);
+      return event.msgId;
     },
 
     getNoteByRevisionForCompare: function(noteId, revisionId, position) {

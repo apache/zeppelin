@@ -145,7 +145,9 @@ class NotebookRevisionHistoryTest {
 
     notebookServer.onMessage(otherSocket, request.toJson());
 
-    Message response = onlySent(otherSocket, OP.AUTH_INFO);
+    ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
+    verify(otherSocket, times(1)).send(sent.capture());
+    Message response = notebookServer.deserializeMessage(sent.getValue());
     assertEquals(OP.AUTH_INFO, response.op);
     assertEquals("denied-history", response.msgId);
     assertEquals(OP.LIST_REVISION_HISTORY.name(), response.data.get("requestOp"));
@@ -178,6 +180,36 @@ class NotebookRevisionHistoryTest {
     assertEquals(getNoteDenial.data.get("info"), historyDenial.data.get("info"));
     assertEquals("get-note", getNoteDenial.data.get("requestGroupId"));
     assertEquals("get-note", historyDenial.data.get("requestGroupId"));
+    verify(notebook, never()).listRevisionHistory(eq(NOTE_ID), eq(NOTE_PATH), any());
+  }
+
+  @Test
+  void pairedRevisionAndHistoryDenialsCarryMatchingMetadata() throws IOException {
+    authorizationService.setReaders(NOTE_ID, Set.of("owner"));
+    NotebookSocket socket = mock(NotebookSocket.class);
+
+    notebookServer.onMessage(socket, new Message(OP.NOTE_REVISION)
+        .withMsgId("get-revision")
+        .put("noteId", NOTE_ID)
+        .put("revisionId", revision.id)
+        .toJson());
+    notebookServer.onMessage(socket, new Message(OP.LIST_REVISION_HISTORY)
+        .withMsgId("list-history")
+        .put("noteId", NOTE_ID)
+        .put("requestGroupId", "get-revision")
+        .toJson());
+
+    List<Message> denials = sentMessages(socket);
+    assertEquals(2, denials.size());
+    Message revisionDenial = denialFor(denials, OP.NOTE_REVISION);
+    Message historyDenial = denialFor(denials, OP.LIST_REVISION_HISTORY);
+    assertEquals("get-revision", revisionDenial.msgId);
+    assertEquals("list-history", historyDenial.msgId);
+    assertEquals(NOTE_ID, revisionDenial.data.get("noteId"));
+    assertEquals(NOTE_ID, historyDenial.data.get("noteId"));
+    assertEquals(revisionDenial.data.get("info"), historyDenial.data.get("info"));
+    assertEquals("get-revision", revisionDenial.data.get("requestGroupId"));
+    assertEquals("get-revision", historyDenial.data.get("requestGroupId"));
     verify(notebook, never()).listRevisionHistory(eq(NOTE_ID), eq(NOTE_PATH), any());
   }
 
