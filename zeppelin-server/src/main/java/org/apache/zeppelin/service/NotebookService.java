@@ -199,15 +199,17 @@ public class NotebookService {
     }
 
     try {
-      String noteId = notebook.createNote(normalizeNotePath(notePath), defaultInterpreterGroup,
-          context.getAutheInfo(), false);
-      // it's an empty note. so add one paragraph
+      String noteId = notebook.createNoteWithInitializer(
+          normalizeNotePath(notePath), defaultInterpreterGroup,
+          context.getAutheInfo(),
+          note -> {
+            if (addingEmptyParagraph) {
+              note.addNewParagraph(context.getAutheInfo());
+            }
+            return null;
+          });
       notebook.processNote(noteId,
         note -> {
-          if (addingEmptyParagraph) {
-            note.addNewParagraph(context.getAutheInfo());
-          }
-          notebook.saveNote(note, context.getAutheInfo());
           callback.onSuccess(note, context);
           return null;
         });

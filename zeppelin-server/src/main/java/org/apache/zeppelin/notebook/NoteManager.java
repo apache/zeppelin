@@ -184,10 +184,29 @@ public class NoteManager {
    * @throws IOException
    */
   public void saveNote(Note note, AuthenticationInfo subject) throws IOException {
-    if (note.isRemoved()) {
-      LOGGER.warn("Try to save note: {} when it is removed", note.getId());
-    } else {
-      synchronized (this) {
+    saveNote(note, subject, false);
+  }
+
+  /**
+   * Saves a note only while its id is still published in this manager.
+   *
+   * <p>This is used by {@link Notebook} mutation paths that already registered the note. Keeping
+   * the registration check in the same monitor as the repository save prevents a completed
+   * removal from being followed by a stale save that recreates the note.
+   */
+  void saveExistingNote(Note note, AuthenticationInfo subject) throws IOException {
+    saveNote(note, subject, true);
+  }
+
+  private void saveNote(Note note, AuthenticationInfo subject, boolean requireRegistration)
+      throws IOException {
+    synchronized (this) {
+      if (note.isRemoved()
+          || (requireRegistration && !this.noteTree.notesInfo.containsKey(note.getId()))) {
+        note.setRemoved(true);
+        LOGGER.warn("Try to save note: {} when it is removed or no longer registered",
+            note.getId());
+      } else {
         addOrUpdateNoteNode(this.noteTree, new NoteInfo(note), false);
         noteCache.putNote(note);
         this.notebookRepo.save(note, subject);
@@ -227,6 +246,22 @@ public class NoteManager {
       folder.removeNote(getNoteName(notePath));
       noteCache.removeNote(noteId);
       this.notebookRepo.remove(noteId, notePath, subject);
+    }
+  }
+
+  /**
+   * Removes a note published by {@link #addNote(Note, AuthenticationInfo)} from the in-memory tree
+   * and cache without touching repository storage.
+   */
+  void removeNoteFromMemory(String noteId) throws IOException {
+    synchronized (this) {
+      NoteTree tree = this.noteTree;
+      String notePath = tree.notesInfo.remove(noteId);
+      if (notePath != null) {
+        Folder folder = getFolder(tree, getFolderName(notePath));
+        folder.removeNote(getNoteName(notePath));
+      }
+      noteCache.removeNote(noteId);
     }
   }
 
@@ -292,7 +327,7 @@ public class NoteManager {
             String currentPath = this.noteTree.notesInfo.get(noteId);
             if (currentPath != null) {
               note.setPath(currentPath);
-              saveNote(note, subject);
+              saveExistingNote(note, subject);
             }
           }
           return null;
@@ -353,6 +388,10 @@ public class NoteManager {
 
       // update notesInfo and evict the deleted notes from the cache, mirroring removeNote
       for (NoteInfo noteInfo : noteInfos) {
+        Note cachedNote = this.noteCache.getNote(noteInfo.getId());
+        if (cachedNote != null) {
+          cachedNote.setRemoved(true);
+        }
         tree.notesInfo.remove(noteInfo.getId());
         this.noteCache.removeNote(noteInfo.getId());
       }

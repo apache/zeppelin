@@ -173,6 +173,12 @@ class FileSystemNotebookRepoTest {
     String invalidPath = outsidePath("folder");
     assertDoesNotThrow(() -> NotebookPathValidator.rejectTraversalSegments(invalidPath));
     assertContainmentRejection(
+        () -> hdfsNotebookRepo.validateFolderMove(invalidPath, "/renamed", authInfo));
+    assertContainmentRejection(
+        () -> hdfsNotebookRepo.validateFolderMove("/folder", invalidPath, authInfo));
+    assertContainmentRejection(
+        () -> hdfsNotebookRepo.validateFolderRemoval(invalidPath, authInfo));
+    assertContainmentRejection(
         () -> hdfsNotebookRepo.move(invalidPath, "/renamed", authInfo));
     assertContainmentRejection(
         () -> hdfsNotebookRepo.move("/folder", invalidPath, authInfo));

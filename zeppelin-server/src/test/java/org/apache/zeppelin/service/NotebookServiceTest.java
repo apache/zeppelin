@@ -27,7 +27,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -38,12 +40,14 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -62,6 +66,7 @@ import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.notebook.AuthorizationService;
 import org.apache.zeppelin.notebook.GsonNoteParser;
 import org.apache.zeppelin.notebook.Note;
+import org.apache.zeppelin.notebook.NoteEventListener;
 import org.apache.zeppelin.notebook.NoteInfo;
 import org.apache.zeppelin.notebook.NoteManager;
 import org.apache.zeppelin.notebook.NoteParser;
@@ -83,8 +88,9 @@ import org.apache.zeppelin.user.Credentials;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.TestInfo;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 class NotebookServiceTest {
 
@@ -419,6 +425,65 @@ class NotebookServiceTest {
 
     notesInfo = notebookService.listNotesInfo(false, context, callback);
     assertEquals(0, notesInfo.size());
+  }
+
+  @Test
+  void testCreateNoteSaveFailureRollsBackRegistrationAndCanRetry() throws IOException {
+    NotebookRepo rejectingRepo = mock(NotebookRepo.class);
+    when(rejectingRepo.list(AuthenticationInfo.ANONYMOUS)).thenReturn(new HashMap<>());
+    when(rejectingRepo.getNoteParser()).thenReturn(noteParser);
+    AtomicInteger saveAttempts = new AtomicInteger();
+    List<Note> savedNotes = new ArrayList<>();
+    AuthenticationInfo owner = new AuthenticationInfo("owner");
+    doAnswer(invocation -> {
+      Note note = invocation.getArgument(0);
+      savedNotes.add(note);
+      if (saveAttempts.incrementAndGet() == 1) {
+        throw new IOException("Repository save failed");
+      }
+      return null;
+    }).when(rejectingRepo).save(any(Note.class), eq(owner));
+
+    NoteManager rejectingManager = new NoteManager(rejectingRepo, zConf);
+    ConfigStorage rejectingStorage = ConfigStorage.createConfigStorage(zConf);
+    AuthorizationService rejectingAuthorization =
+        new AuthorizationService(rejectingManager, zConf, rejectingStorage);
+    Notebook rejectingNotebook = new Notebook(zConf, rejectingAuthorization, rejectingRepo,
+        rejectingManager, mock(InterpreterFactory.class), mock(InterpreterSettingManager.class),
+        new Credentials(), mock(EventBus.class));
+    NoteEventListener listener = mock(NoteEventListener.class);
+    rejectingNotebook.addNotebookEventListener(listener);
+    NotebookService rejectingService = new NotebookService(rejectingNotebook,
+        rejectingAuthorization, zConf, mock(SchedulerService.class));
+    ServiceContext ownerContext = new ServiceContext(owner, new HashSet<>());
+    ServiceCallback<Note> guardedCallback = mock(ServiceCallback.class);
+
+    assertNull(rejectingService.createNote(
+        "/folder/note", "test", true, ownerContext, guardedCallback));
+
+    String rejectedNoteId = savedNotes.get(0).getId();
+    verify(guardedCallback).onFailure(any(IOException.class), eq(ownerContext));
+    verify(guardedCallback, never()).onSuccess(any(Note.class), eq(ownerContext));
+    assertFalse(rejectingManager.getNotesInfo().containsKey(rejectedNoteId));
+    assertFalse(rejectingNotebook.containsNote("/folder/note"));
+    assertNull(rejectingNotebook.processNote(rejectedNoteId, note -> note));
+    assertTrue(rejectingAuthorization.getOwners(rejectedNoteId).isEmpty());
+    assertFalse(rejectingStorage.loadNotebookAuthorization().getAuthInfo()
+        .containsKey(rejectedNoteId));
+    verify(rejectingRepo).remove(rejectedNoteId, "/folder/note", owner);
+    verify(listener, never()).onNoteCreate(any(Note.class), eq(owner));
+    verify(listener, never()).onParagraphCreate(any(Paragraph.class));
+
+    reset(guardedCallback, listener);
+    String retryNoteId = rejectingService.createNote(
+        "/folder/note", "test", true, ownerContext, guardedCallback);
+
+    assertNotNull(retryNoteId);
+    verify(guardedCallback).onSuccess(any(Note.class), eq(ownerContext));
+    verify(guardedCallback, never()).onFailure(any(Exception.class), eq(ownerContext));
+    InOrder eventOrder = inOrder(listener);
+    eventOrder.verify(listener).onNoteCreate(any(Note.class), eq(owner));
+    eventOrder.verify(listener).onParagraphCreate(any(Paragraph.class));
   }
 
   @Test

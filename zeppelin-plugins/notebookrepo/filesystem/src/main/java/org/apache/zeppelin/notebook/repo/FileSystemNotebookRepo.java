@@ -117,6 +117,14 @@ public class FileSystemNotebookRepo extends AbstractNotebookRepo {
   }
 
   @Override
+  public void validateFolderMove(String folderPath,
+                                 String newFolderPath,
+                                 AuthenticationInfo subject) throws IOException {
+    resolveFolderPath(folderPath);
+    resolveFolderPath(newFolderPath);
+  }
+
+  @Override
   public void remove(String noteId, String notePath, AuthenticationInfo subject)
       throws IOException {
     if (!this.fs.delete(resolvePath(buildNoteFileName(noteId, notePath)))) {
@@ -129,6 +137,12 @@ public class FileSystemNotebookRepo extends AbstractNotebookRepo {
     if (!this.fs.delete(resolveFolderPath(folderPath))) {
       LOGGER.warn("Fail to remove folder: {}", folderPath);
     }
+  }
+
+  @Override
+  public void validateFolderRemoval(String folderPath,
+                                    AuthenticationInfo subject) throws IOException {
+    resolveFolderPath(folderPath);
   }
 
   private Path resolveFolderPath(String folderPath) throws IOException {

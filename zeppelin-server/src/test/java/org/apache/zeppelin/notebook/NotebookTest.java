@@ -83,6 +83,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -1965,6 +1967,43 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
   }
 
   @Test
+  void testCreateNoteAuthorizationSaveFailureDoesNotDeleteRepositoryNote() throws IOException {
+    NotebookRepo notebookRepo = mock(NotebookRepo.class);
+    when(notebookRepo.list(AuthenticationInfo.ANONYMOUS)).thenReturn(new HashMap<>());
+    when(notebookRepo.getNoteParser()).thenReturn(noteParser);
+    NoteManager noteManager = new NoteManager(notebookRepo, zConf);
+    AuthorizationService authorizationService = spy(
+        new AuthorizationService(noteManager, zConf, storage));
+    AtomicInteger authorizationSaveCount = new AtomicInteger();
+    doAnswer(invocation -> {
+      if (authorizationSaveCount.incrementAndGet() == 1) {
+        throw new IOException("Authorization save failed");
+      }
+      return invocation.callRealMethod();
+    }).when(authorizationService).saveNoteAuth();
+    Notebook guardedNotebook = new Notebook(zConf, authorizationService,
+        notebookRepo, noteManager, interpreterFactory, interpreterSettingManager,
+        credentials, eventBus);
+    AuthenticationInfo owner = new AuthenticationInfo("owner");
+
+    IOException failure = assertThrows(IOException.class,
+        () -> guardedNotebook.createNote("/folder/note", owner));
+
+    assertEquals("Authorization save failed", failure.getMessage());
+    assertEquals(2, authorizationSaveCount.get());
+    ArgumentCaptor<String> noteId = ArgumentCaptor.forClass(String.class);
+    verify(authorizationService).createNoteAuth(noteId.capture(), eq(owner));
+    assertFalse(noteManager.getNotesInfo().containsKey(noteId.getValue()));
+    assertFalse(guardedNotebook.containsNote("/folder/note"));
+    assertTrue(authorizationService.getOwners(noteId.getValue()).isEmpty());
+    assertFalse(
+        storage.loadNotebookAuthorization().getAuthInfo().containsKey(noteId.getValue()));
+    verify(notebookRepo, never()).save(any(Note.class), eq(owner));
+    verify(notebookRepo, never())
+        .remove(any(String.class), any(String.class), eq(owner));
+  }
+
+  @Test
   void testCreateNoteCleanupRuntimeFailuresDoNotMaskSaveFailure() throws IOException {
     NotebookRepo rejectingRepo = mock(NotebookRepo.class);
     when(rejectingRepo.list(AuthenticationInfo.ANONYMOUS)).thenReturn(new HashMap<>());
@@ -2043,6 +2082,157 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
     assertFalse(gatedNotebook.containsNote("/authorized/note"));
     assertTrue(gatedAuthorizationService.getOwners(publishedNoteId).isEmpty());
     assertFalse(storage.loadNotebookAuthorization().getAuthInfo().containsKey(publishedNoteId));
+  }
+
+  @Test
+  void testCloneAndImportSaveFailuresRollBackRegistrationAndCanRetry() throws IOException {
+    NotebookRepo rejectingRepo = mock(NotebookRepo.class);
+    when(rejectingRepo.list(AuthenticationInfo.ANONYMOUS)).thenReturn(new HashMap<>());
+    when(rejectingRepo.getNoteParser()).thenReturn(noteParser);
+    Set<String> failingPaths = new HashSet<>(Arrays.asList("/clone", "/import"));
+    List<Note> saveAttempts = new ArrayList<>();
+    AuthenticationInfo owner = new AuthenticationInfo("owner");
+    doAnswer(invocation -> {
+      Note note = invocation.getArgument(0);
+      saveAttempts.add(note);
+      if (failingPaths.contains(note.getPath())) {
+        throw new IOException("Repository save failed for " + note.getPath());
+      }
+      return null;
+    }).when(rejectingRepo).save(any(Note.class), eq(owner));
+
+    NoteManager rejectingManager = new NoteManager(rejectingRepo, zConf);
+    AuthorizationService rejectingAuthorization =
+        new AuthorizationService(rejectingManager, zConf, storage);
+    Notebook rejectingNotebook = new Notebook(zConf, rejectingAuthorization, rejectingRepo,
+        rejectingManager, interpreterFactory, interpreterSettingManager, credentials, eventBus);
+    String sourceNoteId = rejectingNotebook.createNoteWithInitializer(
+        "/source", "test", owner,
+        note -> {
+          note.addNewParagraph(owner);
+          return null;
+        });
+    String sourceJson = rejectingNotebook.exportNote(sourceNoteId);
+    NoteEventListener listener = mock(NoteEventListener.class);
+    rejectingNotebook.addNotebookEventListener(listener);
+
+    assertThrows(IOException.class,
+        () -> rejectingNotebook.cloneNote(sourceNoteId, "/clone", owner));
+    Note failedClone = saveAttempts.get(saveAttempts.size() - 1);
+    assertFailedCreationRolledBack(rejectingNotebook, rejectingManager, rejectingAuthorization,
+        failedClone);
+    verify(rejectingRepo).remove(failedClone.getId(), failedClone.getPath(), owner);
+    verify(listener, never()).onNoteCreate(same(failedClone), eq(owner));
+    verify(listener, never())
+        .onParagraphCreate(same(failedClone.getParagraphs().get(0)));
+    failingPaths.remove("/clone");
+    assertNotNull(rejectingNotebook.cloneNote(sourceNoteId, "/clone", owner));
+
+    assertThrows(IOException.class,
+        () -> rejectingNotebook.importNote(sourceJson, "/import", owner));
+    Note failedImport = saveAttempts.get(saveAttempts.size() - 1);
+    assertFailedCreationRolledBack(rejectingNotebook, rejectingManager, rejectingAuthorization,
+        failedImport);
+    verify(rejectingRepo).remove(failedImport.getId(), failedImport.getPath(), owner);
+    verify(listener, never()).onNoteCreate(same(failedImport), eq(owner));
+    verify(listener, never())
+        .onParagraphCreate(same(failedImport.getParagraphs().get(0)));
+    failingPaths.remove("/import");
+    assertNotNull(rejectingNotebook.importNote(sourceJson, "/import", owner));
+  }
+
+  @Test
+  void testFolderRemovalMarksNoteRemovedBeforeConcurrentSave() throws Exception {
+    NotebookRepo notebookRepo = mock(NotebookRepo.class);
+    when(notebookRepo.list(AuthenticationInfo.ANONYMOUS)).thenReturn(new HashMap<>());
+    when(notebookRepo.getNoteParser()).thenReturn(noteParser);
+    GatedFolderRemovalNoteManager gatedManager =
+        new GatedFolderRemovalNoteManager(notebookRepo, zConf);
+    AuthorizationService guardedAuthorization =
+        new AuthorizationService(gatedManager, zConf, storage);
+    Notebook guardedNotebook = new Notebook(zConf, guardedAuthorization, notebookRepo,
+        gatedManager, interpreterFactory, interpreterSettingManager, credentials, eventBus);
+    AuthenticationInfo owner = new AuthenticationInfo("owner");
+    String noteId = guardedNotebook.createNote("/folder/note", owner);
+    Note retainedNote = guardedNotebook.processNote(noteId, note -> note);
+    clearInvocations(notebookRepo);
+    Throwable[] removeFailure = new Throwable[1];
+    Throwable[] saveFailure = new Throwable[1];
+    Thread remover = new Thread(() -> {
+      try {
+        guardedNotebook.removeFolder("/folder", owner);
+      } catch (Throwable t) {
+        removeFailure[0] = t;
+      }
+    }, "folder-remover");
+
+    remover.start();
+    try {
+      assertTrue(gatedManager.awaitRemovalCommit(30, TimeUnit.SECONDS));
+      Thread saver = new Thread(() -> {
+        try {
+          guardedNotebook.saveNote(retainedNote, owner);
+        } catch (Throwable t) {
+          saveFailure[0] = t;
+        }
+      }, "removed-note-saver");
+      saver.start();
+      saver.join(30_000L);
+      assertFalse(saver.isAlive());
+    } finally {
+      gatedManager.releaseRemoval();
+      remover.join(30_000L);
+    }
+
+    assertFalse(remover.isAlive());
+    assertNull(removeFailure[0]);
+    assertNull(saveFailure[0]);
+    assertTrue(retainedNote.isRemoved());
+    verify(notebookRepo).remove("/folder", owner);
+    verify(notebookRepo, never()).save(any(Note.class), eq(owner));
+  }
+
+  @Test
+  void testFolderRemovalRejectsSaveFromRetainedEvictedInstance() throws IOException {
+    NotebookRepo notebookRepo = mock(NotebookRepo.class);
+    when(notebookRepo.list(AuthenticationInfo.ANONYMOUS)).thenReturn(new HashMap<>());
+    when(notebookRepo.getNoteParser()).thenReturn(noteParser);
+    NoteManager manager = new NoteManager(notebookRepo, zConf);
+    AuthorizationService guardedAuthorization =
+        new AuthorizationService(manager, zConf, storage);
+    Notebook guardedNotebook = new Notebook(zConf, guardedAuthorization, notebookRepo,
+        manager, interpreterFactory, interpreterSettingManager, credentials, eventBus);
+    AuthenticationInfo owner = new AuthenticationInfo("owner");
+    String noteId = guardedNotebook.createNote("/folder/note", owner);
+    Note retainedNote = guardedNotebook.processNote(noteId, note -> note);
+    Note reloadedNote = noteParser.fromJson(noteId, retainedNote.toJson());
+    when(notebookRepo.get(eq(noteId), eq("/folder/note"), any(AuthenticationInfo.class)))
+        .thenReturn(reloadedNote);
+
+    Note currentNote = guardedNotebook.processNote(noteId, true, note -> note);
+    assertFalse(retainedNote == currentNote);
+    clearInvocations(notebookRepo);
+    guardedNotebook.removeFolder("/folder", owner);
+
+    guardedNotebook.saveNote(retainedNote, owner);
+
+    assertTrue(retainedNote.isRemoved());
+    assertFalse(manager.getNotesInfo().containsKey(noteId));
+    assertFalse(guardedNotebook.containsNote("/folder/note"));
+    assertTrue(guardedAuthorization.getOwners(noteId).isEmpty());
+    verify(notebookRepo).remove("/folder", owner);
+    verify(notebookRepo, never()).save(any(Note.class), eq(owner));
+  }
+
+  private void assertFailedCreationRolledBack(Notebook testedNotebook,
+                                               NoteManager testedManager,
+                                               AuthorizationService testedAuthorization,
+                                               Note failedNote) throws IOException {
+    assertFalse(testedManager.getNotesInfo().containsKey(failedNote.getId()));
+    assertFalse(testedNotebook.containsNote(failedNote.getPath()));
+    assertNull(testedNotebook.processNote(failedNote.getId(), note -> note));
+    assertTrue(testedAuthorization.getOwners(failedNote.getId()).isEmpty());
+    assertFalse(storage.loadNotebookAuthorization().getAuthInfo().containsKey(failedNote.getId()));
   }
 
   @Test
@@ -2158,6 +2348,40 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
     }
 
     void releasePublication() {
+      release.countDown();
+    }
+  }
+
+  private static class GatedFolderRemovalNoteManager extends NoteManager {
+    private final CountDownLatch removalCommitted = new CountDownLatch(1);
+    private final CountDownLatch release = new CountDownLatch(1);
+
+    GatedFolderRemovalNoteManager(NotebookRepo notebookRepo, ZeppelinConfiguration zConf)
+        throws IOException {
+      super(notebookRepo, zConf);
+    }
+
+    @Override
+    public List<NoteInfo> removeFolder(String folderPath, AuthenticationInfo subject)
+        throws IOException {
+      List<NoteInfo> noteInfos = super.removeFolder(folderPath, subject);
+      removalCommitted.countDown();
+      try {
+        if (!release.await(30, TimeUnit.SECONDS)) {
+          throw new IOException("Timed out waiting to release folder removal");
+        }
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IOException("Interrupted while waiting to release folder removal", e);
+      }
+      return noteInfos;
+    }
+
+    boolean awaitRemovalCommit(long timeout, TimeUnit unit) throws InterruptedException {
+      return removalCommitted.await(timeout, unit);
+    }
+
+    void releaseRemoval() {
       release.countDown();
     }
   }
