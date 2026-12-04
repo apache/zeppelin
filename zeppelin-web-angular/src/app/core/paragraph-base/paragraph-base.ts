@@ -44,6 +44,9 @@ import { AngularContextManager } from './angular-context-manager';
 import { NoteStatus } from './note-status';
 import { ParagraphOutputState } from './paragraph-output-state';
 
+/** The patches of one patch message this client sent. */
+type SentPatch = Array<typeof DiffMatchPatch.patch_obj>;
+
 export const ParagraphStatus = ParagraphStates;
 
 export abstract class ParagraphBase extends MessageListenersManager {
@@ -60,14 +63,15 @@ export abstract class ParagraphBase extends MessageListenersManager {
   colWidthOption = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
   editorSetting: ParagraphEditorSetting = {};
   private readonly outputState = new ParagraphOutputState();
+  // One entry per patch message sent, since the server applies each message on its own.
   private readonly pendingParagraphSaves = new Map<
     string,
-    { sequence: number; originalText?: string; checked: boolean; ownPatches: Array<typeof DiffMatchPatch.patch_obj> }
+    { sequence: number; originalText?: string; checked: boolean; ownPatches: SentPatch[] }
   >();
   private paragraphSaveSequence = 0;
   // Recovery requests are tracked apart from saves: a save acknowledges text this client sent,
   // while a recovery answer carries text it has not seen and must not discard edits made since.
-  private readonly pendingParagraphFetches = new Map<string, { ownPatches: Array<typeof DiffMatchPatch.patch_obj> }>();
+  private readonly pendingParagraphFetches = new Map<string, { ownPatches: SentPatch[] }>();
 
   constructor(
     public messageService: Message,
@@ -362,16 +366,19 @@ export abstract class ParagraphBase extends MessageListenersManager {
     });
   }
 
-  protected recordOwnPatch(patches: Array<typeof DiffMatchPatch.patch_obj>): void {
+  protected recordOwnPatch(patches: SentPatch): void {
     for (const pending of [...this.pendingParagraphSaves.values(), ...this.pendingParagraphFetches.values()]) {
-      pending.ownPatches.push(...patches);
+      pending.ownPatches.push(patches);
     }
   }
 
   /** The patches sent after `serverText` reached the server after it, so replaying them gives its current text. */
-  private rebaseOnServerText(serverText: string, ownPatches: Array<typeof DiffMatchPatch.patch_obj>): void {
+  private rebaseOnServerText(serverText: string, ownPatches: SentPatch[]): void {
     if (this.paragraph) {
-      this.paragraph.text = this.diffMatchPatch.patch_apply(ownPatches, serverText)[0];
+      this.paragraph.text = ownPatches.reduce(
+        (text, patches) => this.diffMatchPatch.patch_apply(patches, text)[0],
+        serverText
+      );
       this.originalText = this.paragraph.text;
       this.dirtyText = undefined;
     }
@@ -429,9 +436,7 @@ export abstract class ParagraphBase extends MessageListenersManager {
   }
 
   /** Reports whether this message answers a recovery request, and the patches sent since then. */
-  private consumeParagraphFetch(
-    msgId: string | undefined
-  ): { ownPatches: Array<typeof DiffMatchPatch.patch_obj> } | undefined {
+  private consumeParagraphFetch(msgId: string | undefined): { ownPatches: SentPatch[] } | undefined {
     if (msgId === undefined) {
       return undefined;
     }

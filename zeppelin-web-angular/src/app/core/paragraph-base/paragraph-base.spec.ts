@@ -603,6 +603,17 @@ describe('ParagraphBase rejected commits', () => {
     expect(paragraph.dirtyText).toBeUndefined();
   });
 
+  it('replays each sent patch in order, as the server applies them', () => {
+    const paragraph = commitInCollaborativeMode('a');
+    paragraph.type('ab');
+    paragraph.type('abc');
+
+    // the server text has diverged, so applying both patches as one list lands them wrongly
+    paragraph.updateAllScopeTexts(paragraph.paragraph!, { text: '' } as ParagraphItem, 'save-a');
+
+    expect(paragraph.paragraph?.text).toBe('bc');
+  });
+
   it('does not apply a remote edit twice when it arrives before the rejection', () => {
     const paragraph = commitInCollaborativeMode('select a');
     paragraph.paragraph!.id = 'A';
