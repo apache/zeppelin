@@ -39,7 +39,9 @@ export const AssistantMessageItem = ({
     return (
       <article className={`${styles.message} ${styles.user}`} data-role="user" aria-label="Your question">
         <div className={styles.label}>You</div>
-        <div className={`${styles.bubble} ${styles.plainText}`}>{content}</div>
+        <div className={`${styles.bubble} ${styles.plainText}`} data-assistant-question="">
+          {content}
+        </div>
       </article>
     );
   }
