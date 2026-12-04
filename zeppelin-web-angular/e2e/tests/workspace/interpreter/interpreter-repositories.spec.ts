@@ -209,6 +209,11 @@ test.describe('Interpreter repositories', () => {
   });
 
   test('preserves repository ID entry when the opening animation ends', async ({ page }) => {
+    // ng-zorro's modal also receives animationend events from its descendants.
+    // Disable those animations for this test without disabling the modal's own opening animation.
+    await page.addStyleTag({
+      content: '.ant-modal *, .ant-modal *::before, .ant-modal *::after { animation: none !important; }'
+    });
     const pauseOpening = await page.addStyleTag({
       content: '.ant-modal.ant-zoom-enter-active { animation-play-state: paused !important; }'
     });
@@ -219,9 +224,22 @@ test.describe('Interpreter repositories', () => {
     // Establish focus while the animation is paused, then type without refocusing the field.
     await modal.idInput.focus();
     await expect(modal.idInput).toBeFocused();
-    await pauseOpening.evaluate(style => {
-      style.parentNode?.removeChild(style);
-    });
+    const outcome = await animatedPanel.evaluate((panel, pauseStyle) => {
+      const { promise, resolve } = Promise.withResolvers<string>();
+      const onOpeningComplete = (event: AnimationEvent): void => {
+        if (event.target === panel && event.animationName === 'antZoomIn' && !event.pseudoElement) {
+          resolve(event.type);
+        }
+      };
+      panel.addEventListener('animationend', onOpeningComplete);
+      panel.addEventListener('animationcancel', onOpeningComplete);
+      pauseStyle.remove();
+      return promise.finally(() => {
+        panel.removeEventListener('animationend', onOpeningComplete);
+        panel.removeEventListener('animationcancel', onOpeningComplete);
+      });
+    }, pauseOpening);
+    expect(outcome).toBe('animationend');
     await expect(animatedPanel).not.toHaveClass(/ant-zoom-enter-active/);
     // Allow the focus trap's scheduled render to run before checking focus.
     await page.evaluate(() => {
