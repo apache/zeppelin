@@ -1137,10 +1137,6 @@ public class NotebookService {
         try {
           Note resultNote = notebook.setNoteRevision(noteId, note.getPath(), revisionId,
               context.getAutheInfo());
-          if (resultNote == null) {
-            throw new IOException(
-                "Revision " + revisionId + " of note " + noteId + " not found");
-          }
           schedulerService.refreshCron(noteId);
           callback.onSuccess(resultNote, context);
         } catch (Exception e) {

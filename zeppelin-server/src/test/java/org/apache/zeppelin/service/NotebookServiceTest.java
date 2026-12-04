@@ -29,6 +29,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -556,7 +557,7 @@ class NotebookServiceTest {
     String noteId = notebookService.createNote(
         "/revision/missing", "test", true, context, callback);
     Notebook notebookSpy = spy(notebook);
-    doReturn(null).when(notebookSpy).setNoteRevision(
+    doThrow(new IOException("missing revision")).when(notebookSpy).setNoteRevision(
         eq(noteId), eq("/revision/missing"), eq("missing-revision"),
         any(AuthenticationInfo.class));
     SchedulerService schedulerService = mock(SchedulerService.class);
