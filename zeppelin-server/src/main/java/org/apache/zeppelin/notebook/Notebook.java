@@ -434,13 +434,26 @@ public class Notebook {
   }
 
   private void removeNote(Note note, AuthenticationInfo subject) throws IOException {
+    removeNote(note, subject, null);
+  }
+
+  private void removeNote(Note note, AuthenticationInfo subject,
+                          String interpreterGroupId) throws IOException {
     LOGGER.info("Remove note: {}", note.getId());
     // Set Remove to true to cancel saving this note
+    boolean wasRemoved = note.isRemoved();
     note.setRemoved(true);
-    noteManager.removeNote(note.getId(), subject);
+    try {
+      noteManager.removeNote(note.getId(), subject);
+    } catch (IOException e) {
+      // The repository-first deletion keeps this exact note reachable for retry. Restore its
+      // previous state so later edits are not silently discarded after a transient failure.
+      note.setRemoved(wasRemoved);
+      throw e;
+    }
     authorizationService.removeNoteAuth(note.getId());
 
-    fireNoteRemoveEvent(note, subject);
+    fireNoteRemoveEvent(note, subject, interpreterGroupId);
     if (zConf.isEventBusEnabled()) {
       eventBus.post(new NoteRemovedEvent(note, subject));
     }
@@ -463,6 +476,25 @@ public class Notebook {
       note -> {
         if (note != null) {
           removeNote(note, subject);
+        }
+        return null;
+    });
+  }
+
+  /**
+   * Removes a session backing note using its authoritative interpreter group id.
+   *
+   * @param noteId the backing note id
+   * @param subject the immutable session owner
+   * @param interpreterGroupId the exact group owned by the session lifecycle
+   * @throws IOException when the note cannot be removed from NotebookRepo
+   */
+  public void removeNote(String noteId, AuthenticationInfo subject,
+                         String interpreterGroupId) throws IOException {
+    processNote(noteId,
+      note -> {
+        if (note != null) {
+          removeNote(note, subject, interpreterGroupId);
         }
         return null;
     });
@@ -859,8 +891,13 @@ public class Notebook {
 
 
   private void fireNoteRemoveEvent(Note note, AuthenticationInfo subject) {
+    fireNoteRemoveEvent(note, subject, null);
+  }
+
+  private void fireNoteRemoveEvent(Note note, AuthenticationInfo subject,
+                                   String interpreterGroupId) {
     for (NoteEventListener listener : noteEventListeners) {
-      listener.onNoteRemove(note, subject);
+      listener.onNoteRemove(note, subject, interpreterGroupId);
     }
   }
 

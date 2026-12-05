@@ -18,14 +18,13 @@
 
 package org.apache.zeppelin.service;
 
+import org.apache.commons.lang3.StringUtils;
+import org.apache.zeppelin.common.SessionInfo;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
-import org.apache.zeppelin.interpreter.InterpreterGroup;
 import org.apache.zeppelin.interpreter.InterpreterSettingManager;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
-import org.apache.zeppelin.notebook.Note;
 import org.apache.zeppelin.notebook.Notebook;
-import org.apache.zeppelin.common.SessionInfo;
 import org.apache.zeppelin.scheduler.ExecutorFactory;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.slf4j.Logger;
@@ -33,26 +32,24 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- *
- * Service class of SessionManager.
+ * Manages ZSessions and their backing notes.
  */
 public class SessionManagerService {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(SessionManagerService.class);
   private static final int RETRY = 3;
 
-  private final Map<String, SessionInfo> sessions = new ConcurrentHashMap<>();
+  private final Map<String, Session> sessions = new ConcurrentHashMap<>();
   private final InterpreterSettingManager interpreterSettingManager;
   private final Notebook notebook;
-  private final ScheduledExecutorService sessionCheckerExecutor;
   private final ZeppelinConfiguration zConf;
 
   public SessionManagerService(Notebook notebook,
@@ -60,181 +57,234 @@ public class SessionManagerService {
     this.notebook = notebook;
     this.interpreterSettingManager = interpreterSettingManager;
     this.zConf = zConf;
-    this.sessionCheckerExecutor = ExecutorFactory.singleton().createOrGetScheduled("Session-Checker-Executor", 1);
+    ScheduledExecutorService sessionCheckerExecutor =
+        ExecutorFactory.singleton().createOrGetScheduled("Session-Checker-Executor", 1);
     int sessionCheckerInterval =
         zConf.getInt(ZeppelinConfiguration.ConfVars.ZEPPELIN_SESSION_CHECK_INTERVAL);
-    this.sessionCheckerExecutor.scheduleAtFixedRate(() -> {
-      LOGGER.info("Start session check task");
-      Iterator<Map.Entry<String, SessionInfo>> iter = sessions.entrySet().iterator();
-      while(iter.hasNext()) {
-        Map.Entry<String, SessionInfo> entry = iter.next();
-        SessionInfo sessionInfo = null;
+    sessionCheckerExecutor.scheduleAtFixedRate(this::checkSessions,
+        sessionCheckerInterval, sessionCheckerInterval, TimeUnit.MILLISECONDS);
+  }
+
+  void checkSessions() {
+    for (Session session : sessions.values()) {
+      String sessionId = session.info.getSessionId();
+      synchronized (session) {
+        if (sessions.get(sessionId) != session) {
+          continue;
+        }
         try {
-          sessionInfo = getSessionInfo(entry.getKey());
-          if (sessionInfo != null && sessionInfo.getState().equalsIgnoreCase("Stopped")) {
-            LOGGER.info("Session {} has been stopped, remove it and its associated note", entry.getKey());
-            try {
-              notebook.removeNote(sessionInfo.getNoteId(), AuthenticationInfo.ANONYMOUS);
-            } catch (IOException e) {
-              LOGGER.warn("Fail to remove session note: " + sessionInfo.getNoteId(), e);
-            }
-            iter.remove();
+          updateSessionState(session);
+          if (SessionState.STOPPED.name().equals(session.info.getState())) {
+            LOGGER.info("Session {} has stopped, removing its session note", sessionId);
+            removeSession(session);
           }
         } catch (Exception e) {
-          LOGGER.warn("Fail to check session for session: " + entry.getKey(), e);
+          LOGGER.warn("Failed to check or clean up session {}", sessionId, e);
         }
       }
-    }, sessionCheckerInterval, sessionCheckerInterval, TimeUnit.MILLISECONDS);
+    }
   }
 
   /**
-   * Create a new session, including allocate new session Id and create dedicated note for this session.
-   *
-   * @param interpreter
-   * @return
-   * @throws Exception
+   * Create a session and its backing note for the caller.
    */
-  public synchronized SessionInfo createSession(String interpreter) throws Exception {
-    String sessionId = null;
-    int i = 0;
-    while (i < RETRY) {
-      sessionId = interpreter + "_" + System.currentTimeMillis();
-       if (sessions.containsKey(sessionId)) {
-         try {
-           Thread.sleep(1);
-         } catch (InterruptedException e) {
-           LOGGER.error("Interrupted", e);
-         }
-       } else {
-         break;
-       }
-    }
+  public SessionInfo createSession(String interpreter) throws Exception {
+    return createSession(interpreter, AuthenticationInfo.ANONYMOUS);
+  }
 
-    if (sessionId == null) {
-      throw new Exception("Unable to generate session id");
+  public synchronized SessionInfo createSession(String interpreter, AuthenticationInfo subject)
+      throws IOException, InterruptedException {
+    String owner = Objects.requireNonNull(subject.getUser());
+    String interpreterSettingName = resolveInterpreterSettingName(interpreter);
+    for (int attempt = 0; attempt < RETRY; attempt++) {
+      String sessionId = interpreter + "_" + System.currentTimeMillis();
+      if (!sessions.containsKey(sessionId)) {
+        String noteId = notebook.createNote(buildNotePath(interpreter, sessionId), subject);
+        SessionInfo sessionInfo = new SessionInfo(sessionId, noteId, interpreter);
+        sessions.put(sessionId,
+            new Session(owner, interpreterSettingName, sessionId, sessionInfo));
+        return snapshot(sessionInfo);
+      }
+      Thread.sleep(1);
     }
-
-    String sessionNoteId = notebook.createNote(buildNotePath(interpreter, sessionId), AuthenticationInfo.ANONYMOUS);
-    SessionInfo sessionInfo = new SessionInfo(sessionId, sessionNoteId, interpreter);
-    sessions.put(sessionId, sessionInfo);
-    return sessionInfo;
+    throw new IOException("Unable to generate session id");
   }
 
   private String buildNotePath(String interpreter, String sessionId) {
     return "/_ZSession/" + interpreter + "/" + sessionId;
   }
 
-  /**
-   * Remove and stop this session.
-   * 1. Stop associated interpreter process (InterpreterGroup)
-   * 2. Remove associated session note
-   *
-   * @param sessionId
-   */
-  public void stopSession(String sessionId) throws Exception {
-    SessionInfo sessionInfo = this.sessions.remove(sessionId);
-    if (sessionInfo == null) {
-      throw new Exception("No such session: " + sessionId);
-    }
-    // stop the associated interpreter process
-    ManagedInterpreterGroup interpreterGroup = this.interpreterSettingManager.getInterpreterGroupById(sessionId);
-    if (interpreterGroup == null) {
-      LOGGER.info("No interpreterGroup for session: {}", sessionId);
-      return;
-    }
-    interpreterGroup.getInterpreterSetting().closeInterpreters(sessionId);
-
-    // remove associated session note
-    notebook.removeNote(sessionInfo.getNoteId(), AuthenticationInfo.ANONYMOUS);
-  }
-
-  /**
-   * Get the sessionInfo.
-   * It method will also update its state if there's an associated interpreter process.
-   *
-   * @param sessionId
-   * @return
-   * @throws Exception
-   */
-  public SessionInfo getSessionInfo(String sessionId) throws Exception {
-    SessionInfo sessionInfo = sessions.get(sessionId);
-    if (sessionInfo == null) {
-      LOGGER.warn("No such session: {}", sessionId);
+  private String resolveInterpreterSettingName(String interpreter) {
+    if (interpreter == null) {
       return null;
     }
-    ManagedInterpreterGroup interpreterGroup = this.interpreterSettingManager.getInterpreterGroupById(sessionId);
+    String[] interpreterNameParts = interpreter.split("\\.", -1);
+    if (interpreterNameParts.length == 2
+        && StringUtils.isNoneBlank(interpreterNameParts)) {
+      return interpreterNameParts[0];
+    }
+    return interpreter;
+  }
+
+  /**
+   * Stop a session the caller may manage and remove its backing note.
+   */
+  public void stopSession(String sessionId) throws Exception {
+    if (!stopSession(sessionId, AuthenticationInfo.ANONYMOUS)) {
+      throw new Exception("No such session: " + sessionId);
+    }
+  }
+
+  public boolean stopSession(String sessionId, AuthenticationInfo subject) throws IOException {
+    Session session = getManageableSession(sessionId, subject);
+    if (session == null) {
+      return false;
+    }
+
+    synchronized (session) {
+      if (sessions.get(sessionId) != session) {
+        return false;
+      }
+      removeSession(session);
+      return true;
+    }
+  }
+
+  private void removeSession(Session session) throws IOException {
+    if (!session.interpreterGroupClosed) {
+      if (!session.interpreterGroupResolved) {
+        session.interpreterGroup = interpreterSettingManager.getInterpreterGroupById(
+            session.interpreterSettingName, session.interpreterGroupId);
+        session.interpreterGroupResolved = true;
+      }
+      if (session.interpreterGroup != null) {
+        session.interpreterGroup.close();
+      }
+      // Notebook removal may fail and be retried. Do not resolve the id again on that retry:
+      // another group may have legitimately reused it after the original group was closed.
+      session.interpreterGroupClosed = true;
+    }
+    notebook.removeNote(session.info.getNoteId(), new AuthenticationInfo(session.owner),
+        session.interpreterGroupId);
+    sessions.remove(session.info.getSessionId(), session);
+  }
+
+  private Session getManageableSession(String sessionId, AuthenticationInfo subject) {
+    Session session = sessions.get(sessionId);
+    return session != null && canManage(session, subject) ? session : null;
+  }
+
+  private boolean canManage(Session session, AuthenticationInfo subject) {
+    if (subject == null) {
+      return false;
+    }
+    if (session.owner.equals(subject.getUser())) {
+      return true;
+    }
+    String adminRole = zConf.getString(ZeppelinConfiguration.ConfVars.ZEPPELIN_OWNER_ROLE);
+    return StringUtils.isNotBlank(adminRole)
+        && subject.getUsersAndRoles().contains(adminRole);
+  }
+
+  /**
+   * Get and refresh a session the caller may manage.
+   */
+  public SessionInfo getSessionInfo(String sessionId) throws Exception {
+    return getSessionInfo(sessionId, AuthenticationInfo.ANONYMOUS);
+  }
+
+  public SessionInfo getSessionInfo(String sessionId, AuthenticationInfo subject) {
+    Session session = getManageableSession(sessionId, subject);
+    return session == null ? null : getCurrentSessionInfo(session);
+  }
+
+  private SessionInfo getCurrentSessionInfo(Session session) {
+    synchronized (session) {
+      if (sessions.get(session.info.getSessionId()) != session) {
+        return null;
+      }
+      updateSessionState(session);
+      return snapshot(session.info);
+    }
+  }
+
+  private SessionInfo snapshot(SessionInfo sessionInfo) {
+    return new SessionInfo(sessionInfo.getSessionId(), sessionInfo.getNoteId(),
+        sessionInfo.getInterpreter(), sessionInfo.getState(), sessionInfo.getWeburl(),
+        sessionInfo.getStartTime());
+  }
+
+  private void updateSessionState(Session session) {
+    SessionInfo sessionInfo = session.info;
+    ManagedInterpreterGroup interpreterGroup =
+        interpreterSettingManager.getInterpreterGroupById(
+            session.interpreterSettingName, session.interpreterGroupId);
     if (interpreterGroup != null) {
-      RemoteInterpreterProcess remoteInterpreterProcess =
-              interpreterGroup.getRemoteInterpreterProcess();
+      RemoteInterpreterProcess remoteInterpreterProcess = interpreterGroup.getRemoteInterpreterProcess();
       if (remoteInterpreterProcess == null) {
         sessionInfo.setState(SessionState.READY.name());
-      } else {
-        sessionInfo.setStartTime(remoteInterpreterProcess.getStartTime());
-        sessionInfo.setWeburl(interpreterGroup.getWebUrl());
-        if (remoteInterpreterProcess.isRunning()) {
-          sessionInfo.setState(SessionState.RUNNING.name());
-        } else {
-          // if it is running before, but interpreterGroup is not running now, that means the session is stopped.
-          // e.g. InterpreterProcess is terminated for whatever unexpected reason.
-          if (SessionState.RUNNING.name().equalsIgnoreCase(sessionInfo.getState())) {
-            sessionInfo.setState(SessionState.STOPPED.name());
-          }
-        }
+        return;
       }
-    } else {
-      if (SessionState.RUNNING.name().equalsIgnoreCase(sessionInfo.getState())) {
-        // if it is running before, but interpreterGroup is null now, that means the session is stopped.
-        // e.g. InterpreterProcess is killed if it exceed idle timeout threshold.
-        sessionInfo.setState(SessionState.STOPPED.name());
+      sessionInfo.setStartTime(remoteInterpreterProcess.getStartTime());
+      sessionInfo.setWeburl(interpreterGroup.getWebUrl());
+      if (remoteInterpreterProcess.isRunning()) {
+        sessionInfo.setState(SessionState.RUNNING.name());
+        return;
       }
     }
-
-    return sessionInfo;
+    // A previously running process may have exited or exceeded its idle timeout.
+    if (SessionState.RUNNING.name().equals(sessionInfo.getState())) {
+      sessionInfo.setState(SessionState.STOPPED.name());
+    }
   }
 
   /**
-   * Get all sessions.
-   *
-   * @return
-   * @throws Exception
+   * List sessions the caller may manage, optionally filtered by interpreter.
    */
   public List<SessionInfo> listSessions() {
+    return listSessions(null, AuthenticationInfo.ANONYMOUS);
+  }
+
+  public List<SessionInfo> listSessions(String interpreter) {
+    return listSessions(interpreter, AuthenticationInfo.ANONYMOUS);
+  }
+
+  public List<SessionInfo> listSessions(String interpreter, AuthenticationInfo subject) {
     List<SessionInfo> sessionList = new ArrayList<>();
-    for (String sessionId : sessions.keySet()) {
-      SessionInfo session = null;
-      try {
-        session = getSessionInfo(sessionId);
-      } catch (Exception e) {
-        LOGGER.warn("Fail to get sessionInfo for session: " + sessionId, e);
+    for (Session session : sessions.values()) {
+      if (!canManage(session, subject)
+          || (StringUtils.isNotBlank(interpreter)
+              && !interpreter.equals(session.info.getInterpreter()))) {
+        continue;
       }
-      if (session != null) {
-        sessionList.add(session);
+      try {
+        SessionInfo sessionInfo = getCurrentSessionInfo(session);
+        if (sessionInfo != null) {
+          sessionList.add(sessionInfo);
+        }
+      } catch (RuntimeException e) {
+        LOGGER.warn("Failed to get information for session {}", session.info.getSessionId(), e);
       }
     }
     return sessionList;
   }
 
-  /**
-   * Get all sessions for provided interpreter.
-   *
-   * @param interpreter
-   * @return
-   * @throws Exception
-   */
-  public List<SessionInfo> listSessions(String interpreter) {
-    List<SessionInfo> sessionList = new ArrayList<>();
-    for (String sessionId : sessions.keySet()) {
-      SessionInfo status = null;
-      try {
-        status = getSessionInfo(sessionId);
-      } catch (Exception e) {
-        LOGGER.warn("Fail to get sessionInfo for session: " + sessionId, e);
-      }
-      if (status != null && interpreter.equals(status.getInterpreter())) {
-        sessionList.add(status);
-      }
+  private static class Session {
+    private final String owner;
+    private final String interpreterSettingName;
+    private final String interpreterGroupId;
+    private final SessionInfo info;
+    private boolean interpreterGroupResolved;
+    private ManagedInterpreterGroup interpreterGroup;
+    private boolean interpreterGroupClosed;
+
+    private Session(String owner, String interpreterSettingName, String interpreterGroupId,
+                    SessionInfo info) {
+      this.owner = owner;
+      this.interpreterSettingName = interpreterSettingName;
+      this.interpreterGroupId = interpreterGroupId;
+      this.info = info;
     }
-    return sessionList;
   }
 
   enum SessionState {

@@ -76,7 +76,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
@@ -509,6 +512,51 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
       LOGGER.info("--------------- Finish Test testRemoveNote ---------------");
     } catch (Exception e) {
       e.printStackTrace();
+    }
+  }
+
+  @Test
+  void failedRemoveRestoresNoteForLaterPersistence() throws Exception {
+    FailOnceRemoveVFSNotebookRepo repo = new FailOnceRemoveVFSNotebookRepo();
+    repo.init(zConf, noteParser);
+    NoteManager retryNoteManager = new NoteManager(repo, zConf);
+    AuthorizationService retryAuthorizationService =
+        new AuthorizationService(retryNoteManager, zConf, storage);
+    Notebook retryNotebook = new Notebook(zConf, retryAuthorizationService, repo,
+        retryNoteManager, interpreterFactory, interpreterSettingManager, credentials,
+        new ZeppelinEventBus());
+    String noteId = retryNotebook.createNote("remove-failure", anonymous);
+    Note note = retryNotebook.processNote(noteId, current -> current);
+    Paragraph paragraph = note.addNewParagraph(anonymous);
+    paragraph.setText("before failed remove");
+    retryNotebook.saveNote(note, anonymous);
+
+    assertThrows(IOException.class, () -> retryNotebook.removeNote(noteId, anonymous));
+
+    assertFalse(note.isRemoved());
+    assertSame(note, retryNotebook.processNote(noteId, current -> current));
+    paragraph.setText("after failed remove");
+    retryNotebook.saveNote(note, anonymous);
+    Note persisted = repo.get(noteId, note.getPath(), anonymous);
+    assertNotNull(persisted);
+    assertNotSame(note, persisted);
+    assertEquals("after failed remove", persisted.getParagraph(paragraph.getId()).getText());
+
+    retryNotebook.removeNote(noteId, anonymous);
+    assertFalse(retryNotebook.containsNoteById(noteId));
+  }
+
+  private static class FailOnceRemoveVFSNotebookRepo extends VFSNotebookRepo {
+    private boolean failNextRemove = true;
+
+    @Override
+    public void remove(String noteId, String notePath, AuthenticationInfo subject)
+        throws IOException {
+      if (failNextRemove) {
+        failNextRemove = false;
+        throw new IOException("Injected remove failure");
+      }
+      super.remove(noteId, notePath, subject);
     }
   }
 
