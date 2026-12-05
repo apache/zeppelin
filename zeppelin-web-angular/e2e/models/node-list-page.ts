@@ -12,6 +12,8 @@
 
 import { Locator, Page } from '@playwright/test';
 import { BasePage } from './base-page';
+import { NoteCreateModal } from './note-create-modal';
+import { NoteImportModal } from './note-import-modal';
 
 export class NodeListPage extends BasePage {
   readonly nodeListContainer: Locator;
@@ -21,6 +23,8 @@ export class NodeListPage extends BasePage {
   readonly treeView: Locator;
   readonly notes: Locator;
   readonly trashFolder: Locator;
+  private readonly noteCreateModal: NoteCreateModal;
+  private readonly noteImportModal: NoteImportModal;
 
   constructor(page: Page) {
     super(page);
@@ -31,14 +35,18 @@ export class NodeListPage extends BasePage {
     this.treeView = page.locator('zeppelin-node-list nz-tree');
     this.notes = page.locator('nz-tree-node').filter({ has: page.locator('.ant-tree-node-content-wrapper .file') });
     this.trashFolder = page.locator('nz-tree-node').filter({ hasText: '~Trash' });
+    this.noteCreateModal = new NoteCreateModal(page);
+    this.noteImportModal = new NoteImportModal(page);
   }
 
   async clickImportNote(): Promise<void> {
     await this.importNoteButton.click();
+    await this.waitForDialogFocus(this.noteImportModal.importAsInput);
   }
 
   async clickCreateNewNote(): Promise<void> {
     await this.createNewNoteButton.click();
+    await this.waitForDialogFocus(this.noteCreateModal.noteNameInput);
   }
 
   noteLinkByName(noteName: string): Locator {

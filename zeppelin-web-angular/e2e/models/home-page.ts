@@ -12,6 +12,7 @@
 
 import { expect, Locator, Page } from '@playwright/test';
 import { BasePage } from './base-page';
+import { NoteImportModal } from './note-import-modal';
 
 export class HomePage extends BasePage {
   readonly notebookSection: Locator;
@@ -42,6 +43,8 @@ export class HomePage extends BasePage {
   private readonly createNoteModal: Locator;
   private readonly createNoteButton: Locator;
   private readonly notebookNameInput: Locator;
+  private readonly noteImportModal: NoteImportModal;
+  readonly renameNoteInput: Locator;
 
   constructor(page: Page) {
     super(page);
@@ -62,6 +65,8 @@ export class HomePage extends BasePage {
     this.createNoteModal = page.locator('div.ant-modal-content');
     this.createNoteButton = this.createNoteModal.locator('button', { hasText: 'Create' });
     this.notebookNameInput = this.createNoteModal.locator('input[name="noteName"]');
+    this.noteImportModal = new NoteImportModal(page);
+    this.renameNoteInput = page.locator('zeppelin-note-rename').getByPlaceholder('Insert New Name', { exact: true });
 
     this.externalLinks = {
       documentation: page.locator('a[href*="zeppelin.apache.org/docs"]'),
@@ -105,6 +110,7 @@ export class HomePage extends BasePage {
   async clickCreateNewNote(): Promise<void> {
     await this.nodeList.createNewNoteLink.click({ timeout: 15000 });
     await this.createNoteModal.waitFor({ state: 'visible' });
+    await this.waitForDialogFocus(this.notebookNameInput);
   }
 
   async createNote(notebookName: string): Promise<void> {
@@ -129,6 +135,7 @@ export class HomePage extends BasePage {
 
   async clickImportNote(): Promise<void> {
     await this.nodeList.importNoteLink.click({ timeout: 15000 });
+    await this.waitForDialogFocus(this.noteImportModal.importAsInput);
   }
 
   async filterNotes(searchTerm: string): Promise<void> {

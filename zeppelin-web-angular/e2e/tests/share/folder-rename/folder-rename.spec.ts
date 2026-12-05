@@ -58,6 +58,17 @@ test.describe.serial('Folder Rename', () => {
     await expect(folderRenamePage.renameModal).toBeVisible({ timeout: 10000 });
   });
 
+  test('Given rename modal is opening, When it finishes opening, Then the new name field should have focus', async ({
+    page
+  }) => {
+    await folderRenamePage.hoverOverFolder(testFolderName);
+    await folderRenamePage.clickRenameMenuItem(testFolderName);
+    await expect(folderRenamePage.renameInput).toBeFocused();
+    const initial = await folderRenamePage.renameInput.inputValue();
+    await page.keyboard.type('-typed');
+    await expect(folderRenamePage.renameInput).toHaveValue(`${initial}-typed`);
+  });
+
   test('Given rename modal is open, When checking modal content, Then input field should be displayed', async () => {
     await folderRenamePage.hoverOverFolder(testFolderName);
     await folderRenamePage.clickRenameMenuItem(testFolderName);

@@ -14,6 +14,7 @@
 
 import { readFile } from 'node:fs/promises';
 import { Download, expect, test } from '@playwright/test';
+import { NoteCreateModal } from '../../../models/note-create-modal';
 import { NotebookActionBarPage } from '../../../models/notebook-action-bar-page';
 import { deleteNote } from '../../../models/notebook-core-read-page.util';
 import {
@@ -179,6 +180,17 @@ test.describe('Notebook Action Bar Functionality', () => {
     await expect(actionBarPage.exportButton).toBeEnabled();
     await expect(actionBarPage.reloadButton).toBeVisible();
     await expect(actionBarPage.reloadButton).toBeEnabled();
+  });
+
+  test('Given the clone dialog is opening, When it finishes opening, Then the note name field should have focus', async ({
+    page
+  }) => {
+    await actionBarPage.cloneButton.click();
+    const noteNameInput = new NoteCreateModal(page).noteNameInput;
+    await expect(noteNameInput).toBeFocused();
+    const initial = await noteNameInput.inputValue();
+    await page.keyboard.type('-typed');
+    await expect(noteNameInput).toHaveValue(`${initial}-typed`);
   });
 
   test('downloads converted ipynb once per click after SPA reopen and preserves zpln export', async ({ page }) => {

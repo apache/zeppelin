@@ -14,7 +14,13 @@
   <nz-form-item>
     <nz-form-label>Import As</nz-form-label>
     <nz-form-control>
-      <input nz-input [(ngModel)]="noteImportName" placeholder="Insert Note Name" name="noteImportName" />
+      <input
+        nz-input
+        [(ngModel)]="noteImportName"
+        cdkFocusInitial
+        placeholder="Insert Note Name"
+        name="noteImportName"
+      />
     </nz-form-control>
   </nz-form-item>
 </form>
