@@ -84,7 +84,7 @@ describe('Controller: Interpreter', function() {
     $httpBackend.flush();
 
     $httpBackend.expectPUT('/interpreter/restart/test-setting')
-      .respond(200, {status: 'OK', body: setting});
+      .respond(200, {status: 'OK'});
     scope.restartInterpreterSetting('test-setting');
     $httpBackend.flush();
     expect(scope.interpreterSettings).toEqual([setting]);

@@ -469,9 +469,7 @@ function InterpreterCtrl($rootScope, $scope, $http, baseUrlSrv, ngToast, $timeou
       callback: function(result) {
         if (result) {
           $http.put(baseUrlSrv.getRestApiBase() + '/interpreter/restart/' + settingId)
-            .then(function(res) {
-              let index = _.findIndex($scope.interpreterSettings, {'id': settingId});
-              $scope.interpreterSettings[index] = res.data.body;
+            .then(function() {
               ngToast.info('Interpreter stopped. Will be lazily started on next run.');
             }).catch(function(res) {
               let errorMsg = (res.data !== null) ? res.data.message : 'Could not connect to server.';

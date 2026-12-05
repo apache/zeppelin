@@ -364,7 +364,7 @@ class InterpreterRestApiTest extends AbstractTestRestApi {
           CloseableHttpResponse put = httpPut("/interpreter/setting/restart/" + setting.getId(),
               request.toString());
           assertThat("test interpreter restart:", put, isAllowed());
-          assertSettingResponse(put, setting.getId());
+          assertRestartResponse(put);
           put.close();
           break;
         }
@@ -496,7 +496,7 @@ class InterpreterRestApiTest extends AbstractTestRestApi {
     try (CloseableHttpResponse put =
         httpPut("/interpreter/restart/" + setting.getId(), "")) {
       assertThat("global interpreter restart:", put, isAllowed());
-      assertSettingResponse(put, setting.getId());
+      assertRestartResponse(put);
     }
   }
 
@@ -529,12 +529,11 @@ class InterpreterRestApiTest extends AbstractTestRestApi {
     return response.getAsJsonObject("body");
   }
 
-  private void assertSettingResponse(CloseableHttpResponse response, String settingId)
-      throws IOException {
+  private void assertRestartResponse(CloseableHttpResponse response) throws IOException {
     String rawResponse = EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
     JsonObject json = gson.fromJson(rawResponse, JsonObject.class);
+    assertEquals(1, json.entrySet().size());
     assertEquals("OK", json.get("status").getAsString());
-    assertEquals(settingId, json.getAsJsonObject("body").get("id").getAsString());
   }
 
   private JsonArray getArrayBodyFieldFromResponse(String rawResponse) {

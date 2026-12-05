@@ -262,7 +262,7 @@ public class InterpreterRestApi extends AbstractRestApi {
           }
         }
         LOGGER.info("Restart interpreterSetting {}, note={}, user={}", settingId, noteId, user);
-        return new JsonResponse<>(Status.OK, "", setting).build();
+        return new JsonResponse<>(Status.OK).build();
       });
     } catch (IOException e) {
       LOGGER.error("Unable to restart interpreter setting {}", settingId, e);
@@ -288,7 +288,7 @@ public class InterpreterRestApi extends AbstractRestApi {
     synchronized (setting) {
       setting.close();
     }
-    return new JsonResponse<>(Status.OK, "", setting).build();
+    return new JsonResponse<>(Status.OK).build();
   }
 
   /**
