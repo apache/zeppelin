@@ -189,11 +189,13 @@ function NotebookCtrl($scope, $route, $routeParams, $location, $rootScope,
     noteVarShareService.clear();
     initializeRevisionSupported();
     if ($routeParams.revisionId) {
-      websocketMsgSrv.getNoteByRevision($routeParams.noteId, $routeParams.revisionId);
+      const requestGroupId = websocketMsgSrv.getNoteByRevision(
+        $routeParams.noteId, $routeParams.revisionId);
+      websocketMsgSrv.listRevisionHistory($routeParams.noteId, requestGroupId);
     } else {
-      websocketMsgSrv.getNote($routeParams.noteId);
+      const requestGroupId = websocketMsgSrv.getNote($routeParams.noteId);
+      websocketMsgSrv.listRevisionHistory($routeParams.noteId, requestGroupId);
     }
-    websocketMsgSrv.listRevisionHistory($routeParams.noteId);
     let currentRoute = $route.current;
     if (currentRoute) {
       setTimeout(

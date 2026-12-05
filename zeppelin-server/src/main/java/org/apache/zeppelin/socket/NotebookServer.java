@@ -153,7 +153,8 @@ public class NotebookServer implements AngularObjectRegistryListener,
   // Read requests whose direct reply and failures carry the request msgId back to the sender.
   // Broadcasts of the same ops stay uncorrelated.
   private static final Set<OP> MSG_ID_CORRELATED_READS = Collections.unmodifiableSet(
-      new HashSet<>(Arrays.asList(OP.GET_NOTE, OP.RELOAD_NOTE, OP.NOTE_REVISION)));
+      new HashSet<>(Arrays.asList(
+          OP.GET_NOTE, OP.RELOAD_NOTE, OP.NOTE_REVISION, OP.LIST_REVISION_HISTORY)));
 
   private final ExecutorService executorService = Executors.newFixedThreadPool(10);
 
@@ -928,7 +929,8 @@ public class NotebookServer implements AngularObjectRegistryListener,
       return;
     }
     getNotebookService().getNote(noteId, context,
-        new WebSocketServiceCallback<Note>(conn, fromMessage.msgId) {
+        new WebSocketServiceCallback<Note>(
+            conn, fromMessage.msgId, OP.GET_NOTE, noteId, fromMessage.msgId) {
           @Override
           public void onSuccess(Note note, ServiceContext context)
               throws IOException {
@@ -1768,13 +1770,24 @@ public class NotebookServer implements AngularObjectRegistryListener,
   private void listRevisionHistory(NotebookSocket conn,
                                    ServiceContext context,
                                    Message fromMessage) throws IOException {
-    String noteId = (String) fromMessage.get("noteId");
+    Object noteIdValue = fromMessage.get("noteId");
+    if (!(noteIdValue instanceof String) || StringUtils.isBlank((String) noteIdValue)) {
+      throw new IllegalArgumentException("noteId is required");
+    }
+    String noteId = ((String) noteIdValue).trim();
+    Object requestGroupValue = fromMessage.get("requestGroupId");
+    String requestGroupId =
+        requestGroupValue instanceof String
+            ? StringUtils.trimToNull((String) requestGroupValue)
+            : null;
     getNotebookService().listRevisionHistory(noteId, context,
-        new WebSocketServiceCallback<List<Revision>>(conn) {
+        new WebSocketServiceCallback<List<Revision>>(
+            conn, fromMessage.msgId, OP.LIST_REVISION_HISTORY, noteId, requestGroupId) {
           @Override
           public void onSuccess(List<Revision> revisions, ServiceContext context) throws IOException {
             super.onSuccess(revisions, context);
             conn.send(serializeMessage(new Message(OP.LIST_REVISION_HISTORY)
+                .withMsgId(fromMessage.msgId)
                 .put("noteId", noteId)
                 .put("revisionList", revisions)));
           }
@@ -1807,7 +1820,8 @@ public class NotebookServer implements AngularObjectRegistryListener,
     String noteId = (String) fromMessage.get("noteId");
     String revisionId = (String) fromMessage.get("revisionId");
     getNotebookService().getNotebyRevision(noteId, revisionId, context,
-        new WebSocketServiceCallback<Note>(conn, fromMessage.msgId) {
+        new WebSocketServiceCallback<Note>(
+            conn, fromMessage.msgId, OP.NOTE_REVISION, noteId, fromMessage.msgId) {
           @Override
           public void onSuccess(Note note, ServiceContext context) throws IOException {
             super.onSuccess(note, context);
@@ -2470,6 +2484,9 @@ public class NotebookServer implements AngularObjectRegistryListener,
 
     private final NotebookSocket conn;
     private final String msgId;
+    private final OP requestOp;
+    private final String noteId;
+    private final String requestGroupId;
 
     WebSocketServiceCallback(NotebookSocket conn) {
       this(conn, MSG_ID_NOT_DEFINED);
@@ -2477,8 +2494,16 @@ public class NotebookServer implements AngularObjectRegistryListener,
 
     // msgId of the request this callback answers; failures are sent back with it.
     WebSocketServiceCallback(NotebookSocket conn, String msgId) {
+      this(conn, msgId, null, null, null);
+    }
+
+    WebSocketServiceCallback(
+        NotebookSocket conn, String msgId, OP requestOp, String noteId, String requestGroupId) {
       this.conn = conn;
       this.msgId = msgId;
+      this.requestOp = requestOp;
+      this.noteId = StringUtils.trimToNull(noteId);
+      this.requestGroupId = StringUtils.trimToNull(requestGroupId);
     }
 
     @Override
@@ -2489,9 +2514,21 @@ public class NotebookServer implements AngularObjectRegistryListener,
         }.getType();
         Map<String, String> jsonObject =
             gson.fromJson(((ForbiddenException) ex).getResponse().getEntity().toString(), type);
-        conn.send(serializeMessage(new Message(OP.AUTH_INFO)
+        Message response = new Message(OP.AUTH_INFO)
             .withMsgId(msgId)
-            .put("info", jsonObject.get("message"))));
+            .put("info", jsonObject.get("message"));
+        if (requestOp == OP.GET_NOTE
+            || requestOp == OP.NOTE_REVISION
+            || requestOp == OP.LIST_REVISION_HISTORY) {
+          response.put("requestOp", requestOp.name());
+          if (noteId != null) {
+            response.put("noteId", noteId);
+          }
+          if (requestGroupId != null) {
+            response.put("requestGroupId", requestGroupId);
+          }
+        }
+        conn.send(serializeMessage(response));
       } else {
         String message = ex.getMessage();
         if (ex.getCause() != null) {

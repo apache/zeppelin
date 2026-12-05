@@ -462,10 +462,11 @@ export class Message {
     });
   }
 
-  listRevisionHistory(noteId: string): void {
-    this.send<OP.LIST_REVISION_HISTORY>(OP.LIST_REVISION_HISTORY, {
-      noteId
-    });
+  listRevisionHistory(noteId: string, requestGroupId?: string): void {
+    this.send<OP.LIST_REVISION_HISTORY>(
+      OP.LIST_REVISION_HISTORY,
+      requestGroupId ? { noteId, requestGroupId } : { noteId }
+    );
   }
 
   noteRevision(noteId: string, revisionId: string): string {

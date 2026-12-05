@@ -13,6 +13,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { MessageInterceptor } from '@zeppelin/interfaces';
+import { Message } from '@zeppelin/sdk';
 import { BaseUrlService } from './base-url.service';
 import { MessageService } from './message.service';
 import { TicketService } from './ticket.service';
@@ -24,6 +25,20 @@ const connectedMessageService = (): MessageService => {
 };
 
 describe('MessageService local add focus', () => {
+  it('notifies the interceptor before each connection attempt', () => {
+    const connected = vi.fn();
+    const interceptor: MessageInterceptor = { connected, received: message => message };
+    const baseConnect = vi.spyOn(Message.prototype, 'connect').mockImplementation(() => undefined);
+    const service = new MessageService({} as BaseUrlService, {} as TicketService, interceptor);
+
+    service.connect();
+    service.connect();
+
+    expect(connected).toHaveBeenCalledTimes(2);
+    expect(baseConnect).toHaveBeenCalledTimes(2);
+    baseConnect.mockRestore();
+  });
+
   it.each([
     ['insertParagraph', (service: MessageService) => service.insertParagraph(0)],
     ['copyParagraph', (service: MessageService) => service.copyParagraph(1, undefined, 'text', {}, {})]

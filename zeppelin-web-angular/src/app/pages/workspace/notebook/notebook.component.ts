@@ -540,12 +540,13 @@ export class NotebookComponent extends MessageListenersManager implements OnInit
           throw new Error('Route parameter `noteId` is required.');
         }
         if (revisionId) {
-          this.messageService.noteRevision(noteId, revisionId);
+          const requestGroupId = this.messageService.noteRevision(noteId, revisionId);
+          this.messageService.listRevisionHistory(noteId, requestGroupId);
         } else {
-          this.messageService.getNote(noteId);
+          const requestGroupId = this.messageService.getNote(noteId);
+          this.messageService.listRevisionHistory(noteId, requestGroupId);
         }
         this.cdr.markForCheck();
-        this.messageService.listRevisionHistory(noteId);
         // TODO(hsuanxyz) scroll to current paragraph
       });
   }
