@@ -91,10 +91,12 @@ public class SessionManagerService {
    * Create a new session, including allocate new session Id and create dedicated note for this session.
    *
    * @param interpreter
+   * @param subject
    * @return
    * @throws Exception
    */
-  public synchronized SessionInfo createSession(String interpreter) throws Exception {
+  public synchronized SessionInfo createSession(String interpreter, AuthenticationInfo subject)
+      throws Exception {
     String sessionId = null;
     int i = 0;
     while (i < RETRY) {
@@ -114,7 +116,7 @@ public class SessionManagerService {
       throw new Exception("Unable to generate session id");
     }
 
-    String sessionNoteId = notebook.createNote(buildNotePath(interpreter, sessionId), AuthenticationInfo.ANONYMOUS);
+    String sessionNoteId = notebook.createNote(buildNotePath(interpreter, sessionId), subject);
     SessionInfo sessionInfo = new SessionInfo(sessionId, sessionNoteId, interpreter);
     sessions.put(sessionId, sessionInfo);
     return sessionInfo;
