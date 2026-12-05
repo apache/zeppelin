@@ -556,10 +556,10 @@ public class NotebookServer implements AngularObjectRegistryListener,
           angularObjectUpdated(conn, context, receivedMessage);
           break;
         case ANGULAR_OBJECT_CLIENT_BIND:
-          angularObjectClientBind(conn, receivedMessage);
+          angularObjectClientBind(conn, context, receivedMessage);
           break;
         case ANGULAR_OBJECT_CLIENT_UNBIND:
-          angularObjectClientUnbind(conn, receivedMessage);
+          angularObjectClientUnbind(conn, context, receivedMessage);
           break;
         case CHECKPOINT_NOTE:
           checkpointNote(conn, context, receivedMessage);
@@ -1511,7 +1511,6 @@ public class NotebookServer implements AngularObjectRegistryListener,
     String interpreterGroupId = (String) fromMessage.get("interpreterGroupId");
     String varName = (String) fromMessage.get("name");
     Object varValue = fromMessage.get("value");
-    String user = fromMessage.principal;
 
     getNotebookService().updateAngularObject(noteId, paragraphId, interpreterGroupId,
         varName, varValue, context,
@@ -1540,7 +1539,18 @@ public class NotebookServer implements AngularObjectRegistryListener,
    * registry given a noteId and a paragraph id.
    * 2. Save AngularObject to note.
    */
-  protected void angularObjectClientBind(NotebookSocket conn, Message fromMessage) throws Exception {
+  protected void angularObjectClientBind(NotebookSocket conn, ServiceContext context,
+                                         Message fromMessage) throws Exception {
+    String noteId = fromMessage.getType("noteId");
+    if (!getNotebookService().checkAngularObjectWritePermission(
+        noteId, context, new WebSocketServiceCallback<>(conn))) {
+      return;
+    }
+    angularObjectClientBind(conn, fromMessage);
+  }
+
+  protected void angularObjectClientBind(NotebookSocket conn, Message fromMessage)
+      throws Exception {
     String noteId = fromMessage.getType("noteId");
     String varName = fromMessage.getType("name");
     Object varValue = fromMessage.get("value");
@@ -1572,10 +1582,21 @@ public class NotebookServer implements AngularObjectRegistryListener,
 
   /**
    * 1. Remove the given Angular variable to the target interpreter(s) angular
-   * registry given a noteId and an optional list of paragraph id(s).
+   * registry given a noteId and a paragraph id.
    * 2. Delete AngularObject from note.
    */
-  protected void angularObjectClientUnbind(NotebookSocket conn, Message fromMessage) throws Exception {
+  protected void angularObjectClientUnbind(NotebookSocket conn, ServiceContext context,
+                                           Message fromMessage) throws Exception {
+    String noteId = fromMessage.getType("noteId");
+    if (!getNotebookService().checkAngularObjectWritePermission(
+        noteId, context, new WebSocketServiceCallback<>(conn))) {
+      return;
+    }
+    angularObjectClientUnbind(conn, fromMessage);
+  }
+
+  protected void angularObjectClientUnbind(NotebookSocket conn, Message fromMessage)
+      throws Exception {
     String noteId = fromMessage.getType("noteId");
     String varName = fromMessage.getType("name");
     String paragraphId = fromMessage.getType("paragraphId");
