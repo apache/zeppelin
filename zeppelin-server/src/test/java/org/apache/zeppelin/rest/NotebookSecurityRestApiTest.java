@@ -17,10 +17,13 @@
 package org.apache.zeppelin.rest;
 
 import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
@@ -28,6 +31,9 @@ import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.util.EntityUtils;
 import org.apache.zeppelin.MiniZeppelinServer;
 import org.apache.zeppelin.notebook.Notebook;
+import org.apache.zeppelin.notebook.Paragraph;
+import org.apache.zeppelin.user.AuthenticationInfo;
+import org.apache.zeppelin.user.SessionProof;
 import org.hamcrest.Matcher;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -40,6 +46,9 @@ import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 
 public class NotebookSecurityRestApiTest extends AbstractTestRestApi {
+  private static final String TERMINAL_CHALLENGE =
+      "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
   Gson gson = new Gson();
 
   private static MiniZeppelinServer zepServer;
@@ -138,6 +147,142 @@ public class NotebookSecurityRestApiTest extends AbstractTestRestApi {
       });
   }
 
+  @Test
+  void testTerminalProofRequiresRunnerPermissionAndMatchesExecutionKey()
+      throws IOException {
+    String noteId = createNoteForUser("terminal_auth", "admin", "password1");
+    String paragraphId = createParagraphForUser(
+        noteId, "admin", "password1", "terminal", "%sh.terminal");
+    String executionProofKey = SessionProof.generateKey();
+    notebook.processNote(noteId, note -> {
+      AuthenticationInfo executionAuth = new AuthenticationInfo("user2");
+      executionAuth.setExecutionProofKey(executionProofKey);
+      setTerminalExecutionAuth(note.getParagraph(paragraphId), executionAuth);
+      return null;
+    });
+    String endpoint = "/notebook/" + noteId + "/paragraph/" + paragraphId +
+        "/terminal-auth";
+
+    String permissions = "{ \"owners\": [\"admin\"], \"readers\": [\"user1\"], " +
+        "\"runners\": [\"user2\", \"user3\"], \"writers\": [] }";
+    try (CloseableHttpResponse put =
+             httpPut("/notebook/" + noteId + "/permissions",
+                 permissions, "admin", "password1")) {
+      assertThat("set note permissions", put, isAllowed());
+    }
+
+    String request = "{\"challenge\":\"" + TERMINAL_CHALLENGE + "\"}";
+    try (CloseableHttpResponse readerResponse =
+             httpPost(endpoint, request, "user1", "password2")) {
+      assertThat("reader must not receive terminal proof", readerResponse, isForbidden());
+    }
+    try (CloseableHttpResponse otherRunnerResponse =
+             httpPost(endpoint, request, "user3", "password4")) {
+      assertThat("another runner must not claim the current user's terminal",
+          otherRunnerResponse, isForbidden());
+    }
+    try (CloseableHttpResponse malformedResponse =
+             httpPost(endpoint, "{not-json", "user2", "password3")) {
+      assertThat("malformed terminal challenge", malformedResponse, isBadRequest());
+    }
+
+    String user2Ticket = getTicketForUser("user2", "password3");
+    try (CloseableHttpResponse runnerResponse =
+             httpPost(endpoint, request, "user2", "password3")) {
+      assertThat("runner can receive terminal proof", runnerResponse, isAllowed());
+      Map<String, Object> response = gson.fromJson(
+          EntityUtils.toString(runnerResponse.getEntity(), StandardCharsets.UTF_8),
+          new TypeToken<Map<String, Object>>() {}.getType());
+      assertEquals(
+          SessionProof.createTerminalProof(
+              executionProofKey, TERMINAL_CHALLENGE, noteId, paragraphId),
+          response.get("body"));
+      assertNotEquals(
+          SessionProof.createTerminalProof(
+              user2Ticket, TERMINAL_CHALLENGE, noteId, paragraphId),
+          response.get("body"),
+          "The browser-visible session ticket must not forge a terminal proof");
+    }
+
+    String revokedPermissions =
+        "{ \"owners\": [\"admin\"], \"readers\": [\"user1\"], " +
+            "\"runners\": [\"user3\"], \"writers\": [] }";
+    try (CloseableHttpResponse put =
+             httpPut("/notebook/" + noteId + "/permissions",
+                 revokedPermissions, "admin", "password1")) {
+      assertThat("remove the executing user from runners", put, isAllowed());
+    }
+    try (CloseableHttpResponse revokedRunnerResponse =
+             httpPost(endpoint, request, "user2", "password3")) {
+      assertThat("a former runner must not receive a new terminal proof",
+          revokedRunnerResponse, isForbidden());
+    }
+
+    deleteNoteForUser(noteId, "admin", "password1");
+  }
+
+  @Test
+  void testTerminalProofUsesExistingPersonalizedExecution() throws IOException {
+    String noteId = createNoteForUser("personalized_terminal_auth", "admin", "password1");
+    String paragraphId = createParagraphForUser(
+        noteId, "admin", "password1", "terminal", "%sh.terminal");
+    String executionProofKey = SessionProof.generateKey();
+    notebook.processNote(noteId, note -> {
+      note.setPersonalizedMode(true);
+      AuthenticationInfo executionAuth = new AuthenticationInfo("user2");
+      executionAuth.setExecutionProofKey(executionProofKey);
+      setTerminalExecutionAuth(note.getParagraph(paragraphId).getUserParagraph("user2"),
+          executionAuth);
+      return null;
+    });
+
+    String permissions = "{ \"owners\": [\"admin\"], \"readers\": [], " +
+        "\"runners\": [\"user2\", \"user3\"], \"writers\": [] }";
+    try (CloseableHttpResponse put =
+             httpPut("/notebook/" + noteId + "/permissions",
+                 permissions, "admin", "password1")) {
+      assertThat("set note permissions", put, isAllowed());
+    }
+
+    String endpoint = "/notebook/" + noteId + "/paragraph/" + paragraphId +
+        "/terminal-auth";
+    String request = "{\"challenge\":\"" + TERMINAL_CHALLENGE + "\"}";
+    try (CloseableHttpResponse nonExecutingRunnerResponse =
+             httpPost(endpoint, request, "user3", "password4")) {
+      assertThat("a non-executing runner must not create a personalized execution",
+          nonExecutingRunnerResponse, isForbidden());
+    }
+    notebook.processNote(noteId, note -> {
+      assertNull(note.getParagraph(paragraphId).getUserParagraphMap().get("user3"));
+      return null;
+    });
+
+    try (CloseableHttpResponse executingRunnerResponse =
+             httpPost(endpoint, request, "user2", "password3")) {
+      assertThat("the personalized execution user can receive a terminal proof",
+          executingRunnerResponse, isAllowed());
+      Map<String, Object> response = gson.fromJson(
+          EntityUtils.toString(executingRunnerResponse.getEntity(), StandardCharsets.UTF_8),
+          new TypeToken<Map<String, Object>>() {}.getType());
+      assertEquals(
+          SessionProof.createTerminalProof(
+              executionProofKey, TERMINAL_CHALLENGE, noteId, paragraphId),
+          response.get("body"));
+    }
+
+    deleteNoteForUser(noteId, "admin", "password1");
+  }
+
+  private void setTerminalExecutionAuth(Paragraph paragraph, AuthenticationInfo auth) {
+    try {
+      Field field = Paragraph.class.getDeclaredField("terminalExecutionAuth");
+      field.setAccessible(true);
+      field.set(paragraph, auth);
+    } catch (ReflectiveOperationException e) {
+      throw new AssertionError(e);
+    }
+  }
+
   private void userTryRemoveNote(String noteId, String user, String pwd,
           Matcher<? super CloseableHttpResponse> m) throws IOException {
     CloseableHttpResponse delete = httpDelete(("/notebook/" + noteId), user, pwd);
@@ -200,11 +345,28 @@ public class NotebookSecurityRestApiTest extends AbstractTestRestApi {
     }
   }
 
-  private void createParagraphForUser(String noteId, String user, String pwd,
+  private String createParagraphForUser(String noteId, String user, String pwd,
           String title, String text) throws IOException {
     String payload = "{\"title\": \"" + title + "\",\"text\": \"" + text + "\"}";
-    CloseableHttpResponse post = httpPost(("/notebook/" + noteId + "/paragraph"), payload, user, pwd);
-    post.close();
+    try (CloseableHttpResponse post =
+             httpPost(("/notebook/" + noteId + "/paragraph"), payload, user, pwd)) {
+      assertThat("create paragraph", post, isAllowed());
+      Map<String, Object> response = gson.fromJson(
+          EntityUtils.toString(post.getEntity(), StandardCharsets.UTF_8),
+          new TypeToken<Map<String, Object>>() {}.getType());
+      return (String) response.get("body");
+    }
+  }
+
+  private String getTicketForUser(String user, String pwd) throws IOException {
+    try (CloseableHttpResponse get = httpGet("/security/ticket", user, pwd)) {
+      assertThat("get user ticket", get, isAllowed());
+      Map<String, Object> response = gson.fromJson(
+          EntityUtils.toString(get.getEntity(), StandardCharsets.UTF_8),
+          new TypeToken<Map<String, Object>>() {}.getType());
+      Map<String, Object> body = (Map<String, Object>) response.get("body");
+      return (String) body.get("ticket");
+    }
   }
 
   private void setPermissionForNote(String noteId, String user, String pwd) throws IOException {

@@ -201,4 +201,178 @@ describe('Controller: ResultCtrl', function() {
       });
     });
   });
+
+  describe('terminal authorization relay', function() {
+    let terminalScope;
+    let httpBackend;
+    let browserWindow;
+    let terminalIframe;
+    let terminalContainer;
+    const terminalParagraph = {
+      id: 'paragraph-1',
+      results: {
+        msg: [{type: 'ANGULAR', data: ''}, {type: 'TEXT', data: ''}],
+      },
+    };
+
+    beforeEach(inject(function($controller, $rootScope, $httpBackend, $window) {
+      httpBackend = $httpBackend;
+      browserWindow = $window;
+      httpBackend.whenGET(/\/api\/helium\//).respond(200, {body: []});
+      terminalScope = $rootScope.$new();
+      terminalScope.$parent.paragraph = terminalParagraph;
+      $controller('ResultCtrl', {
+        $scope: terminalScope,
+        $route: {
+          current: {
+            pathParams: {
+              noteId: 'note-1',
+            },
+          },
+        },
+        baseUrlSrv: {
+          getRestApiBase: function() {
+            return '/api';
+          },
+        },
+        heliumService: {
+          getVisualizationCachedPackages: function() {
+            return [];
+          },
+          getVisualizationCachedPackageOrder: function() {
+            return [];
+          },
+        },
+      });
+      terminalScope.init(terminalParagraph.results.msg[0], {}, terminalParagraph, 0);
+
+      terminalContainer = browserWindow.document.createElement('div');
+      terminalContainer.id = 'pparagraph-1_0_angular';
+      terminalIframe = browserWindow.document.createElement('iframe');
+      terminalIframe.setAttribute('data-zeppelin-terminal', 'true');
+      Object.defineProperty(terminalIframe, 'src', {
+        configurable: true,
+        writable: true,
+        value: terminalUrl('challenge-1'),
+      });
+      terminalContainer.appendChild(terminalIframe);
+      browserWindow.document.body.appendChild(terminalContainer);
+    }));
+
+    afterEach(function() {
+      if (terminalScope && !terminalScope.$$destroyed) {
+        terminalScope.$destroy();
+      }
+      if (terminalContainer && terminalContainer.parentNode) {
+        terminalContainer.parentNode.removeChild(terminalContainer);
+      }
+      try {
+        httpBackend.flush();
+      } catch (error) {
+        if (!/No pending request/.test(error.message)) {
+          throw error;
+        }
+      }
+      httpBackend.verifyNoOutstandingExpectation();
+      httpBackend.verifyNoOutstandingRequest();
+    });
+
+    function terminalUrl(challenge) {
+      return browserWindow.location.origin + '/terminal/#noteId=note-1' +
+        '&paragraphId=paragraph-1&challenge=' + challenge;
+    }
+
+    function request(challenge) {
+      return {
+        type: 'ZEPPELIN_TERMINAL_AUTH_REQUEST',
+        noteId: 'note-1',
+        paragraphId: 'paragraph-1',
+        challenge: challenge,
+      };
+    }
+
+    function dispatchRequest(data, origin) {
+      browserWindow.dispatchEvent(new browserWindow.MessageEvent('message', {
+        data: data,
+        origin: origin || new browserWindow.URL(terminalIframe.src).origin,
+        source: terminalIframe.contentWindow,
+      }));
+    }
+
+    it('posts a proof only to the matching terminal iframe origin', function() {
+      spyOn(terminalIframe.contentWindow, 'postMessage');
+      httpBackend.expectPOST(
+        '/api/notebook/note-1/paragraph/paragraph-1/terminal-auth',
+        {challenge: 'challenge-1'}
+      ).respond(200, {body: 'proof-1'});
+
+      dispatchRequest(request('challenge-1'));
+      httpBackend.flush();
+
+      expect(terminalIframe.contentWindow.postMessage).toHaveBeenCalledWith({
+        type: 'ZEPPELIN_TERMINAL_AUTH_RESPONSE',
+        noteId: 'note-1',
+        paragraphId: 'paragraph-1',
+        challenge: 'challenge-1',
+        proof: 'proof-1',
+      }, new browserWindow.URL(terminalIframe.src).origin);
+    });
+
+    it('rejects messages whose source metadata does not match the iframe', function() {
+      spyOn(terminalIframe.contentWindow, 'postMessage');
+
+      dispatchRequest(request('challenge-1'), 'https://invalid.example');
+      dispatchRequest(Object.assign({}, request('challenge-1'), {paragraphId: 'other-paragraph'}));
+      dispatchRequest(Object.assign({}, request('challenge-1'), {challenge: 'other-challenge'}));
+
+      expect(terminalIframe.contentWindow.postMessage).not.toHaveBeenCalled();
+    });
+
+    it('rejects a terminal request for a different note', function() {
+      spyOn(terminalIframe.contentWindow, 'postMessage');
+      terminalIframe.src = browserWindow.location.origin + '/terminal/#noteId=other-note' +
+        '&paragraphId=paragraph-1&challenge=challenge-1';
+
+      dispatchRequest(Object.assign({}, request('challenge-1'), {noteId: 'other-note'}));
+
+      expect(terminalIframe.contentWindow.postMessage).not.toHaveBeenCalled();
+    });
+
+    it('deduplicates requests and drops an older asynchronous response', function() {
+      spyOn(terminalIframe.contentWindow, 'postMessage');
+      httpBackend.expectPOST(
+        '/api/notebook/note-1/paragraph/paragraph-1/terminal-auth',
+        {challenge: 'challenge-1'}
+      ).respond(200, {body: 'proof-1'});
+      dispatchRequest(request('challenge-1'));
+      dispatchRequest(request('challenge-1'));
+
+      terminalIframe.src = terminalUrl('challenge-2');
+      httpBackend.expectPOST(
+        '/api/notebook/note-1/paragraph/paragraph-1/terminal-auth',
+        {challenge: 'challenge-2'}
+      ).respond(200, {body: 'proof-2'});
+      dispatchRequest(request('challenge-2'));
+      dispatchRequest(request('challenge-2'));
+      httpBackend.flush();
+
+      expect(terminalIframe.contentWindow.postMessage.calls.count()).toBe(1);
+      expect(terminalIframe.contentWindow.postMessage).toHaveBeenCalledWith({
+        type: 'ZEPPELIN_TERMINAL_AUTH_RESPONSE',
+        noteId: 'note-1',
+        paragraphId: 'paragraph-1',
+        challenge: 'challenge-2',
+        proof: 'proof-2',
+      }, new browserWindow.URL(terminalIframe.src).origin);
+    });
+
+    it('removes its message listener when the result scope is destroyed', function() {
+      spyOn(terminalIframe.contentWindow, 'postMessage');
+      terminalScope.$destroy();
+
+      dispatchRequest(request('challenge-1'));
+
+      expect(terminalIframe.contentWindow.postMessage).not.toHaveBeenCalled();
+    });
+  });
 });

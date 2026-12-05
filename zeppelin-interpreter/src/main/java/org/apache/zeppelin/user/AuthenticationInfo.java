@@ -41,14 +41,26 @@ public class AuthenticationInfo implements JsonSerializable {
   String user;
   Set<String> roles;
   String ticket;
+  String executionProofKey;
   UserCredentials userCredentials;
-  public static final AuthenticationInfo ANONYMOUS = new AuthenticationInfo("anonymous", new HashSet<>(),
-      "anonymous");
+  public static final AuthenticationInfo ANONYMOUS =
+      new AuthenticationInfo("anonymous", new HashSet<>(), "anonymous");
 
   public AuthenticationInfo() {}
 
   public AuthenticationInfo(String user) {
     this.user = user;
+  }
+
+  public AuthenticationInfo(AuthenticationInfo source) {
+    if (source == null) {
+      throw new IllegalArgumentException("Authentication information is required");
+    }
+    this.user = source.user;
+    this.roles = source.roles == null ? null : new HashSet<>(source.roles);
+    this.ticket = source.ticket;
+    this.executionProofKey = source.executionProofKey;
+    this.userCredentials = source.userCredentials;
   }
 
   /***
@@ -107,6 +119,14 @@ public class AuthenticationInfo implements JsonSerializable {
 
   public void setTicket(String ticket) {
     this.ticket = ticket;
+  }
+
+  public String getExecutionProofKey() {
+    return executionProofKey;
+  }
+
+  public void setExecutionProofKey(String executionProofKey) {
+    this.executionProofKey = executionProofKey;
   }
 
   public UserCredentials getUserCredentials() {
