@@ -34,6 +34,7 @@
 
   <properties>
     <zeppelin.version>${project.version}</zeppelin.version>
+    <jupyter.jsoup.version>1.24.1</jupyter.jsoup.version>
   </properties>
 
   <dependencies>
@@ -55,6 +56,18 @@
     <dependency>
       <groupId>com.vladsch.flexmark</groupId>
       <artifactId>flexmark-all</artifactId>
+      <exclusions>
+        <exclusion>
+          <groupId>org.jsoup</groupId>
+          <artifactId>jsoup</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+
+    <dependency>
+      <groupId>org.jsoup</groupId>
+      <artifactId>jsoup</artifactId>
+      <version>${jupyter.jsoup.version}</version>
     </dependency>
 
     <dependency>
