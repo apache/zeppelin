@@ -17,6 +17,7 @@
 
 package org.apache.zeppelin.service.assistant;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -45,14 +46,16 @@ import org.apache.zeppelin.service.NotebookService;
 import org.apache.zeppelin.user.AuthenticationInfo;
 
 /**
- * Calls a real model. Skipped unless the API key is passed as a system property:
- * ./mvnw test -pl zeppelin-server -Dtest=AssistantE2ETest -Dassistant.e2e.apiKey=...
+ * Calls a real model when the ASSISTANT_E2E_API_KEY environment variable is set.
+ * <pre>ASSISTANT_E2E_API_KEY="$OPENAI_API_KEY" ./mvnw test -pl zeppelin-server -Dtest=AssistantE2ETest</pre>
+ * Use {@code -Dassistant.e2e.baseUrl} and {@code -Dassistant.e2e.model} to override the defaults.
  */
 @EnabledIf("hasApiKey")
 class AssistantE2ETest {
-  private static final String API_KEY = System.getProperty("assistant.e2e.apiKey");
-  private static final String BASE_URL = "https://api.openai.com/v1";
-  private static final String MODEL = "gpt-6-luna";
+  private static final String API_KEY = System.getenv("ASSISTANT_E2E_API_KEY");
+  private static final String BASE_URL =
+      System.getProperty("assistant.e2e.baseUrl", "https://api.openai.com/v1");
+  private static final String MODEL = System.getProperty("assistant.e2e.model", "gpt-6-luna");
 
   private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
@@ -74,10 +77,11 @@ class AssistantE2ETest {
     note.setInterpreterFactory(mock(InterpreterFactory.class));
     note.addNewParagraph(authInfo).setText("%md # Intro");
 
+    var expectedOutput = "cfb2931b-b98b-44c3-b1e6-5c6951e359d2";
     var paragraph = note.addNewParagraph(authInfo);
-    paragraph.setText("%python\nprint(6 * 7)");
+    paragraph.setText("%python\nimport uuid\nprint(uuid.uuid4())");
     paragraph.setStatus(Status.FINISHED);
-    paragraph.setResult(new InterpreterResult(InterpreterResult.Code.SUCCESS, "42"));
+    paragraph.setResult(new InterpreterResult(InterpreterResult.Code.SUCCESS, expectedOutput));
 
     var notebook = mock(Notebook.class);
     when(notebook.processNote(eq("noteId"), any()))
@@ -100,7 +104,8 @@ class AssistantE2ETest {
 
     var userQuery = "What did the second paragraph output?";
     var toolNames = new ArrayList<String>();
-    var answer = new StringBuilder();
+    var messages = new ArrayList<String>();
+    var events = new ArrayList<AssistantEventType>();
 
     try (var model = new OpenAiChatModel(BASE_URL, API_KEY, MODEL)) {
       var sut = new AssistantImpl(
@@ -115,23 +120,27 @@ class AssistantE2ETest {
       sut.sendMessage("noteId", conversation.getId(),
           userQuery, authInfo, userAndRoles,
           (type, payload) -> {
-            if (payload instanceof AssistantEventPayload.ToolCallStarted) {
+            events.add(type);
+            if (type == AssistantEventType.RUN_FAILED) {
+              throw new IllegalStateException("RUN_FAILED");
+            } else if (payload instanceof AssistantEventPayload.ToolCallStarted) {
               toolNames.add(((AssistantEventPayload.ToolCallStarted) payload).name);
             } else if (payload instanceof AssistantEventPayload.MessageDone) {
-              answer.append(((AssistantEventPayload.MessageDone) payload).content);
-            } else if (payload instanceof AssistantEventPayload.RunFailed) {
-              answer.append("RUN_FAILED");
+              messages.add(((AssistantEventPayload.MessageDone) payload).content);
             }
           }
       ).get(2, TimeUnit.MINUTES);
 
       System.out.println(userQuery);
       System.out.println("Assistant tools: " + toolNames);
+      System.out.println("Assistant events: " + events);
+      var answer = messages.get(messages.size() - 1);
       System.out.println("Assistant response:\n" + answer);
 
       assertTrue(toolNames.contains("list_paragraphs"), toolNames.toString());
       assertTrue(toolNames.contains("get_paragraph"), toolNames.toString());
-      assertTrue(answer.toString().contains("42"), answer.toString());
+      assertTrue(answer.contains(expectedOutput), answer);
+      assertEquals(AssistantEventType.RUN_COMPLETED, events.get(events.size() - 1));
     }
   }
 }
