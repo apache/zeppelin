@@ -95,12 +95,14 @@ public class SessionManagerService {
   public synchronized SessionInfo createSession(String interpreter, AuthenticationInfo subject)
       throws IOException, InterruptedException {
     String owner = Objects.requireNonNull(subject.getUser());
+    String interpreterSettingName = resolveInterpreterSettingName(interpreter);
     for (int attempt = 0; attempt < RETRY; attempt++) {
       String sessionId = interpreter + "_" + System.currentTimeMillis();
       if (!sessions.containsKey(sessionId)) {
         String noteId = notebook.createNote(buildNotePath(interpreter, sessionId), subject);
         SessionInfo sessionInfo = new SessionInfo(sessionId, noteId, interpreter);
-        sessions.put(sessionId, new Session(owner, interpreter, sessionId, sessionInfo));
+        sessions.put(sessionId,
+            new Session(owner, interpreterSettingName, sessionId, sessionInfo));
         return snapshot(sessionInfo);
       }
       Thread.sleep(1);
@@ -110,6 +112,18 @@ public class SessionManagerService {
 
   private String buildNotePath(String interpreter, String sessionId) {
     return "/_ZSession/" + interpreter + "/" + sessionId;
+  }
+
+  private String resolveInterpreterSettingName(String interpreter) {
+    if (interpreter == null) {
+      return null;
+    }
+    String[] interpreterNameParts = interpreter.split("\\.", -1);
+    if (interpreterNameParts.length == 2
+        && StringUtils.isNoneBlank(interpreterNameParts)) {
+      return interpreterNameParts[0];
+    }
+    return interpreter;
   }
 
   /**

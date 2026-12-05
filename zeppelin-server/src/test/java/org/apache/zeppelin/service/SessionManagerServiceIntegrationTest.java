@@ -109,6 +109,45 @@ class SessionManagerServiceIntegrationTest extends AbstractInterpreterTest {
     verify(ordinaryProcess, never()).stop();
   }
 
+  @Test
+  void qualifiedSelectorCleanupUsesResolvedInterpreterSetting() throws Exception {
+    String ownerName = "owner";
+    AuthenticationInfo owner = new AuthenticationInfo(ownerName);
+    zConf.setProperty(
+        ZeppelinConfiguration.ConfVars.ZEPPELIN_SESSION_CHECK_INTERVAL.getVarName(), "3600000");
+    SessionManagerService sessionManager =
+        new SessionManagerService(notebook, interpreterSettingManager, zConf);
+    SessionInfo session = sessionManager.createSession("test.echo", owner);
+    Note sessionNote = notebook.processNote(session.getNoteId(), note -> note);
+    ExecutionContext sessionContext = sessionNote.getExecutionContext();
+    sessionContext.setUser(ownerName);
+    sessionContext.setInterpreterGroupId(session.getSessionId());
+
+    Interpreter sessionInterpreter =
+        interpreterFactory.getInterpreter("test.echo", sessionContext);
+    ManagedInterpreterGroup sessionGroup =
+        (ManagedInterpreterGroup) sessionInterpreter.getInterpreterGroup();
+    RemoteInterpreterProcess sessionProcess = mock(RemoteInterpreterProcess.class);
+    when(sessionProcess.isRunning()).thenReturn(true);
+    setRemoteInterpreterProcess(sessionGroup, sessionProcess);
+
+    assertEquals("test.echo", session.getInterpreter());
+    assertEquals("RUNNING",
+        sessionManager.getSessionInfo(session.getSessionId(), owner).getState());
+    assertSame(sessionGroup, interpreterSettingManager.getInterpreterGroupById(
+        "test", session.getSessionId()));
+
+    assertTrue(sessionManager.stopSession(session.getSessionId(), owner));
+
+    assertNull(interpreterSettingManager.getInterpreterGroupById(
+        "test", session.getSessionId()));
+    assertFalse(interpreterSettingManager.getInterpreterSettingByName("test")
+        .getAllInterpreterGroups().contains(sessionGroup));
+    assertFalse(notebook.containsNoteById(session.getNoteId()));
+    assertNull(sessionManager.getSessionInfo(session.getSessionId(), owner));
+    verify(sessionProcess).stop();
+  }
+
   private static void setRemoteInterpreterProcess(
       ManagedInterpreterGroup group, RemoteInterpreterProcess process) throws Exception {
     Field field = ManagedInterpreterGroup.class.getDeclaredField("remoteInterpreterProcess");
