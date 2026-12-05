@@ -441,8 +441,16 @@ public class Notebook {
                           String interpreterGroupId) throws IOException {
     LOGGER.info("Remove note: {}", note.getId());
     // Set Remove to true to cancel saving this note
+    boolean wasRemoved = note.isRemoved();
     note.setRemoved(true);
-    noteManager.removeNote(note.getId(), subject);
+    try {
+      noteManager.removeNote(note.getId(), subject);
+    } catch (IOException e) {
+      // The repository-first deletion keeps this exact note reachable for retry. Restore its
+      // previous state so later edits are not silently discarded after a transient failure.
+      note.setRemoved(wasRemoved);
+      throw e;
+    }
     authorizationService.removeNoteAuth(note.getId());
 
     fireNoteRemoveEvent(note, subject, interpreterGroupId);
