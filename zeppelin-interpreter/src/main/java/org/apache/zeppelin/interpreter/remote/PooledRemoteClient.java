@@ -72,9 +72,11 @@ public class PooledRemoteClient<T extends TServiceClient> implements AutoCloseab
     }
   }
 
-  private void releaseClient(T client, boolean broken) {
+  private void releaseClient(T client, boolean broken, boolean discardAfterCall) {
     if (broken) {
-      releaseBrokenClient(client);
+      invalidateClient(client, true);
+    } else if (discardAfterCall) {
+      invalidateClient(client, false);
     } else {
       try {
         clientPool.returnObject(client);
@@ -84,9 +86,11 @@ public class PooledRemoteClient<T extends TServiceClient> implements AutoCloseab
     }
   }
 
-  private void releaseBrokenClient(T client) {
+  private void invalidateClient(T client, boolean broken) {
     try {
-      LOGGER.warn("release broken client");
+      if (broken) {
+        LOGGER.warn("release broken client");
+      }
       clientPool.invalidateObject(client);
     } catch (Exception e) {
       LOGGER.warn("exception occurred during releasing thrift client", e);
@@ -94,9 +98,19 @@ public class PooledRemoteClient<T extends TServiceClient> implements AutoCloseab
   }
 
   public <R> R callRemoteFunction(RemoteFunction<R, T> func) {
+    return callRemoteFunction(func, RETRY_COUNT, false);
+  }
+
+  /** Calls once and always discards the resource-response connection after that call. */
+  public <R> R callRemoteFunctionOnce(RemoteFunction<R, T> func) {
+    return callRemoteFunction(func, 1, true);
+  }
+
+  private <R> R callRemoteFunction(
+      RemoteFunction<R, T> func, int attempts, boolean discardAfterCall) {
     boolean broken = false;
     String errorCause = null;
-    for (int i = 0;i < RETRY_COUNT; ++ i) {
+    for (int i = 0; i < attempts; ++i) {
       T client = null;
       broken = false;
       try {
@@ -115,7 +129,7 @@ public class PooledRemoteClient<T extends TServiceClient> implements AutoCloseab
         continue;
       } finally {
         if (client != null) {
-          releaseClient(client, broken);
+          releaseClient(client, broken, discardAfterCall);
         }
       }
     }

@@ -17,19 +17,32 @@
 package org.apache.zeppelin.resource;
 
 import com.google.gson.Gson;
+import org.apache.log4j.AppenderSkeleton;
+import org.apache.log4j.Level;
+import org.apache.log4j.spi.LoggingEvent;
 import org.apache.zeppelin.interpreter.AbstractInterpreterTest;
 import org.apache.zeppelin.interpreter.InterpreterContext;
 import org.apache.zeppelin.interpreter.InterpreterException;
 import org.apache.zeppelin.interpreter.InterpreterResult;
 import org.apache.zeppelin.interpreter.InterpreterSetting;
+import org.apache.zeppelin.interpreter.remote.PooledRemoteClient;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreter;
+import org.apache.zeppelin.tabledata.ColumnDef;
+import org.apache.zeppelin.tabledata.Row;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
 import static org.apache.zeppelin.interpreter.InterpreterOption.ISOLATED;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -73,7 +86,7 @@ class DistributedResourcePoolTest extends AbstractInterpreterTest {
   }
 
   @Test
-  void testRemoteDistributedResourcePool() throws InterpreterException {
+  void testDataOnlyGetAcrossSeparateInterpreterProcesses() throws InterpreterException {
     Gson gson = new Gson();
     InterpreterResult ret;
     intp1.interpret("put key1 value1", context);
@@ -90,6 +103,91 @@ class DistributedResourcePoolTest extends AbstractInterpreterTest {
 
     ret = intp1.interpret("get key2", context);
     assertEquals("value2", gson.fromJson(ret.message().get(0).getData(), String.class));
+  }
+
+  @Test
+  void testResourceResponsePolicyAcrossServerOwnerAndRequesterProcesses() throws Exception {
+    // This is a real server/owner/requester JVM test. Rebuild and copy
+    // zeppelin-interpreter-shaded after changing zeppelin-interpreter before running it.
+    Gson gson = new Gson();
+
+    intp1.interpret("putArrayList forbiddenList", context);
+    InterpreterResult listResult = intp2.interpret("get forbiddenList", context);
+    assertEquals(InterpreterResult.Code.ERROR, listResult.code());
+
+    intp1.interpret("putOversizedBytes oversizedBytes", context);
+    InterpreterResult oversizedResult = intp2.interpret("get oversizedBytes", context);
+    assertEquals(InterpreterResult.Code.ERROR, oversizedResult.code());
+
+    Path markerDirectory = Files.createTempDirectory("resource-response-callback");
+    Path serializedMarker = markerDirectory.resolve("serialized");
+    Path deserializedMarker = markerDirectory.resolve("deserialized");
+    intp1.interpret("putCallback forbiddenCallback " + markerDirectory, context);
+    InterpreterResult callbackResult = intp2.interpret("get forbiddenCallback", context);
+    assertEquals(InterpreterResult.Code.ERROR, callbackResult.code());
+    assertFalse(Files.exists(serializedMarker));
+    assertFalse(Files.exists(deserializedMarker));
+
+    Path directInvokeMarkerDirectory =
+        Files.createTempDirectory("resource-response-direct-invoke");
+    intp1.interpret("putMethodTarget directInvokeTarget " + directInvokeMarkerDirectory, context);
+    InterpreterResult invokedListResult =
+        intp2.interpret("invoke directInvokeTarget forbiddenList", context);
+    assertEquals(InterpreterResult.Code.ERROR, invokedListResult.code());
+    InterpreterResult invokedCallbackResult =
+        intp2.interpret("invoke directInvokeTarget forbiddenCallback", context);
+    assertEquals(InterpreterResult.Code.ERROR, invokedCallbackResult.code());
+    assertFalse(Files.exists(directInvokeMarkerDirectory.resolve("serialized")));
+    assertFalse(Files.exists(directInvokeMarkerDirectory.resolve("deserialized")));
+
+    Path resourceInvokeMarkerDirectory =
+        Files.createTempDirectory("resource-response-resource-invoke");
+    intp1.interpret("putMethodTarget resourceInvokeTarget " + resourceInvokeMarkerDirectory,
+        context);
+    InterpreterResult invokedResourceResult = intp2.interpret(
+        "invoke resourceInvokeTarget forbiddenCallback forbiddenReturn", context);
+    assertEquals(InterpreterResult.Code.ERROR, invokedResourceResult.code());
+    assertFalse(Files.exists(resourceInvokeMarkerDirectory.resolve("serialized")));
+    assertFalse(Files.exists(resourceInvokeMarkerDirectory.resolve("deserialized")));
+
+    intp1.interpret("putColumns allowedColumns", context);
+    InterpreterResult columnsResult = intp2.interpret("get allowedColumns", context);
+    ColumnDef[] columns = gson.fromJson(
+        columnsResult.message().get(0).getData(), ColumnDef[].class);
+    assertEquals("name", columns[0].name());
+    assertEquals(ColumnDef.TYPE.INT, columns[1].type());
+
+    intp1.interpret("putRow allowedRow", context);
+    InterpreterResult rowResult = intp2.interpret("get allowedRow", context);
+    Row row = gson.fromJson(rowResult.message().get(0).getData(), Row.class);
+    assertArrayEquals(new Object[] {"example", 7.0D}, row.get());
+
+    intp1.interpret("put documentedString shared", context);
+    InterpreterResult stringResult = intp2.interpret("get documentedString", context);
+    assertEquals(InterpreterResult.Code.SUCCESS, stringResult.code());
+    assertEquals("shared", gson.fromJson(stringResult.message().get(0).getData(), String.class));
+
+    WarningAppender appender = new WarningAppender();
+    org.apache.log4j.Logger pooledClientLogger =
+        org.apache.log4j.Logger.getLogger(PooledRemoteClient.class);
+    Level previousLevel = pooledClientLogger.getLevel();
+    boolean previousAdditivity = pooledClientLogger.getAdditivity();
+    pooledClientLogger.setLevel(Level.WARN);
+    pooledClientLogger.setAdditivity(false);
+    pooledClientLogger.addAppender(appender);
+    try {
+      intp1.interpret("putTable documentedTable", context);
+      InterpreterResult tableResult = intp2.interpret("readTable documentedTable", context);
+      assertEquals(InterpreterResult.Code.SUCCESS, tableResult.code());
+      assertEquals("name:STRING:64:row0:0:false",
+          gson.fromJson(tableResult.message().get(0).getData(), String.class));
+      assertEquals(0, appender.warningCount());
+    } finally {
+      pooledClientLogger.removeAppender(appender);
+      pooledClientLogger.setLevel(previousLevel);
+      pooledClientLogger.setAdditivity(previousAdditivity);
+      appender.close();
+    }
   }
 
   @Test
@@ -154,6 +252,30 @@ class DistributedResourcePoolTest extends AbstractInterpreterTest {
     assertEquals("value2", pool1.getAll().get(1).get());
   }
 
+  private static final class WarningAppender extends AppenderSkeleton {
+    private final List<LoggingEvent> events = new CopyOnWriteArrayList<>();
+
+    @Override
+    protected void append(LoggingEvent event) {
+      events.add(event);
+    }
+
+    private long warningCount() {
+      return events.stream()
+          .filter(event -> event.getLevel().isGreaterOrEqual(Level.WARN))
+          .count();
+    }
+
+    @Override
+    public void close() {
+    }
+
+    @Override
+    public boolean requiresLayout() {
+      return false;
+    }
+  }
+
   @Test
   void testResourcePoolUtils() throws InterpreterException {
     Gson gson = new Gson();
@@ -193,7 +315,7 @@ class DistributedResourcePoolTest extends AbstractInterpreterTest {
   }
 
   @Test
-  void testResourceInvokeMethod() throws InterpreterException {
+  void testRemoteInvokeRequiresSupportedResourceInterface() throws InterpreterException {
     Gson gson = new Gson();
     InterpreterResult ret;
     intp1.interpret("put key1 hey", context);
@@ -205,7 +327,7 @@ class DistributedResourcePoolTest extends AbstractInterpreterTest {
 
     // invoke method in remote resource pool
     ret = intp1.interpret("invoke key2 length", context);
-    assertEquals("5", ret.message().get(0).getData());
+    assertEquals(InterpreterResult.Code.ERROR, ret.code());
 
     // make sure no resources are automatically created
     ret = intp1.interpret("getAll", context);
@@ -221,14 +343,11 @@ class DistributedResourcePoolTest extends AbstractInterpreterTest {
     ret = intp1.interpret("get ret1", context);
     assertEquals("3", gson.fromJson(ret.message().get(0).getData(), String.class));
 
-    // invoke method in remote resource pool and save result
+    // arbitrary remote methods are not authorized, including resource-returning calls
     ret = intp1.interpret("invoke key2 length ret2", context);
-    assertEquals("5", ret.message().get(0).getData());
+    assertEquals(InterpreterResult.Code.ERROR, ret.code());
 
     ret = intp1.interpret("getAll", context);
-    assertEquals(4, ResourceSet.fromJson(ret.message().get(0).getData()).size());
-
-    ret = intp1.interpret("get ret2", context);
-    assertEquals("5", gson.fromJson(ret.message().get(0).getData(), String.class));
+    assertEquals(3, ResourceSet.fromJson(ret.message().get(0).getData()).size());
   }
 }

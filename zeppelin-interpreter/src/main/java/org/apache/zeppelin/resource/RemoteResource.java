@@ -20,9 +20,7 @@ import com.google.gson.Gson;
 import java.io.Serializable;
 import org.apache.zeppelin.common.JsonSerializable;
 
-/**
- * Resource that can retrieve data from remote
- */
+/** Resource handle that retrieves data from another interpreter process. */
 public class RemoteResource extends Resource implements JsonSerializable, Serializable {
   private static final Gson gson = new Gson();
 
@@ -36,13 +34,18 @@ public class RemoteResource extends Resource implements JsonSerializable, Serial
     super(null, resourceId, serializable, className);
   }
 
+  /**
+   * @return a value from the data-only contract in {@link ResourcePool}, or null when the owner
+   *         reports an actual null value
+   * @throws RemoteResourceResponseException when the response type or size is unsupported
+   */
   @Override
   public Object get() {
     if (isSerializable()) {
       Object o = resourcePoolConnector.readResource(getResourceId());
       return o;
     } else {
-      return null;
+      throw new RemoteResourceResponseException(ResourceResponseErrors.UNAVAILABLE_MESSAGE);
     }
   }
 
@@ -60,11 +63,12 @@ public class RemoteResource extends Resource implements JsonSerializable, Serial
   }
 
   /**
-   * Call a method of the object that this remote resource holds
-   * @param methodName name of method to call
-   * @param paramTypes method parameter types
-   * @param params method parameter values
-   * @return return value of the method. Null if return value is not serializable
+   * Call one of the parameter-free remote table operations documented by {@link ResourcePool}.
+   * @param methodName {@code columns}, {@code rows}, {@code hasNext}, or {@code next}
+   * @param paramTypes must be null or empty
+   * @param params must be null or empty
+   * @return a data-only return value, or null when the return value is null
+   * @throws RemoteResourceResponseException when the response type or size is unsupported
    */
   @Override
   public Object invokeMethod(
@@ -78,12 +82,14 @@ public class RemoteResource extends Resource implements JsonSerializable, Serial
   }
 
   /**
-   * Call a method of the object that this remote resource holds and save return value as a resource
-   * @param methodName name of method to call
-   * @param paramTypes method parameter types
-   * @param params method parameter values
+   * Call one of the parameter-free remote table operations documented by {@link ResourcePool}
+   * and save its return value as a resource.
+   * @param methodName {@code columns}, {@code rows}, {@code hasNext}, or {@code next}
+   * @param paramTypes must be null or empty
+   * @param params must be null or empty
    * @param returnResourceName name of resource that return value will be saved
-   * @return Resource that holds return value.
+   * @return Resource that holds the return value
+   * @throws RemoteResourceResponseException when the returned handle is invalid or unsupported
    */
   @Override
   public Resource invokeMethod(
@@ -95,7 +101,12 @@ public class RemoteResource extends Resource implements JsonSerializable, Serial
         paramTypes,
         params,
         returnResourceName);
-    return resource;
+    try {
+      return ResourceResponseMethodInvoker.requireExpectedReturnResource(
+          resource, resourceId, returnResourceName);
+    } catch (NoSuchMethodException e) {
+      throw new RemoteResourceResponseException(ResourceResponseErrors.UNAVAILABLE_MESSAGE);
+    }
   }
 
   public String toJson() {
