@@ -177,6 +177,27 @@ class VFSNotebookRepoTest {
   }
 
   @Test
+  void testMoveFolderMergesNonConflictingExistingDestination() throws IOException {
+    Note sourceNote = new Note();
+    sourceNote.setPath("/source/source-note");
+    sourceNote.setNoteParser(noteParser);
+    notebookRepo.save(sourceNote, AuthenticationInfo.ANONYMOUS);
+
+    Note destinationNote = new Note();
+    destinationNote.setPath("/destination/destination-note");
+    destinationNote.setNoteParser(noteParser);
+    notebookRepo.save(destinationNote, AuthenticationInfo.ANONYMOUS);
+
+    notebookRepo.move("/source", "/destination", AuthenticationInfo.ANONYMOUS);
+
+    Map<String, NoteInfo> noteInfos = notebookRepo.list(AuthenticationInfo.ANONYMOUS);
+    assertEquals(2, noteInfos.size());
+    assertEquals("/destination/source-note", noteInfos.get(sourceNote.getId()).getPath());
+    assertEquals(
+        "/destination/destination-note", noteInfos.get(destinationNote.getId()).getPath());
+  }
+
+  @Test
   void testValidateFolderMoveCanonicalizesTrailingSlashes() throws IOException {
     Note sourceNote = new Note();
     sourceNote.setPath("/source/note");

@@ -324,7 +324,8 @@ public class NoteManager {
       NoteTree tree = this.noteTree;
       Folder folder = getFolder(tree, folderPath);
       validateFolderContents(folder);
-      validateFolderMove(folder.getPath(), newFolderPath);
+      validateFolderMove(tree, folder, newFolderPath);
+      boolean mergeExistingDestination = containsFolder(newFolderPath);
       metadataVersion++;
 
       // update notebookrepo
@@ -333,7 +334,11 @@ public class NoteManager {
       // update filesystem tree
       folder.getParent().removeFolder(folder.getName(), subject);
       Folder newFolder = getOrCreateFolder(tree, newFolderPath);
-      newFolder.getParent().addFolder(newFolder.getName(), folder);
+      if (mergeExistingDestination) {
+        mergeFolder(folder, newFolder);
+      } else {
+        newFolder.getParent().addFolder(newFolder.getName(), folder);
+      }
 
       // update notesInfo
       for (NoteInfo noteInfo : folder.getNoteInfoRecursively()) {
@@ -353,14 +358,54 @@ public class NoteManager {
     notebookRepo.validateFolderContents(folder.getPath(), noteIds);
   }
 
-  private void validateFolderMove(String folderPath, String newFolderPath) throws IOException {
-    if (folderPath.equals(newFolderPath) || newFolderPath.startsWith(folderPath + "/")) {
+  private void validateFolderMove(NoteTree tree, Folder folder, String newFolderPath)
+      throws IOException {
+    String folderPath = folder.getPath();
+    if ("/".equals(newFolderPath)
+        || folderPath.equals(newFolderPath)
+        || newFolderPath.startsWith(folderPath + "/")) {
       throw new IOException("Can not move folder " + folderPath + " to " + newFolderPath);
     }
-    if (containsNote(newFolderPath) || containsFolder(newFolderPath)) {
+    if (containsNote(newFolderPath)) {
       throw new NotePathAlreadyExistsException("Path '" + newFolderPath + "' existed");
     }
+    Set<String> sourceNoteIds = folder.getNoteInfoRecursively().stream()
+        .map(NoteInfo::getId)
+        .collect(Collectors.toSet());
+    Set<String> destinationPaths = new HashSet<>();
+    Map<String, String> occupiedPaths = new LinkedHashMap<>();
+    for (Map.Entry<String, String> entry : tree.notesInfo.entrySet()) {
+      occupiedPaths.put(entry.getValue(), entry.getKey());
+    }
+    for (NoteInfo noteInfo : folder.getNoteInfoRecursively()) {
+      String suffix = noteInfo.getPath().substring(folderPath.length());
+      String destinationPath = "/".equals(newFolderPath)
+          ? suffix : newFolderPath + suffix;
+      String occupant = occupiedPaths.get(destinationPath);
+      if (!destinationPaths.add(destinationPath)
+          || (occupant != null && !sourceNoteIds.contains(occupant))) {
+        throw new NotePathAlreadyExistsException(
+            "Path '" + destinationPath + "' existed");
+      }
+    }
     notebookRepo.validateFolderMove(folderPath, newFolderPath);
+  }
+
+  private void mergeFolder(Folder source, Folder destination) throws IOException {
+    for (Map.Entry<String, NoteNode> entry : source.getNotes().entrySet()) {
+      NoteNode noteNode = entry.getValue();
+      destination.getNotes().put(entry.getKey(), noteNode);
+      noteNode.setParent(destination);
+      noteNode.updateNotePath();
+    }
+    for (Map.Entry<String, Folder> entry : source.getFolders().entrySet()) {
+      Folder destinationChild = destination.getFolder(entry.getKey());
+      if (destinationChild == null) {
+        destination.addFolder(entry.getKey(), entry.getValue());
+      } else {
+        mergeFolder(entry.getValue(), destinationChild);
+      }
+    }
   }
 
   /**

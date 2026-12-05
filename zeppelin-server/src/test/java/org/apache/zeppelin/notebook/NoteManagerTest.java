@@ -131,9 +131,24 @@ class NoteManagerTest {
   }
 
   @Test
-  void testMoveFolderRejectsExistingDestination() throws IOException {
+  void testMoveFolderMergesExistingDestination() throws IOException {
     Note sourceNote = createNote("/source/note");
     Note destinationNote = createNote("/Destination/private");
+    noteManager.saveNote(sourceNote);
+    noteManager.saveNote(destinationNote);
+
+    noteManager.moveFolder("/source", "/Destination", AuthenticationInfo.ANONYMOUS);
+
+    assertEquals("/Destination/note", noteManager.getNotesInfo().get(sourceNote.getId()));
+    assertEquals("/Destination/private",
+        noteManager.getNotesInfo().get(destinationNote.getId()));
+    assertFalse(noteManager.containsFolder("/source"));
+  }
+
+  @Test
+  void testMoveFolderRejectsExistingDestinationNoteBeforeMutation() throws IOException {
+    Note sourceNote = createNote("/source/note");
+    Note destinationNote = createNote("/Destination/note");
     noteManager.saveNote(sourceNote);
     noteManager.saveNote(destinationNote);
 
@@ -142,8 +157,20 @@ class NoteManagerTest {
             "/source", "/Destination", AuthenticationInfo.ANONYMOUS));
 
     assertEquals("/source/note", noteManager.getNotesInfo().get(sourceNote.getId()));
-    assertEquals("/Destination/private",
+    assertEquals("/Destination/note",
         noteManager.getNotesInfo().get(destinationNote.getId()));
+  }
+
+  @Test
+  void testMoveFolderRejectsRootDestinationBeforeMutation() throws IOException {
+    Note sourceNote = createNote("/source/note");
+    noteManager.saveNote(sourceNote);
+
+    assertThrows(IOException.class,
+        () -> noteManager.moveFolder("/source", "/", AuthenticationInfo.ANONYMOUS));
+
+    assertEquals("/source/note", noteManager.getNotesInfo().get(sourceNote.getId()));
+    assertTrue(noteManager.containsFolder("/source"));
   }
 
   @Test

@@ -195,6 +195,11 @@ public class VFSNotebookRepo extends AbstractNotebookRepo {
                    String newNotePath,
                    AuthenticationInfo subject) throws IOException {
     LOGGER.info("Move note {} from {} to {}", noteId, notePath, newNotePath);
+    moveNoteFile(noteId, notePath, newNotePath);
+  }
+
+  private void moveNoteFile(String noteId, String notePath, String newNotePath)
+      throws IOException {
     FileObject fileObject = rootNotebookFileObject.resolveFile(
         buildNoteFileName(noteId, notePath), NameScope.DESCENDENT);
     FileObject destFileObject = rootNotebookFileObject.resolveFile(
@@ -216,6 +221,18 @@ public class VFSNotebookRepo extends AbstractNotebookRepo {
     FileObject destFileObject = rootNotebookFileObject.resolveFile(
         newFolderPath.substring(1), NameScope.DESCENDENT);
     validateFolderMove(folderPath, newFolderPath);
+    if (destFileObject.exists()) {
+      String sourcePath = canonicalFolderPath(folderPath);
+      String destinationPath = canonicalFolderPath(newFolderPath);
+      for (NoteInfo sourceNote : listFolder(fileObject, true).values()) {
+        String suffix = sourceNote.getPath().substring(sourcePath.length());
+        String destinationNotePath = "/".equals(destinationPath)
+            ? suffix : destinationPath + suffix;
+        moveNoteFile(sourceNote.getId(), sourceNote.getPath(), destinationNotePath);
+      }
+      fileObject.delete(Selectors.SELECT_SELF);
+      return;
+    }
     // create parent folder first, otherwise move operation will fail
     destFileObject.getParent().createFolder();
     fileObject.moveTo(destFileObject);

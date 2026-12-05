@@ -589,7 +589,8 @@ class NotebookServiceTest {
   }
 
   @Test
-  void folderMovesRejectExistingDestinationsBeforeAnyMutation() throws IOException {
+  void folderMovesMergeExistingParentsButRejectExactNoteCollisionsBeforeMutation()
+      throws IOException {
     ServiceContext caller = contextFor("move-owner");
     AuthenticationInfo callerInfo = new AuthenticationInfo("move-owner");
     String sourceNoteId = notebook.createNote("/source/owned", callerInfo);
@@ -597,14 +598,18 @@ class NotebookServiceTest {
         new AuthenticationInfo("move-victim"));
 
     reset(callback);
-    assertNull(notebookService.renameFolder("/source", "/destination", caller, callback));
-    verify(callback).onFailure(any(Exception.class), eq(caller));
-    assertEquals("/source/owned", notebook.getNoteManager().getNotesInfo().get(sourceNoteId));
+    List<NoteInfo> renamed = notebookService.renameFolder(
+        "/source", "/destination", caller, callback);
+    assertNotNull(renamed);
+    verify(callback).onSuccess(renamed, caller);
+    assertEquals("/destination/owned",
+        notebook.getNoteManager().getNotesInfo().get(sourceNoteId));
     assertEquals("/destination/private",
         notebook.getNoteManager().getNotesInfo().get(victimNoteId));
 
-    notebook.moveFolder("/source", "/~Trash/source", callerInfo);
-    notebook.moveFolder("/destination", "/source", new AuthenticationInfo("move-victim"));
+    notebook.moveNote(sourceNoteId, "/~Trash/source/owned", callerInfo);
+    notebook.moveNote(victimNoteId, "/source/owned",
+        new AuthenticationInfo("move-victim"));
     String otherTrashNoteId = notebook.createNote("/other", callerInfo);
     notebook.moveNote(otherTrashNoteId, "/~Trash/other", callerInfo);
 
@@ -613,9 +618,8 @@ class NotebookServiceTest {
     verify(callback).onFailure(any(Exception.class), eq(caller));
     assertEquals("/~Trash/source/owned",
         notebook.getNoteManager().getNotesInfo().get(sourceNoteId));
-    assertEquals("/source/private",
+    assertEquals("/source/owned",
         notebook.getNoteManager().getNotesInfo().get(victimNoteId));
-    notebook.moveNote(victimNoteId, "/source/owned", new AuthenticationInfo("move-victim"));
 
     reset(callback);
     notebookService.restoreAll(caller, callback);
