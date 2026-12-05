@@ -188,8 +188,11 @@ public class LoginRestApi extends AbstractRestApi {
 
       Set<String> roles = authenticationService.getAssociatedRoles();
       String principal = authenticationService.getPrincipal();
-      TicketContainer.Entry ticketEntry = "anonymous".equals(principal) ?
-              TicketContainer.ANONYMOUS_ENTRY : TicketContainer.instance.getTicketEntry(principal, roles);
+      TicketContainer.Entry ticketEntry = "anonymous".equals(principal)
+          ? TicketContainer.ANONYMOUS_ENTRY : TicketContainer.instance.issue(currentUser, principal, roles);
+      if (ticketEntry == null) {
+        return new JsonResponse<>(Status.UNAUTHORIZED, "", null);
+      }
 
       Map<String, String> data = new HashMap<>();
       data.put("principal", ticketEntry.getPrincipal());
@@ -226,17 +229,9 @@ public class LoginRestApi extends AbstractRestApi {
     LOGGER.debug("userName: {}", userName);
     // ticket set to anonymous for anonymous user. Simplify testing.
     Subject currentUser = SecurityUtils.getSubject();
-    if (currentUser.isAuthenticated()) {
-      currentUser.logout();
-    }
     LOGGER.debug("currentUser: {}", currentUser);
-    JsonResponse<Map<String, String>> response = null;
-    if (!currentUser.isAuthenticated()) {
-
-      UsernamePasswordToken token = new UsernamePasswordToken(userName, password);
-
-      response = proceedToLogin(currentUser, token);
-    }
+    UsernamePasswordToken token = new UsernamePasswordToken(userName, password);
+    JsonResponse<Map<String, String>> response = proceedToLogin(currentUser, token);
 
     if (response == null) {
       response = new JsonResponse<>(Response.Status.FORBIDDEN, "", null);
@@ -291,8 +286,7 @@ public class LoginRestApi extends AbstractRestApi {
 
   private void logoutCurrentUser() {
     Subject currentUser = SecurityUtils.getSubject();
-    TicketContainer.instance.removeTicket(authenticationService.getPrincipal());
-    currentUser.getSession().stop();
+    TicketContainer.instance.revoke(currentUser);
     currentUser.logout();
   }
 }

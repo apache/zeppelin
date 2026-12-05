@@ -97,16 +97,27 @@ describe('AppMessageInterceptor with captured shell messages', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it('leaves a captured SESSION_LOGOUT unhandled while the same interceptor handles AUTH_INFO', () => {
+  it('prompts once to refresh or sign in for a captured SESSION_LOGOUT', () => {
     const before = structuredClone(ticketService.ticket);
     const host = interceptor();
     const logout = capturedFrame(sessionLogoutCapture, 'SESSION_LOGOUT');
 
     expect(host.received(logout)).toBe(logout);
-    expect([create, confirm, warning, navigate].map(spy => spy.mock.calls.length)).toEqual([0, 0, 0, 0]);
+    host.received(logout);
+
+    expect(create).toHaveBeenCalledOnce();
+    expect(create.mock.calls[0][0]).toMatchObject({
+      nzTitle: 'WebSocket session expired',
+      nzContent: (logout.data as { info: string }).info,
+      nzOkText: 'Refresh',
+      nzCancelText: 'Sign in'
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(warning).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
     expect(ticketService.ticket).toEqual(before);
 
-    host.received(capturedFrame(authInfoCapture, 'AUTH_INFO'));
-    expect(create).toHaveBeenCalledOnce();
+    create.mock.calls[0][0].nzOnCancel();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(['/login']);
   });
 });
