@@ -99,7 +99,7 @@ class InterpreterRestartAuthorizationTest {
 
     Response response = restartForNoteResponse();
     assertEquals(200, response.getStatus());
-    assertSettingResponse(response);
+    assertRestartResponse(response);
     verifyNoteRestart();
   }
 
@@ -109,7 +109,7 @@ class InterpreterRestartAuthorizationTest {
 
     Response response = restartForNoteResponse();
     assertEquals(200, response.getStatus());
-    assertSettingResponse(response);
+    assertRestartResponse(response);
     verifyNoteRestart();
   }
 
@@ -185,7 +185,7 @@ class InterpreterRestartAuthorizationTest {
   void globalRestartUsesSeparateEndpointWithoutApplicationRolePolicy() {
     Response response = api.restartSettingGlobally(SETTING_ID);
     assertEquals(200, response.getStatus());
-    assertSettingResponse(response);
+    assertRestartResponse(response);
     verify(manager, never()).close(any(String.class));
     verifyNoInteractions(notebook, authorization);
   }
@@ -208,10 +208,10 @@ class InterpreterRestartAuthorizationTest {
     return api.restartSetting(request.toString(), SETTING_ID);
   }
 
-  private void assertSettingResponse(Response response) {
+  private void assertRestartResponse(Response response) {
     JsonObject json = new Gson().fromJson((String) response.getEntity(), JsonObject.class);
+    assertEquals(1, json.entrySet().size());
     assertEquals("OK", json.get("status").getAsString());
-    assertEquals(SETTING_ID, json.getAsJsonObject("body").get("id").getAsString());
   }
 
   private void verifyNoteRestart() throws Exception {

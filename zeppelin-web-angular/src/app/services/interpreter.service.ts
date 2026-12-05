@@ -21,10 +21,10 @@ import {
   InterpreterRepository,
   InterpreterSettingRequest
 } from '@zeppelin/interfaces';
-import { InterpreterItem } from '@zeppelin/sdk';
-
 import { BaseRest } from './base-rest';
 import { BaseUrlService } from './base-url.service';
+
+type InterpreterRestartResponse = { status: 'OK' };
 
 @Injectable({
   providedIn: 'root'
@@ -77,7 +77,9 @@ export class InterpreterService extends BaseRest {
   }
 
   restartInterpreter(interpreterId: string, noteId: string) {
-    return this.http.put<InterpreterItem>(this.restUrl`/interpreter/setting/restart/${interpreterId}`, { noteId });
+    return this.http.put<InterpreterRestartResponse>(this.restUrl`/interpreter/setting/restart/${interpreterId}`, {
+      noteId
+    });
   }
 
   removeInterpreterSetting(settingId: string) {
@@ -85,6 +87,6 @@ export class InterpreterService extends BaseRest {
   }
 
   restartInterpreterSetting(settingId: string) {
-    return this.http.put(this.restUrl`/interpreter/restart/${settingId}`, null);
+    return this.http.put<InterpreterRestartResponse>(this.restUrl`/interpreter/restart/${settingId}`, null);
   }
 }
