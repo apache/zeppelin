@@ -479,6 +479,28 @@ class NotebookRepoSyncTest {
     }
   }
 
+  @Test
+  void testGetRevisionFallsBackToSecondaryRepo() throws IOException {
+    NotebookRepoWithVersionControl primaryRepo = mock(NotebookRepoWithVersionControl.class);
+    NotebookRepoWithVersionControl secondaryRepo = mock(NotebookRepoWithVersionControl.class);
+    Note revisionNote = new Note();
+    when(primaryRepo.get("noteId", "notePath", "revisionId", anonymous)).thenReturn(null);
+    when(secondaryRepo.get("noteId", "notePath", "revisionId", anonymous))
+        .thenReturn(revisionNote);
+
+    try (NotebookRepoSync repoSync = newSyncWithRepos(primaryRepo, secondaryRepo)) {
+      assertEquals(revisionNote,
+          repoSync.get("noteId", "notePath", "revisionId", anonymous));
+
+      verify(primaryRepo).get("noteId", "notePath", "revisionId", anonymous);
+      verify(secondaryRepo).get("noteId", "notePath", "revisionId", anonymous);
+      verify(primaryRepo, never()).setNoteRevision(
+          "noteId", "notePath", "revisionId", anonymous);
+      verify(secondaryRepo, never()).setNoteRevision(
+          "noteId", "notePath", "revisionId", anonymous);
+    }
+  }
+
   /**
    * Builds a NotebookRepoSync backed by the two given repos, injected through a mocked
    * PluginManager so the real init() path is exercised without touching internal fields.
