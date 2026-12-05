@@ -185,6 +185,14 @@ public class NotebookRepoSync implements NotebookRepoWithVersionControl {
   }
 
   @Override
+  public void validateNoteMove(String noteId,
+                               String notePath,
+                               String newNotePath,
+                               AuthenticationInfo subject) throws IOException {
+    getRepo(0).validateNoteMove(noteId, notePath, newNotePath, subject);
+  }
+
+  @Override
   public void move(String noteId, String notePath, String newNotePath,
                    AuthenticationInfo subject) throws IOException {
     getRepo(0).move(noteId, notePath, newNotePath, subject);
@@ -201,8 +209,18 @@ public class NotebookRepoSync implements NotebookRepoWithVersionControl {
   @Override
   public void move(String folderPath, String newFolderPath,
                    AuthenticationInfo subject) throws IOException {
+    validateFolderMove(folderPath, newFolderPath, subject);
     for (NotebookRepo repo : repos) {
       repo.move(folderPath, newFolderPath, subject);
+    }
+  }
+
+  @Override
+  public void validateFolderMove(String folderPath,
+                                 String newFolderPath,
+                                 AuthenticationInfo subject) throws IOException {
+    for (NotebookRepo repo : repos) {
+      repo.validateFolderMove(folderPath, newFolderPath, subject);
     }
   }
 
@@ -221,8 +239,17 @@ public class NotebookRepoSync implements NotebookRepoWithVersionControl {
 
   @Override
   public void remove(String folderPath, AuthenticationInfo subject) throws IOException {
+    validateFolderRemoval(folderPath, subject);
     for (NotebookRepo repo : repos) {
       repo.remove(folderPath, subject);
+    }
+  }
+
+  @Override
+  public void validateFolderRemoval(String folderPath,
+                                    AuthenticationInfo subject) throws IOException {
+    for (NotebookRepo repo : repos) {
+      repo.validateFolderRemoval(folderPath, subject);
     }
   }
 

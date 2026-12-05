@@ -52,6 +52,12 @@ class NotebookRepoPathValidationTest {
   }
 
   @ParameterizedTest
+  @ValueSource(strings = {"//folder/note", "/%2ffolder/note", "/%252Ffolder/note"})
+  void rejectsMultipleLeadingSlashes(String path) {
+    assertThrows(IOException.class, () -> NotebookPathValidator.rejectTraversalSegments(path));
+  }
+
+  @ParameterizedTest
   @ValueSource(strings = {
       "/MyNote",
       "/folder/MyNote",

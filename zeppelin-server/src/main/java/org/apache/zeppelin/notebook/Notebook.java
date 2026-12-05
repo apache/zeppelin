@@ -19,6 +19,7 @@ package org.apache.zeppelin.notebook;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
@@ -55,6 +56,7 @@ import org.apache.zeppelin.interpreter.InterpreterSettingManager;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.notebook.NoteManager.Folder;
 import org.apache.zeppelin.notebook.NoteManager.NoteNode;
+import org.apache.zeppelin.notebook.repo.NotebookPathValidator;
 import org.apache.zeppelin.notebook.repo.NotebookRepo;
 import org.apache.zeppelin.notebook.repo.NotebookRepoSync;
 import org.apache.zeppelin.notebook.repo.NotebookRepoWithVersionControl;
@@ -316,18 +318,97 @@ public class Notebook {
                          String defaultInterpreterGroup,
                          AuthenticationInfo subject,
                          boolean save) throws IOException {
+    return createNote(notePath, defaultInterpreterGroup, subject, save, null);
+  }
+
+  /**
+   * Creates and initializes a note before its first repository save.
+   *
+   * <p>The initializer and initial save share the same rollback boundary, so callers that need to
+   * populate a new note do not have to publish an unsaved note first.
+   */
+  public String createNoteWithInitializer(String notePath,
+                                          String defaultInterpreterGroup,
+                                          AuthenticationInfo subject,
+                                          NoteProcessor<Void> initializer) throws IOException {
+    return createNote(notePath, defaultInterpreterGroup, subject, true, initializer);
+  }
+
+  private String createNote(String notePath,
+                            AuthenticationInfo subject,
+                            NoteProcessor<Void> initializer) throws IOException {
+    return createNote(notePath,
+        interpreterSettingManager.getDefaultInterpreterSetting().getName(), subject, true,
+        initializer);
+  }
+
+  private String createNote(String notePath,
+                            String defaultInterpreterGroup,
+                            AuthenticationInfo subject,
+                            boolean save,
+                            NoteProcessor<Void> initializer) throws IOException {
+    boolean deferInitializerEvents = initializer != null;
+    List<NoteEventListener> creationListeners =
+        deferInitializerEvents ? Collections.emptyList() : noteEventListeners;
     Note note =
             new Note(notePath, defaultInterpreterGroup, replFactory, interpreterSettingManager,
-                    paragraphJobListener, credentials, noteEventListeners, zConf,
+                    paragraphJobListener, credentials, creationListeners, zConf,
                     notebookRepo.getNoteParser());
-    noteManager.addNote(note, subject);
-    // init noteMeta
-    authorizationService.createNoteAuth(note.getId(), subject);
-    authorizationService.saveNoteAuth();
-    if (save) {
-      noteManager.saveNote(note, subject);
+    NotebookPathValidator.rejectTraversalSegments(note.getPath());
+    boolean noteAdded = false;
+    boolean noteAuthCreated = false;
+    boolean noteSaveAttempted = false;
+    try {
+      // Create the in-memory authorization before publishing the note through NoteManager.
+      authorizationService.createNoteAuth(note.getId(), subject);
+      noteAuthCreated = true;
+      // addNote may publish tree/cache state before a later failure escapes, so rollback must
+      // attempt note removal even when addNote does not return normally.
+      noteAdded = true;
+      noteManager.addNote(note, subject);
+      authorizationService.saveNoteAuth();
+      if (initializer != null) {
+        initializer.process(note);
+      }
+      if (save) {
+        noteSaveAttempted = true;
+        noteManager.saveExistingNote(note, subject);
+      }
+    } catch (IOException | RuntimeException e) {
+      if (noteAdded) {
+        try {
+          if (noteSaveAttempted) {
+            noteManager.removeNote(note.getId(), subject);
+          } else {
+            noteManager.removeNoteFromMemory(note.getId());
+          }
+        } catch (IOException | RuntimeException cleanupException) {
+          e.addSuppressed(cleanupException);
+        }
+      }
+      if (noteAuthCreated) {
+        try {
+          authorizationService.removeNoteAuth(note.getId());
+        } catch (RuntimeException cleanupException) {
+          e.addSuppressed(cleanupException);
+        }
+        try {
+          authorizationService.saveNoteAuth();
+        } catch (IOException | RuntimeException cleanupException) {
+          e.addSuppressed(cleanupException);
+        }
+      }
+      throw e;
+    }
+    if (deferInitializerEvents) {
+      note.setNoteEventListeners(noteEventListeners);
     }
     fireNoteCreateEvent(note, subject);
+    if (deferInitializerEvents) {
+      for (Paragraph paragraph : note.getParagraphs()) {
+        note.fireParagraphCreateEvent(paragraph);
+      }
+    }
     return note.getId();
   }
 
@@ -366,17 +447,14 @@ public class Notebook {
     if (notePath == null) {
       notePath = oldNote.getName();
     }
-    String newNoteId = createNote(notePath, subject);
-    processNote(newNoteId,
+    return createNote(notePath, subject,
       newNote -> {
         List<Paragraph> paragraphs = oldNote.getParagraphs();
         for (Paragraph p : paragraphs) {
           newNote.addCloneParagraph(p, subject);
         }
-        noteManager.saveNote(newNote, subject);
         return null;
       });
-    return newNoteId;
   }
 
   /**
@@ -409,8 +487,7 @@ public class Notebook {
         if (note == null) {
           throw new IOException("Source note: " + sourceNoteId + " revisionId " + revisionId + " not found");
         }
-        String newNoteId = createNote(newNotePath, subject, false);
-        processNote(newNoteId,
+        return createNote(newNotePath, subject,
           newNote -> {
             List<Paragraph> paragraphs = note.getParagraphs();
             for (Paragraph p : paragraphs) {
@@ -424,12 +501,8 @@ public class Notebook {
             newNote.setNoteParams(new HashMap<>(note.getNoteParams()));
             newNote.setRunning(false);
 
-            saveNote(newNote, subject);
-            authorizationService.createNoteAuth(newNote.getId(), subject);
             return null;
           });
-
-        return newNoteId;
       });
   }
 
@@ -517,11 +590,11 @@ public class Notebook {
   }
 
   public void saveNote(Note note, AuthenticationInfo subject) throws IOException {
-    noteManager.saveNote(note, subject);
+    noteManager.saveExistingNote(note, subject);
   }
 
   public void updateNote(Note note, AuthenticationInfo subject) throws IOException {
-    noteManager.saveNote(note, subject);
+    noteManager.saveExistingNote(note, subject);
     fireNoteUpdateEvent(note, subject);
   }
 
@@ -554,6 +627,7 @@ public class Notebook {
 
   public void moveNote(String noteId, String newNotePath, AuthenticationInfo subject) throws IOException {
     LOGGER.info("Move note {} to {}", noteId, newNotePath);
+    NotebookPathValidator.rejectTraversalSegments(newNotePath);
     noteManager.moveNote(noteId, newNotePath, subject);
   }
 
@@ -563,26 +637,33 @@ public class Notebook {
   }
 
   public void removeFolder(String folderPath, AuthenticationInfo subject) throws IOException {
+    NotebookPathValidator.requireAbsoluteFolderPath(folderPath);
+    if ("/".equals(folderPath)) {
+      throw new IOException("Cannot remove the notebook root");
+    }
+    NotebookPathValidator.rejectTraversalSegments(folderPath);
     LOGGER.info("Remove folder {}", folderPath);
-    // Notes must be loaded and their remove listeners fired before the folder (and its
-    // underlying repo storage) is deleted, otherwise the note content is no longer
-    // available to run the same per-note cleanup as removeNote(String, AuthenticationInfo).
+    // Load the notes before deleting their storage, but defer every visible removal side effect
+    // until NotebookRepoSync has preflighted all repositories and the storage mutation succeeds.
     List<NoteInfo> noteInfos = noteManager.getNoteInfoRecursively(folderPath);
+    List<Note> notes = new ArrayList<>();
     for (NoteInfo noteInfo : noteInfos) {
       processNote(noteInfo.getId(),
         note -> {
           if (note != null) {
-            note.setRemoved(true);
-            authorizationService.removeNoteAuth(note.getId());
-            fireNoteRemoveEvent(note, subject);
-            if (zConf.isEventBusEnabled()) {
-              eventBus.post(new NoteRemovedEvent(note, subject));
-            }
+            notes.add(note);
           }
           return null;
         });
     }
     noteManager.removeFolder(folderPath, subject);
+    for (Note note : notes) {
+      authorizationService.removeNoteAuth(note.getId());
+      fireNoteRemoveEvent(note, subject);
+      if (zConf.isEventBusEnabled()) {
+        eventBus.post(new NoteRemovedEvent(note, subject));
+      }
+    }
   }
 
   public void emptyTrash(AuthenticationInfo subject) throws IOException {
@@ -632,7 +713,7 @@ public class Notebook {
     if (((NotebookRepoSync) notebookRepo).isRevisionSupportedInDefaultRepo()) {
       Note note = ((NotebookRepoWithVersionControl) notebookRepo)
               .setNoteRevision(noteId, notePath, revisionId, subject);
-      noteManager.saveNote(note);
+      noteManager.saveExistingNote(note, AuthenticationInfo.ANONYMOUS);
       return note;
     } else {
       return null;

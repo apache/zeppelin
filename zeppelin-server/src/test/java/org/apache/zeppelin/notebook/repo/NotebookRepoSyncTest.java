@@ -18,6 +18,7 @@
 package org.apache.zeppelin.notebook.repo;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -476,6 +477,129 @@ class NotebookRepoSyncTest {
 
       verify(primaryRepo, times(1)).remove("noteId", "notePath", anonymous);
       verify(secondaryRepo, never()).remove("noteId", "notePath", anonymous);
+    }
+  }
+
+  @Test
+  void testPrimaryMovePreflightFailureLeavesNoteManagerUnchanged() throws IOException {
+    NotebookRepo primaryRepo = mock(NotebookRepo.class);
+    NotebookRepo secondaryRepo = mock(NotebookRepo.class);
+
+    try (NotebookRepoSync repoSync = newSyncWithRepos(primaryRepo, secondaryRepo)) {
+      NoteManager manager = new NoteManager(repoSync, zConf);
+      Note note = new Note();
+      note.setZeppelinConfiguration(zConf);
+      note.setNoteParser(noteParser);
+      String originalPath = "/folder/note";
+      String rejectedPath = "/file:/outside/note";
+      note.setPath(originalPath);
+      manager.addNote(note, anonymous);
+      doThrow(new IOException("primary preflight failed"))
+          .when(primaryRepo)
+          .validateNoteMove(note.getId(), originalPath, rejectedPath, anonymous);
+
+      assertThrows(IOException.class,
+          () -> manager.moveNote(note.getId(), rejectedPath, anonymous));
+
+      assertEquals(originalPath, manager.getNotesInfo().get(note.getId()));
+      assertTrue(manager.containsNote(originalPath));
+      assertFalse(manager.containsNote(rejectedPath));
+      assertEquals(originalPath, manager.processNote(note.getId(), Note::getPath));
+      verify(primaryRepo).validateNoteMove(note.getId(), originalPath, rejectedPath, anonymous);
+      verify(secondaryRepo, never())
+          .validateNoteMove(note.getId(), originalPath, rejectedPath, anonymous);
+      verify(primaryRepo, never()).move(note.getId(), originalPath, rejectedPath, anonymous);
+      verify(secondaryRepo, never()).move(note.getId(), originalPath, rejectedPath, anonymous);
+    }
+  }
+
+  @Test
+  void testSecondaryFolderMovePreflightFailureLeavesPrimaryAndNoteManagerUnchanged()
+      throws IOException {
+    NotebookRepo primaryRepo = mock(NotebookRepo.class);
+    NotebookRepo secondaryRepo = mock(NotebookRepo.class);
+
+    try (NotebookRepoSync repoSync = newSyncWithRepos(primaryRepo, secondaryRepo)) {
+      NoteManager manager = new NoteManager(repoSync, zConf);
+      Note note = new Note();
+      note.setZeppelinConfiguration(zConf);
+      note.setNoteParser(noteParser);
+      String originalPath = "/folder/note";
+      String rejectedPath = "/file:/outside";
+      note.setPath(originalPath);
+      manager.addNote(note, anonymous);
+      doThrow(new IOException("secondary preflight failed"))
+          .when(secondaryRepo)
+          .validateFolderMove("/folder", rejectedPath, anonymous);
+
+      assertThrows(IOException.class,
+          () -> manager.moveFolder("/folder", rejectedPath, anonymous));
+
+      assertEquals(originalPath, manager.getNotesInfo().get(note.getId()));
+      assertTrue(manager.containsFolder("/folder"));
+      assertFalse(manager.containsFolder(rejectedPath));
+      assertEquals(originalPath, manager.processNote(note.getId(), Note::getPath));
+      verify(primaryRepo).validateFolderMove("/folder", rejectedPath, anonymous);
+      verify(secondaryRepo).validateFolderMove("/folder", rejectedPath, anonymous);
+      verify(primaryRepo, never()).move("/folder", rejectedPath, anonymous);
+      verify(secondaryRepo, never()).move("/folder", rejectedPath, anonymous);
+    }
+  }
+
+  @Test
+  void testSecondaryFolderRemovalPreflightFailureLeavesNotebookUnchanged() throws IOException {
+    NotebookRepo primaryRepo = mock(NotebookRepo.class);
+    NotebookRepo secondaryRepo = mock(NotebookRepo.class);
+    when(primaryRepo.getNoteParser()).thenReturn(noteParser);
+
+    try (NotebookRepoSync repoSync = newSyncWithRepos(primaryRepo, secondaryRepo)) {
+      NoteManager manager = new NoteManager(repoSync, zConf);
+      AuthorizationService guardedAuthorizationService =
+          new AuthorizationService(manager, zConf, storage);
+      Notebook guardedNotebook = new Notebook(zConf, guardedAuthorizationService,
+          repoSync, manager, factory, interpreterSettingManager, credentials, eventBus);
+      AuthenticationInfo owner = new AuthenticationInfo("owner");
+      String noteId = guardedNotebook.createNote("/folder/note", "test", owner);
+      Set<String> owners = new HashSet<>(guardedAuthorizationService.getOwners(noteId));
+      doThrow(new IOException("secondary preflight failed"))
+          .when(secondaryRepo).validateFolderRemoval("/folder", owner);
+
+      assertThrows(IOException.class,
+          () -> guardedNotebook.removeFolder("/folder", owner));
+
+      assertEquals("/folder/note", manager.getNotesInfo().get(noteId));
+      assertTrue(guardedNotebook.containsFolder("/folder"));
+      assertTrue(guardedNotebook.containsNote("/folder/note"));
+      assertFalse(guardedNotebook.processNote(noteId, Note::isRemoved));
+      assertEquals(owners, guardedAuthorizationService.getOwners(noteId));
+      verify(primaryRepo).validateFolderRemoval("/folder", owner);
+      verify(secondaryRepo).validateFolderRemoval("/folder", owner);
+      verify(primaryRepo, never()).remove("/folder", owner);
+      verify(secondaryRepo, never()).remove("/folder", owner);
+    }
+  }
+
+  @Test
+  void testSuccessfulFolderRemovalPreflightsEachRepositoryOnce() throws IOException {
+    NotebookRepo primaryRepo = mock(NotebookRepo.class);
+    NotebookRepo secondaryRepo = mock(NotebookRepo.class);
+    when(primaryRepo.getNoteParser()).thenReturn(noteParser);
+
+    try (NotebookRepoSync repoSync = newSyncWithRepos(primaryRepo, secondaryRepo)) {
+      NoteManager manager = new NoteManager(repoSync, zConf);
+      AuthorizationService guardedAuthorizationService =
+          new AuthorizationService(manager, zConf, storage);
+      Notebook guardedNotebook = new Notebook(zConf, guardedAuthorizationService,
+          repoSync, manager, factory, interpreterSettingManager, credentials, eventBus);
+      AuthenticationInfo owner = new AuthenticationInfo("owner");
+      guardedNotebook.createNote("/folder/note", "test", owner);
+
+      guardedNotebook.removeFolder("/folder", owner);
+
+      verify(primaryRepo, times(1)).validateFolderRemoval("/folder", owner);
+      verify(secondaryRepo, times(1)).validateFolderRemoval("/folder", owner);
+      verify(primaryRepo, times(1)).remove("/folder", owner);
+      verify(secondaryRepo, times(1)).remove("/folder", owner);
     }
   }
 
