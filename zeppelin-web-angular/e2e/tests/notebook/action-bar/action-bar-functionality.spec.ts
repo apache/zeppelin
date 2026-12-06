@@ -12,7 +12,6 @@
 
 /// <reference lib="es2024.promise" />
 
-import { readFile } from 'node:fs/promises';
 import { Download, expect, test } from '@playwright/test';
 import { NotebookActionBarPage } from '../../../models/notebook-action-bar-page';
 import { deleteNote } from '../../../models/notebook-core-read-page.util';
@@ -21,7 +20,9 @@ import {
   waitForZeppelinReady,
   PAGES,
   createTestNotebookWithName,
+  downloadFilename,
   navigateToNotebookWithFallback,
+  readDownload,
   setParagraphText
 } from '../../../utils';
 
@@ -41,14 +42,6 @@ interface ExportedZeppelinNote {
   name: string;
   paragraphs: Array<{ text: string }>;
 }
-
-const readDownload = async (download: Download): Promise<string> => {
-  const file = await download.path();
-  if (!file) {
-    throw new Error('The notebook export did not produce a local file');
-  }
-  return readFile(file, 'utf8');
-};
 
 test.describe('Notebook Action Bar Functionality', () => {
   // JUSTIFIED: page objects and notebook ids are stored in describe scope; fullyParallel can overwrite them.
@@ -213,7 +206,7 @@ test.describe('Notebook Action Bar Functionality', () => {
         const downloadEvent = page.waitForEvent('download');
         await actionBarPage.exportIpynbButton.click();
         const download = await downloadEvent;
-        expect(download.suggestedFilename()).toBe(`${notebook.notebookName}.ipynb`);
+        expect(downloadFilename(download)).toBe(`${notebook.notebookName}.ipynb`);
         const content = await readDownload(download);
         expect(content.charCodeAt(0)).not.toBe(0xfeff);
         const converted = JSON.parse(content) as ExportedNbformat;
@@ -259,7 +252,7 @@ test.describe('Notebook Action Bar Functionality', () => {
         const downloadEvent = page.waitForEvent('download');
         await actionBarPage.exportButton.click();
         const download = await downloadEvent;
-        expect(download.suggestedFilename()).toBe(`${notebook.notebookName}.zpln`);
+        expect(downloadFilename(download)).toBe(`${notebook.notebookName}.zpln`);
         const content = await readDownload(download);
         expect(content.charCodeAt(0)).not.toBe(0xfeff);
         const exported = JSON.parse(content) as ExportedZeppelinNote;
@@ -272,7 +265,7 @@ test.describe('Notebook Action Bar Functionality', () => {
           requestAnimationFrame(() => resolve());
           return promise;
         });
-        expect(downloads.map(item => item.suggestedFilename())).toEqual([
+        expect(downloads.map(downloadFilename)).toEqual([
           `${notebook.notebookName}.ipynb`,
           `${notebook.notebookName}.ipynb`,
           `${notebook.notebookName}.zpln`

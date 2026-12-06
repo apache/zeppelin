@@ -11,8 +11,9 @@
  */
 
 import { globSync } from 'fs';
+import { readFile } from 'fs/promises';
 import { join, sep } from 'path';
-import { test, expect, Page, TestInfo } from '@playwright/test';
+import { test, expect, Download, Page, TestInfo } from '@playwright/test';
 import { LoginTestUtil, TestCredentials } from './models/login-page.util';
 import { E2E_TEST_FOLDER } from './models/base-page';
 import { LoginPage } from './models/login-page';
@@ -617,4 +618,18 @@ export const createTestNotebook = async (
 ): Promise<{ noteId: string; paragraphId: string }> => {
   const { noteId, paragraphId } = await createTestNotebookWithName(page, { folderPath });
   return { noteId, paragraphId };
+};
+
+// WebKit on macOS reports a downloaded file name in decomposed Unicode (NFD), so a name with
+// Hangul or accents does not equal the composed string the test built. Compare names through this.
+export const downloadFilename = (download: Download): string =>
+  // eslint-disable-next-line no-restricted-syntax -- the one sanctioned call
+  download.suggestedFilename().normalize('NFC');
+
+export const readDownload = async (download: Download): Promise<string> => {
+  const file = await download.path();
+  if (!file) {
+    throw new Error('The download did not produce a local file');
+  }
+  return readFile(file, 'utf8');
 };
