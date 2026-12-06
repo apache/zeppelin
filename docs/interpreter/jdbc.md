@@ -58,7 +58,7 @@ By now, it has been tested with:
     </li>
     <li style="padding-bottom: 5px; list-style: circle">
       <a href="https://trino.io/" target="_blank" rel="noopener noreferrer">Presto/Trino</a> - 
-      <a href="https://trino.io/docs/current/installation/jdbc.html" target="_blank" rel="noopener noreferrer">JDBC Driver</a>
+      <a href="https://trino.io/docs/current/client/jdbc.html" target="_blank" rel="noopener noreferrer">JDBC Driver</a>
     </li>
     <li style="padding-bottom: 5px; list-style: circle">
       <a href="https://impala.apache.org/" target="_blank" rel="noopener noreferrer">Impala</a> - 
@@ -458,7 +458,7 @@ Here are some examples you can refer to. Including the below connectors, you can
   </tr>
 </table>
 
-[Postgres JDBC Driver Docs](https://jdbc.postgresql.org/documentation/documentation.html)
+[Postgres JDBC Driver Docs](https://jdbc.postgresql.org/documentation/)
 
 ##### Dependencies
 <table class="table-configuration">
@@ -764,7 +764,7 @@ Properties
   </tr>
 </table>
 
-[Trino JDBC Driver Docs](https://trino.io/docs/current/installation/jdbc.html) <br/>
+[Trino JDBC Driver Docs](https://trino.io/docs/current/client/jdbc.html) <br/>
 [Presto JDBC Driver Docs](https://prestodb.io/docs/current/installation/jdbc.html)
 
 Dependencies
