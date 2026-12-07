@@ -901,7 +901,7 @@ public class Note implements JsonSerializable {
     // add the default interpreter group
     InterpreterSetting defaultIntpSetting =
             interpreterSettingManager.getByName(getDefaultInterpreterGroup());
-    if (defaultIntpSetting != null && defaultIntpSetting.isUserAuthorized(userAndRoles)) {
+    if (defaultIntpSetting != null) {
       settings.add(defaultIntpSetting);
     }
     // add the interpreter setting with the same group of default interpreter group

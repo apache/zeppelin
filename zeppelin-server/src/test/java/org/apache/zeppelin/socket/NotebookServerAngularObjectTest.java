@@ -524,8 +524,8 @@ class NotebookServerAngularObjectTest {
     currentNote = restrictedNote;
     AngularObject binding = restrictedRegistry.add(NAME, "initial", NOTE, PARAGRAPH, false);
 
-    assertTrue(restrictedNote.getBindedInterpreterSettings(
-        Collections.singletonList(WRITER)).isEmpty());
+    assertEquals(Collections.singletonList(restrictedSetting),
+        restrictedNote.getBindedInterpreterSettings(Collections.singletonList(WRITER)));
 
     send(OP.ANGULAR_OBJECT_UPDATED, WRITER, PARAGRAPH, "edited");
 
