@@ -53,7 +53,7 @@ const createChart = (): ScatterFixture => {
   table.columns = ['x', 'y', 'size', 'other', 'group'];
   table.rows = [
     { x: '1', y: '10', size: '2', other: '20', group: 'A' },
-    { x: '2', y: '10', size: '8', other: '8', group: 'B' },
+    { x: '2', y: '10', size: '11', other: '11', group: 'B' },
     { x: '3', y: '10', size: '20', other: '2', group: 'A' }
   ];
 
@@ -144,10 +144,20 @@ describe('ScatterChartVisualizationComponent point sizes', () => {
     expect(positionsAndGroups()).toEqual(baseline);
   });
 
+  it('renders equal increases in marker area for evenly spaced size values', () => {
+    fixture = createChart();
+    fixture.selectSize('size');
+
+    const [small, medium, large] = fixture.radii().map(radius => Math.PI * radius ** 2);
+    expect(medium - small).toBeGreaterThan(0);
+    expect(large - medium).toBeCloseTo(medium - small);
+  });
+
   it('restores the default rendered radii when the size selection is cleared', () => {
     fixture = createChart();
     fixture.selectSize();
     const defaultRadii = fixture.radii();
+    expect(defaultRadii).toEqual(Array(3).fill(defaultRadii[0]));
 
     fixture.selectSize('size');
     expect(fixture.radii()).not.toEqual(defaultRadii);

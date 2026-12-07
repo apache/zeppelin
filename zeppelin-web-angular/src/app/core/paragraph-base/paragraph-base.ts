@@ -28,7 +28,8 @@ import {
   isTerminalParagraphState,
   ParagraphItem,
   ParagraphIResultsMsgItem,
-  WebSocketMessage
+  WebSocketMessage,
+  textChecksum
 } from '@zeppelin/sdk';
 
 import { diff_match_patch as DiffMatchPatch } from 'diff-match-patch';
@@ -42,6 +43,9 @@ import {
 import { AngularContextManager } from './angular-context-manager';
 import { NoteStatus } from './note-status';
 import { ParagraphOutputState } from './paragraph-output-state';
+
+/** The patches of one patch message this client sent. */
+type SentPatch = Array<typeof DiffMatchPatch.patch_obj>;
 
 export const ParagraphStatus = ParagraphStates;
 
@@ -59,8 +63,15 @@ export abstract class ParagraphBase extends MessageListenersManager {
   colWidthOption = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
   editorSetting: ParagraphEditorSetting = {};
   private readonly outputState = new ParagraphOutputState();
-  private readonly pendingParagraphSaves = new Map<string, { sequence: number; originalText?: string }>();
+  // One entry per patch message sent, since the server applies each message on its own.
+  private readonly pendingParagraphSaves = new Map<
+    string,
+    { sequence: number; originalText?: string; checked: boolean; ownPatches: SentPatch[] }
+  >();
   private paragraphSaveSequence = 0;
+  // Recovery requests are tracked apart from saves: a save acknowledges text this client sent,
+  // while a recovery answer carries text it has not seen and must not discard edits made since.
+  private readonly pendingParagraphFetches = new Map<string, { ownPatches: SentPatch[] }>();
 
   constructor(
     public messageService: Message,
@@ -206,8 +217,17 @@ export abstract class ParagraphBase extends MessageListenersManager {
       if (!this.paragraph.text) {
         this.paragraph.text = '';
       }
+      // patch_apply never throws: it drops a hunk it cannot place, and fuzzy matching can apply
+      // one at the wrong offset while still reporting success. Comparing against the sender's
+      // checksums is the only way to tell both apart.
+      const startedFromSameText = data.baseChecksum === textChecksum(this.paragraph.text);
       this.paragraph.text = this.diffMatchPatch.patch_apply(patch, this.paragraph.text)[0];
       this.originalText = this.paragraph.text;
+      if (startedFromSameText && data.afterChecksum !== textChecksum(this.paragraph.text)) {
+        // we no longer hold the text the sender produced, so ask for this paragraph again
+        const msgId = this.messageService.getParagraph(this.paragraph.id, data.noteId);
+        this.pendingParagraphFetches.set(msgId, { ownPatches: [] });
+      }
       this.cdr.markForCheck();
     }
   }
@@ -336,17 +356,41 @@ export abstract class ParagraphBase extends MessageListenersManager {
     );
   }
 
-  protected trackParagraphSave(msgId: string): void {
-    this.pendingParagraphSaves.set(msgId, { sequence: ++this.paragraphSaveSequence, originalText: this.originalText });
+  /** `checked` marks a commit that carries a base checksum, so the server may reject it. */
+  protected trackParagraphSave(msgId: string, checked = false): void {
+    this.pendingParagraphSaves.set(msgId, {
+      sequence: ++this.paragraphSaveSequence,
+      originalText: this.originalText,
+      checked,
+      ownPatches: []
+    });
+  }
+
+  protected recordOwnPatch(patches: SentPatch): void {
+    for (const pending of [...this.pendingParagraphSaves.values(), ...this.pendingParagraphFetches.values()]) {
+      pending.ownPatches.push(patches);
+    }
+  }
+
+  /** The patches sent after `serverText` reached the server after it, so replaying them gives its current text. */
+  private rebaseOnServerText(serverText: string, ownPatches: SentPatch[]): void {
+    if (this.paragraph) {
+      this.paragraph.text = ownPatches.reduce(
+        (text, patches) => this.diffMatchPatch.patch_apply(patches, text)[0],
+        serverText
+      );
+      this.originalText = this.paragraph.text;
+      this.dirtyText = undefined;
+    }
   }
 
   private consumeParagraphSave(
     msgId: string | undefined,
     savedText: string
-  ): { acknowledged: boolean; hasNewerSave: boolean } {
+  ): { acknowledged: boolean; hasNewerSave: boolean; rebased: boolean } {
     const pendingSave = msgId === undefined ? undefined : this.pendingParagraphSaves.get(msgId);
     if (pendingSave === undefined) {
-      return { acknowledged: false, hasNewerSave: false };
+      return { acknowledged: false, hasNewerSave: false, rebased: false };
     }
     const hasNewerSave = Array.from(this.pendingParagraphSaves.values()).some(
       ({ sequence }) => sequence > pendingSave.sequence
@@ -358,20 +402,27 @@ export abstract class ParagraphBase extends MessageListenersManager {
         this.pendingParagraphSaves.delete(pendingMsgId);
       }
     }
-    // Skip when a newer save or a patch has already moved the saved baseline past this acknowledgement.
-    if (!hasNewerSave && this.originalText === pendingSave.originalText) {
+    // A checked commit is answered with the text the server held then: the committed text, or its
+    // own text when it rejected the commit.
+    if (pendingSave.checked) {
+      this.rebaseOnServerText(savedText, pendingSave.ownPatches);
+    } else if (!hasNewerSave && this.originalText === pendingSave.originalText) {
+      // Skip when a newer save or a patch has already moved the saved baseline past this acknowledgement.
       this.originalText = savedText;
     }
-    return { acknowledged: true, hasNewerSave };
+    return { acknowledged: true, hasNewerSave, rebased: pendingSave.checked };
   }
 
   updateAllScopeTexts(oldPara: ParagraphItem, newPara: ParagraphItem, msgId?: string) {
     if (!this.paragraph) {
       throw new Error('paragraph is not defined');
     }
-    const { acknowledged, hasNewerSave } = this.consumeParagraphSave(msgId, newPara.text);
+    const { acknowledged, hasNewerSave, rebased } = this.consumeParagraphSave(msgId, newPara.text);
+    const recovery = this.consumeParagraphFetch(msgId);
 
-    if (oldPara.text !== newPara.text) {
+    if (recovery !== undefined) {
+      this.rebaseOnServerText(newPara.text, recovery.ownPatches);
+    } else if (!rebased && oldPara.text !== newPara.text) {
       const hasLocalEdit = this.dirtyText !== undefined && this.dirtyText !== newPara.text;
       const staleSaveAcknowledgement = acknowledged && (hasLocalEdit || hasNewerSave);
       const staleBroadcastOfSavedText = hasLocalEdit && this.originalText === newPara.text;
@@ -382,6 +433,18 @@ export abstract class ParagraphBase extends MessageListenersManager {
       }
     }
     this.cdr.markForCheck();
+  }
+
+  /** Reports whether this message answers a recovery request, and the patches sent since then. */
+  private consumeParagraphFetch(msgId: string | undefined): { ownPatches: SentPatch[] } | undefined {
+    if (msgId === undefined) {
+      return undefined;
+    }
+    const pendingFetch = this.pendingParagraphFetches.get(msgId);
+    if (pendingFetch !== undefined) {
+      this.pendingParagraphFetches.delete(msgId);
+    }
+    return pendingFetch;
   }
 
   updateParagraphObjectWhenUpdated(newPara: ParagraphItem) {
