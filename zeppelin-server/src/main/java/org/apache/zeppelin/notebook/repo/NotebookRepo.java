@@ -72,6 +72,19 @@ public interface NotebookRepo extends Closeable {
   void save(Note note, AuthenticationInfo subject) throws IOException;
 
   /**
+   * Validates a new note destination without changing repository state.
+   *
+   * <p>The default preserves source and binary compatibility for external repository plugins.
+   * Implementations with repository-specific path rules should override this method and perform
+   * the same destination checks as {@link #save(Note, AuthenticationInfo)}.
+   */
+  default void validateNotePath(String noteId,
+                                String notePath,
+                                AuthenticationInfo subject) throws IOException {
+    // no-op
+  }
+
+  /**
    *
    * Move given note to another path
    *

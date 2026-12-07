@@ -455,7 +455,8 @@ public class NotebookServer implements AngularObjectRegistryListener,
           listNotesInfo(conn, context);
           break;
         case RELOAD_NOTES_FROM_REPO:
-          broadcastReloadedNoteList(context);
+          getNotebookService().reloadAllNotes(context);
+          broadcastNoteListUpdate();
           break;
         case GET_HOME_NOTE:
           getHomeNote(conn, context);

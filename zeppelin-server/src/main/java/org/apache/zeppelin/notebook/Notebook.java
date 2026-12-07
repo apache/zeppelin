@@ -58,6 +58,7 @@ import org.apache.zeppelin.notebook.NoteManager.Folder;
 import org.apache.zeppelin.notebook.NoteManager.NoteNode;
 import org.apache.zeppelin.notebook.repo.NotebookPathValidator;
 import org.apache.zeppelin.notebook.repo.NotebookRepo;
+import org.apache.zeppelin.notebook.repo.NotebookRepoOperationNotAppliedException;
 import org.apache.zeppelin.notebook.repo.NotebookRepoSync;
 import org.apache.zeppelin.notebook.repo.NotebookRepoWithVersionControl;
 import org.apache.zeppelin.notebook.repo.NotebookRepoWithVersionControl.Revision;
@@ -354,46 +355,41 @@ public class Notebook {
             new Note(notePath, defaultInterpreterGroup, replFactory, interpreterSettingManager,
                     paragraphJobListener, credentials, creationListeners, zConf,
                     notebookRepo.getNoteParser());
+    if (initializer != null) {
+      initializer.process(note);
+    }
     NotebookPathValidator.rejectTraversalSegments(note.getPath());
-    boolean noteAdded = false;
-    boolean noteAuthCreated = false;
-    boolean noteSaveAttempted = false;
+    // Repository-specific validation must precede authorization, storage, and publication.
+    notebookRepo.validateNotePath(note.getId(), note.getPath(), subject);
+
+    AuthorizationService.NoteAuthRegistration authorizationRegistration = null;
+    boolean inMemoryPublicationAttempted = false;
     try {
-      // Create the in-memory authorization before publishing the note through NoteManager.
-      authorizationService.createNoteAuth(note.getId(), subject);
-      noteAuthCreated = true;
-      // addNote may publish tree/cache state before a later failure escapes, so rollback must
-      // attempt note removal even when addNote does not return normally.
-      noteAdded = true;
-      noteManager.addNote(note, subject);
-      authorizationService.saveNoteAuth();
-      if (initializer != null) {
-        initializer.process(note);
-      }
+      authorizationRegistration =
+          authorizationService.createNoteAuthAndSave(note.getId(), subject);
       if (save) {
-        noteSaveAttempted = true;
-        noteManager.saveExistingNote(note, subject);
+        // The repository save completes before tree/cache publication. A failed save can therefore
+        // never leave a ghost note in memory.
+        noteManager.addAndSaveNote(note, subject);
+      } else {
+        // Preserve the public save=false extension seam. Exact-object cleanup below handles an
+        // implementation that throws after super.addNote() has already published the note.
+        inMemoryPublicationAttempted = true;
+        noteManager.addNote(note, subject);
       }
     } catch (IOException | RuntimeException e) {
-      if (noteAdded) {
+      if (inMemoryPublicationAttempted) {
         try {
-          if (noteSaveAttempted) {
-            noteManager.removeNote(note.getId(), subject);
-          } else {
-            noteManager.removeNoteFromMemory(note.getId());
-          }
+          noteManager.removeNoteFromMemoryIfCurrent(note);
         } catch (IOException | RuntimeException cleanupException) {
           e.addSuppressed(cleanupException);
         }
       }
-      if (noteAuthCreated) {
+      boolean repositoryProvedNoEffect = e instanceof NotebookRepoOperationNotAppliedException
+          || e instanceof NoteManager.NotePathAlreadyExistsNotAppliedException;
+      if (authorizationRegistration != null && (!save || repositoryProvedNoEffect)) {
         try {
-          authorizationService.removeNoteAuth(note.getId());
-        } catch (RuntimeException cleanupException) {
-          e.addSuppressed(cleanupException);
-        }
-        try {
-          authorizationService.saveNoteAuth();
+          authorizationService.removeNoteAuthAndSaveIfCurrent(authorizationRegistration);
         } catch (IOException | RuntimeException cleanupException) {
           e.addSuppressed(cleanupException);
         }
@@ -713,7 +709,7 @@ public class Notebook {
     if (((NotebookRepoSync) notebookRepo).isRevisionSupportedInDefaultRepo()) {
       Note note = ((NotebookRepoWithVersionControl) notebookRepo)
               .setNoteRevision(noteId, notePath, revisionId, subject);
-      noteManager.saveExistingNote(note, AuthenticationInfo.ANONYMOUS);
+      noteManager.saveRevisionNote(note, notePath, AuthenticationInfo.ANONYMOUS);
       return note;
     } else {
       return null;

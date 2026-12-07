@@ -147,6 +147,8 @@ class FileSystemNotebookRepoTest {
     assertDoesNotThrow(() -> NotebookPathValidator.rejectTraversalSegments(invalidPath));
     String id = note.getId();
     note.setPath(invalidPath);
+    assertContainmentRejection(
+        () -> hdfsNotebookRepo.validateNotePath(id, invalidPath, authInfo));
     assertContainmentRejection(() -> hdfsNotebookRepo.save(note, authInfo));
     note.setPath(originalPath);
     assertContainmentRejection(() -> hdfsNotebookRepo.get(id, invalidPath, authInfo));

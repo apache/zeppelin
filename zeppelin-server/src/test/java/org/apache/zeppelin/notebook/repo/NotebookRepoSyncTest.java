@@ -22,6 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -36,6 +38,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.commons.io.FileUtils;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.conf.ZeppelinConfiguration.ConfVars;
@@ -52,6 +55,7 @@ import org.apache.zeppelin.notebook.NoteInfo;
 import org.apache.zeppelin.notebook.NoteManager;
 import org.apache.zeppelin.notebook.NoteParser;
 import org.apache.zeppelin.notebook.Notebook;
+import org.apache.zeppelin.notebook.NotebookAuthorizationInfoSaving;
 import org.apache.zeppelin.notebook.Paragraph;
 import org.apache.zeppelin.plugin.PluginManager;
 import org.apache.zeppelin.storage.ConfigStorage;
@@ -510,6 +514,43 @@ class NotebookRepoSyncTest {
           .validateNoteMove(note.getId(), originalPath, rejectedPath, anonymous);
       verify(primaryRepo, never()).move(note.getId(), originalPath, rejectedPath, anonymous);
       verify(secondaryRepo, never()).move(note.getId(), originalPath, rejectedPath, anonymous);
+    }
+  }
+
+  @Test
+  void testCreatePreflightChecksEveryRepositoryBeforePublication() throws IOException {
+    NotebookRepo primaryRepo = mock(NotebookRepo.class);
+    NotebookRepo secondaryRepo = mock(NotebookRepo.class);
+    when(primaryRepo.getNoteParser()).thenReturn(noteParser);
+    AtomicReference<String> rejectedNoteId = new AtomicReference<>();
+    doAnswer(invocation -> {
+      rejectedNoteId.set(invocation.getArgument(0));
+      throw new IOException("secondary preflight failed");
+    }).when(secondaryRepo).validateNotePath(
+        any(String.class), any(String.class), any(AuthenticationInfo.class));
+
+    try (NotebookRepoSync repoSync = newSyncWithRepos(primaryRepo, secondaryRepo)) {
+      NoteManager manager = new NoteManager(repoSync, zConf);
+      AuthorizationService guardedAuthorizationService =
+          new AuthorizationService(manager, zConf, storage);
+      Notebook guardedNotebook = new Notebook(zConf, guardedAuthorizationService,
+          repoSync, manager, factory, interpreterSettingManager, credentials, eventBus);
+      AuthenticationInfo owner = new AuthenticationInfo("owner");
+
+      assertThrows(IOException.class,
+          () -> guardedNotebook.createNote("/folder/note", "test", owner));
+
+      assertTrue(manager.getNotesInfo().isEmpty());
+      assertFalse(guardedNotebook.containsNote("/folder/note"));
+      assertTrue(guardedAuthorizationService.getOwners(rejectedNoteId.get()).isEmpty());
+      NotebookAuthorizationInfoSaving persistedAuthorization =
+          storage.loadNotebookAuthorization();
+      assertTrue(persistedAuthorization == null
+          || !persistedAuthorization.getAuthInfo().containsKey(rejectedNoteId.get()));
+      verify(primaryRepo).validateNotePath(rejectedNoteId.get(), "/folder/note", owner);
+      verify(secondaryRepo).validateNotePath(rejectedNoteId.get(), "/folder/note", owner);
+      verify(primaryRepo, never()).save(any(Note.class), eq(owner));
+      verify(secondaryRepo, never()).save(any(Note.class), eq(owner));
     }
   }
 
