@@ -458,6 +458,20 @@ class NoteManagerTest {
   }
 
   @Test
+  void explicitReplacementBecomesTheOnlySaveableIncarnation() throws Exception {
+    Note original = createNote("/prod/revision");
+    noteManager.saveNote(original);
+    Note replacement = createNote(original.getPath());
+    replacement.setId(original.getId());
+
+    noteManager.replaceNote(replacement, AuthenticationInfo.ANONYMOUS);
+    noteManager.saveNote(original);
+
+    assertTrue(original.isRemoved());
+    assertSame(replacement, noteManager.processNote(original.getId(), note -> note));
+  }
+
+  @Test
   void globalReloadRetiresADeletedCachedIncarnationBeforeLateSave() throws Exception {
     ReloadingNotebookRepo repo = new ReloadingNotebookRepo();
     NoteManager manager = new NoteManager(repo, zConf);
@@ -552,7 +566,7 @@ class NoteManagerTest {
           Thread.currentThread().interrupt();
           throw new IOException(e);
         }
-        noteManager.moveNote(note.getId(), "/destination/lock-order",
+        noteManager.moveNote(note.getId(), "/destination/renamed",
             AuthenticationInfo.ANONYMOUS);
         return null;
       }));
@@ -565,7 +579,7 @@ class NoteManagerTest {
       allowMove.countDown();
       processing.get(5, TimeUnit.SECONDS);
       exclusive.get(5, TimeUnit.SECONDS);
-      assertEquals("/destination/lock-order", noteManager.getNotesInfo().get(note.getId()));
+      assertEquals("/destination/renamed", noteManager.getNotesInfo().get(note.getId()));
     } finally {
       allowMove.countDown();
       executor.shutdownNow();
