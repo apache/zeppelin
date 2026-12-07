@@ -85,6 +85,64 @@ class ParagraphOutputDispatcherTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void appendInterruptDoesNotReachAnotherCallbackOrStopOutput(boolean fail) throws Exception {
+    RemoteInterpreterProcessListener listener = mock(RemoteInterpreterProcessListener.class);
+    doAnswer(call -> {
+      Thread.currentThread().interrupt();
+      if (fail) {
+        throw new IllegalStateException("append failed");
+      }
+      return null;
+    }).when(listener).onParagraphOutputAppend("note", "first", 0, null, "first");
+    AtomicBoolean nextAppendInterrupted = new AtomicBoolean(true);
+    doAnswer(call -> {
+      nextAppendInterrupted.set(Thread.currentThread().isInterrupted());
+      return null;
+    }).when(listener).onParagraphOutputAppend("note", "second", 0, null, "second");
+
+    try (ParagraphOutputDispatcher dispatcher = new ParagraphOutputDispatcher(listener, 1)) {
+      dispatcher.appendOutput("note", "first", 0, null, "first");
+      dispatcher.appendOutput("note", "second", 0, null, "second");
+      dispatcher.updateOutput("note", "second", 0, null, InterpreterResult.Type.TEXT, "first update")
+          .get(5, TimeUnit.SECONDS);
+      dispatcher.updateOutput("note", "second", 0, null, InterpreterResult.Type.TEXT, "later update")
+          .get(5, TimeUnit.SECONDS);
+      assertFalse(nextAppendInterrupted.get());
+      verify(listener).onParagraphOutputUpdated(
+          "note", "second", 0, null, InterpreterResult.Type.TEXT, "later update");
+    }
+  }
+
+  @Test
+  void updateAllClearsInterruptBetweenCallbacksAndKeepsWorkerAlive() throws Exception {
+    RemoteInterpreterProcessListener listener = mock(RemoteInterpreterProcessListener.class);
+    doAnswer(call -> {
+      Thread.currentThread().interrupt();
+      return null;
+    }).when(listener).onParagraphOutputClear("note", "para", null);
+    doAnswer(call -> {
+      assertFalse(Thread.currentThread().isInterrupted());
+      Thread.currentThread().interrupt();
+      return null;
+    }).when(listener).onParagraphOutputUpdated(
+        anyString(), anyString(), anyInt(), isNull(), any(), anyString());
+
+    try (ParagraphOutputDispatcher dispatcher = new ParagraphOutputDispatcher(listener, 1)) {
+      dispatcher.updateAllOutput("note", "para", null, List.of(
+          new InterpreterResultMessage(InterpreterResult.Type.TEXT, "first"),
+          new InterpreterResultMessage(InterpreterResult.Type.TEXT, "second")))
+          .get(5, TimeUnit.SECONDS);
+      dispatcher.updateOutput("note", "para", 0, null, InterpreterResult.Type.TEXT, "later")
+          .get(5, TimeUnit.SECONDS);
+      dispatcher.updateOutput("note", "para", 0, null, InterpreterResult.Type.TEXT, "last")
+          .get(5, TimeUnit.SECONDS);
+      verify(listener).onParagraphOutputUpdated(
+          "note", "para", 0, null, InterpreterResult.Type.TEXT, "last");
+    }
+  }
+
   @Test
   void interleavedAppendsMergeWithinEachBoundary() throws Exception {
     RemoteInterpreterProcessListener listener = mock(RemoteInterpreterProcessListener.class);

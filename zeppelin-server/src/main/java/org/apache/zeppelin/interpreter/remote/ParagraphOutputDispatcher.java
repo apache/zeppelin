@@ -121,8 +121,8 @@ public class ParagraphOutputDispatcher implements AutoCloseable {
   public Future<Void> updateOutput(String noteId, String paragraphId, int index,
                                    String executionOwner, InterpreterResult.Type type,
                                    String output) {
-    return enqueueBoundary(noteId, () -> listener.onParagraphOutputUpdated(
-        noteId, paragraphId, index, executionOwner, type, output));
+    return enqueueBoundary(noteId,
+        () -> deliverUpdate(noteId, paragraphId, index, executionOwner, type, output));
   }
 
   public Future<Void> updateAllOutput(String noteId, String paragraphId, String executionOwner,
@@ -131,17 +131,36 @@ public class ParagraphOutputDispatcher implements AutoCloseable {
     List<InterpreterResultMessage> replacements = new ArrayList<>(messages);
     return enqueueBoundary(noteId, () -> {
       // Clear and replacements must stay together; later appends belong to the replaced output.
-      listener.onParagraphOutputClear(noteId, paragraphId, executionOwner);
+      try {
+        listener.onParagraphOutputClear(noteId, paragraphId, executionOwner);
+      } finally {
+        Thread.interrupted();
+      }
       for (int i = 0; i < replacements.size(); i++) {
         InterpreterResultMessage message = replacements.get(i);
-        listener.onParagraphOutputUpdated(noteId, paragraphId, i, executionOwner,
-            message.getType(), message.getData());
+        deliverUpdate(noteId, paragraphId, i, executionOwner, message.getType(), message.getData());
       }
     });
   }
 
+  private void deliverUpdate(String noteId, String paragraphId, int index, String executionOwner,
+                             InterpreterResult.Type type, String output) {
+    try {
+      listener.onParagraphOutputUpdated(noteId, paragraphId, index, executionOwner, type, output);
+    } finally {
+      // The dispatcher stops workers via close(), not via interrupts left by a listener.
+      Thread.interrupted();
+    }
+  }
+
   public Future<Void> checkpointOutput(String noteId, String paragraphId) {
-    return enqueueCheckpoint(noteId, () -> listener.checkpointOutput(noteId, paragraphId));
+    return enqueueCheckpoint(noteId, () -> {
+      try {
+        listener.checkpointOutput(noteId, paragraphId);
+      } finally {
+        Thread.interrupted();
+      }
+    });
   }
 
   private Future<Void> enqueueBoundary(String noteId, Runnable callback) {

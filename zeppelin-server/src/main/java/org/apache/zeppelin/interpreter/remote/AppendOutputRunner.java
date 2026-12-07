@@ -89,6 +89,9 @@ public class AppendOutputRunner {
       // A stale paragraph must not abort delivery of later output in this drain.
       LOGGER.warn("Failed to append output for note {} paragraph {}",
           key.noteId, key.paragraphId, e);
+    } finally {
+      // A callback's interrupt must not leak to the next callback or stop the output worker.
+      Thread.interrupted();
     }
     data.setLength(0);
     return size;
