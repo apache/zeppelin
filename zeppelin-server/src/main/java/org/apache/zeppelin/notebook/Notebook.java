@@ -459,7 +459,7 @@ public class Notebook {
    * @throws IOException when fail to get it from NotebookRepo
    */
   public void removeNote(String noteId, AuthenticationInfo subject) throws IOException {
-    processNote(noteId,
+    processNoteExclusive(noteId,
       note -> {
         if (note != null) {
           removeNote(note, subject);
@@ -482,6 +482,27 @@ public class Notebook {
    */
   public <T> T processNote(String noteId, NoteProcessor<T> noteProcessor) throws IOException {
     return processNote(noteId, false, noteProcessor);
+  }
+
+  /**
+   * Process the current note incarnation under its exclusive lifecycle and content boundary.
+   */
+  public <T> T processNoteExclusive(String noteId, NoteProcessor<T> noteProcessor)
+      throws IOException {
+    return noteManager.processNoteExclusive(noteId, note -> {
+      if (note == null) {
+        return noteProcessor.process(null);
+      }
+      note.setInterpreterFactory(replFactory);
+      note.setInterpreterSettingManager(interpreterSettingManager);
+      note.setParagraphJobListener(paragraphJobListener);
+      note.setNoteEventListeners(noteEventListeners);
+      note.setCredentials(credentials);
+      for (final Paragraph p : note.getParagraphs()) {
+        p.setNote(note);
+      }
+      return noteProcessor.process(note);
+    });
   }
 
   /**
@@ -569,7 +590,7 @@ public class Notebook {
     // available to run the same per-note cleanup as removeNote(String, AuthenticationInfo).
     List<NoteInfo> noteInfos = noteManager.getNoteInfoRecursively(folderPath);
     for (NoteInfo noteInfo : noteInfos) {
-      processNote(noteInfo.getId(),
+      processNoteExclusive(noteInfo.getId(),
         note -> {
           if (note != null) {
             note.setRemoved(true);

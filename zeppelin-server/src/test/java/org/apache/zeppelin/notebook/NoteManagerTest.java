@@ -36,6 +36,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -267,6 +268,75 @@ class NoteManagerTest {
     if (!failures.isEmpty()) {
       throw new AssertionError(failures.size()
           + " note operation(s) failed while the note tree was being reloaded", failures.get(0));
+    }
+  }
+
+  @Test
+  void exclusiveProcessingHoldsTheNoteIncarnationAcrossReload() throws Exception {
+    Note note = createNote("/prod/exclusive");
+    noteManager.saveNote(note);
+    CountDownLatch mutationEntered = new CountDownLatch(1);
+    CountDownLatch releaseMutation = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> mutation = executor.submit(() -> noteManager.processNoteExclusive(note.getId(), n -> {
+        mutationEntered.countDown();
+        try {
+          assertTrue(releaseMutation.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException(e);
+        }
+        return null;
+      }));
+      assertTrue(mutationEntered.await(5, TimeUnit.SECONDS));
+      Future<?> reload = executor.submit(() -> {
+        noteManager.reloadNotes();
+        return null;
+      });
+
+      assertThrows(TimeoutException.class, () -> reload.get(100, TimeUnit.MILLISECONDS));
+      releaseMutation.countDown();
+      mutation.get(5, TimeUnit.SECONDS);
+      reload.get(5, TimeUnit.SECONDS);
+    } finally {
+      releaseMutation.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void exclusiveProcessingHoldsTheNoteIncarnationAcrossRemoval() throws Exception {
+    Note note = createNote("/prod/exclusive-remove");
+    noteManager.saveNote(note);
+    CountDownLatch mutationEntered = new CountDownLatch(1);
+    CountDownLatch releaseMutation = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> mutation = executor.submit(() -> noteManager.processNoteExclusive(note.getId(), n -> {
+        mutationEntered.countDown();
+        try {
+          assertTrue(releaseMutation.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException(e);
+        }
+        return null;
+      }));
+      assertTrue(mutationEntered.await(5, TimeUnit.SECONDS));
+      Future<?> removal = executor.submit(() -> {
+        noteManager.removeNote(note.getId(), AuthenticationInfo.ANONYMOUS);
+        return null;
+      });
+
+      assertThrows(TimeoutException.class, () -> removal.get(100, TimeUnit.MILLISECONDS));
+      releaseMutation.countDown();
+      mutation.get(5, TimeUnit.SECONDS);
+      removal.get(5, TimeUnit.SECONDS);
+      assertFalse(noteManager.getNotesInfo().containsKey(note.getId()));
+    } finally {
+      releaseMutation.countDown();
+      executor.shutdownNow();
     }
   }
 

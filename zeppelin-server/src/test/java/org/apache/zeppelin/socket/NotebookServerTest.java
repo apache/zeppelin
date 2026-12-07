@@ -23,9 +23,11 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -738,26 +740,20 @@ class NotebookServerTest extends AbstractTestRestApi {
             .put("paragraphId", "paragraphId");
 
     try {
-      final Notebook notebook = mock(Notebook.class);
-      notebookServer.setNotebook(() -> notebook);
-      notebookServer.setNotebookService(() -> notebookService);
-      final Note note = mock(Note.class, RETURNS_DEEP_STUBS);
-
-      when(notebook.processNote(eq("noteId"), Mockito.any())).then(e -> e.getArgument(1, NoteProcessor.class).process(note));
-      final Paragraph paragraph = mock(Paragraph.class, RETURNS_DEEP_STUBS);
-      when(note.getParagraph("paragraphId")).thenReturn(paragraph);
-
-      final RemoteAngularObjectRegistry mdRegistry = mock(RemoteAngularObjectRegistry.class);
-      final InterpreterGroup mdGroup = new InterpreterGroup("mdGroup");
-      mdGroup.setAngularObjectRegistry(mdRegistry);
-
-      when(paragraph.getBindedInterpreter().getInterpreterGroup()).thenReturn(mdGroup);
+      NotebookService service = mock(NotebookService.class);
+      notebookServer.setNotebookService(() -> service);
+      when(service.checkAngularObjectWritePermission(eq("noteId"), any(), any()))
+          .thenReturn(true);
 
       final AngularObject<String> ao1 = AngularObjectBuilder.build(varName, value, "noteId",
               "paragraphId");
 
-      when(mdRegistry.addAndNotifyRemoteProcess(varName, value, "noteId", "paragraphId"))
-              .thenReturn(ao1);
+      doAnswer(invocation -> {
+        NotebookService.AngularObjectWriteCallback callback = invocation.getArgument(5);
+        callback.onSuccess("mdGroup", ao1, invocation.getArgument(4));
+        return null;
+      }).when(service).bindAngularObject(eq("noteId"), eq("paragraphId"), eq(varName),
+          eq(value), any(), any());
 
       NotebookSocket conn = mock(NotebookSocket.class);
       NotebookSocket otherConn = mock(NotebookSocket.class);
@@ -777,8 +773,6 @@ class NotebookServerTest extends AbstractTestRestApi {
       notebookServer.angularObjectClientBind(conn, serviceContext("anonymous"), messageReceived);
 
       // Then
-      verify(mdRegistry, never()).addAndNotifyRemoteProcess(varName, value, "noteId", null);
-
       verify(otherConn).send(mdMsg1);
     } finally {
       // reset these so that it won't affect other tests
@@ -798,28 +792,24 @@ class NotebookServerTest extends AbstractTestRestApi {
             .put("paragraphId", "paragraphId");
 
     try {
-      final Notebook notebook = mock(Notebook.class);
-      notebookServer.setNotebook(() -> notebook);
-      notebookServer.setNotebookService(() -> notebookService);
-      final Note note = mock(Note.class, RETURNS_DEEP_STUBS);
-      when(notebook.processNote(eq("noteId"), Mockito.any())).then(e -> e.getArgument(1, NoteProcessor.class).process(note));
-      final Paragraph paragraph = mock(Paragraph.class, RETURNS_DEEP_STUBS);
-      when(note.getParagraph("paragraphId")).thenReturn(paragraph);
-
-      final RemoteAngularObjectRegistry mdRegistry = mock(RemoteAngularObjectRegistry.class);
-      final InterpreterGroup mdGroup = new InterpreterGroup("mdGroup");
-      mdGroup.setAngularObjectRegistry(mdRegistry);
-
-      when(paragraph.getBindedInterpreter().getInterpreterGroup()).thenReturn(mdGroup);
+      NotebookService service = mock(NotebookService.class);
+      notebookServer.setNotebookService(() -> service);
+      when(service.checkAngularObjectWritePermission(eq("noteId"), any(), any()))
+          .thenReturn(true);
 
       final AngularObject<String> ao1 = AngularObjectBuilder.build(varName, value, "noteId",
               "paragraphId");
-      when(mdRegistry.removeAndNotifyRemoteProcess(varName, "noteId", "paragraphId")).thenReturn(ao1);
+      doAnswer(invocation -> {
+        NotebookService.AngularObjectWriteCallback callback = invocation.getArgument(4);
+        callback.onSuccess("mdGroup", ao1, invocation.getArgument(3));
+        return null;
+      }).when(service).unbindAngularObject(eq("noteId"), eq("paragraphId"), eq(varName),
+          any(), any());
       NotebookSocket conn = mock(NotebookSocket.class);
       NotebookSocket otherConn = mock(NotebookSocket.class);
 
       final String mdMsg1 = notebookServer.serializeMessage(new Message(OP.ANGULAR_OBJECT_REMOVE)
-              .put("angularObject", ao1)
+              .put("name", varName)
               .put("interpreterGroupId", "mdGroup")
               .put("noteId", "noteId")
               .put("paragraphId", "paragraphId"));
@@ -833,8 +823,6 @@ class NotebookServerTest extends AbstractTestRestApi {
       notebookServer.angularObjectClientUnbind(conn, serviceContext("anonymous"), messageReceived);
 
       // Then
-      verify(mdRegistry, never()).removeAndNotifyRemoteProcess(varName, "noteId", null);
-
       verify(otherConn).send(mdMsg1);
     } finally {
       // reset these so that it won't affect other tests

@@ -278,6 +278,29 @@ public class Note implements JsonSerializable {
     return this.interpreterSettingManager;
   }
 
+  /**
+   * Resolve the setting selected by a paragraph without creating an interpreter process.
+   */
+  public InterpreterSetting getInterpreterSettingForParagraph(Paragraph paragraph) {
+    String replName = paragraph.getIntpText();
+    InterpreterSetting defaultSetting =
+        interpreterSettingManager.getByName(getDefaultInterpreterGroup());
+    if (StringUtils.isBlank(replName)) {
+      return defaultSetting;
+    }
+    String[] replNameSplits = replName.split("\\.");
+    if (replNameSplits.length == 2) {
+      return interpreterSettingManager.getByName(replNameSplits[0]);
+    }
+    if (replNameSplits.length == 1) {
+      if (defaultSetting != null && defaultSetting.getInterpreterInfo(replName) != null) {
+        return defaultSetting;
+      }
+      return interpreterSettingManager.getByName(replName);
+    }
+    return null;
+  }
+
   void setParagraphJobListener(ParagraphJobListener paragraphJobListener) {
     this.paragraphJobListener = paragraphJobListener;
   }
@@ -500,7 +523,11 @@ public class Note implements JsonSerializable {
    * @return a paragraph that was deleted, or <code>null</code> otherwise
    */
   public Paragraph removeParagraph(String user, String paragraphId) {
-    removeAllAngularObjectInParagraph(user, paragraphId);
+    return removeParagraph(Arrays.asList(user), paragraphId);
+  }
+
+  public Paragraph removeParagraph(List<String> userAndRoles, String paragraphId) {
+    removeAllAngularObjectInParagraph(userAndRoles, paragraphId);
     interpreterSettingManager.removeResourcesBelongsToParagraph(getId(), paragraphId);
     for (Paragraph p : paragraphs) {
       if (p.getId().equals(paragraphId)) {
@@ -844,10 +871,10 @@ public class Note implements JsonSerializable {
     }
   }
 
-  private void removeAllAngularObjectInParagraph(String user, String paragraphId) {
+  private void removeAllAngularObjectInParagraph(List<String> userAndRoles, String paragraphId) {
     angularObjects = new HashMap<>();
 
-    List<InterpreterSetting> settings = getBindedInterpreterSettings(Arrays.asList(user));
+    List<InterpreterSetting> settings = getBindedInterpreterSettings(userAndRoles);
     if (settings == null || settings.isEmpty()) {
       return;
     }

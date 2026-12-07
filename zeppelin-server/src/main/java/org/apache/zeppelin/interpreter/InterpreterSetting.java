@@ -75,6 +75,10 @@ import static org.apache.zeppelin.util.IdHashes.generateId;
  * Represent one InterpreterSetting in the interpreter setting page
  */
 public class InterpreterSetting {
+  @FunctionalInterface
+  public interface AuthorizedInterpreterGroupOperation {
+    void run(ManagedInterpreterGroup interpreterGroup) throws IOException;
+  }
 
   private static final Logger LOGGER = LoggerFactory.getLogger(InterpreterSetting.class);
   private static final String SHARED_PROCESS = "shared_process";
@@ -474,6 +478,30 @@ public class InterpreterSetting {
     }
   }
 
+  /**
+   * Resolve and use one exact live interpreter group while its setting authorization and group
+   * membership cannot be changed.
+   */
+  public boolean runIfUserAuthorized(List<String> userAndRoles,
+                                     ManagedInterpreterGroup expectedGroup,
+                                     AuthorizedInterpreterGroupOperation operation)
+      throws IOException {
+    interpreterGroupReadLock.lock();
+    try {
+      if (!isUserAuthorized(userAndRoles)) {
+        return false;
+      }
+      ManagedInterpreterGroup currentGroup = interpreterGroups.get(expectedGroup.getId());
+      if (currentGroup == null || currentGroup != expectedGroup) {
+        return false;
+      }
+      operation.run(currentGroup);
+      return true;
+    } finally {
+      interpreterGroupReadLock.unlock();
+    }
+  }
+
   ManagedInterpreterGroup getInterpreterGroup(String groupId) {
     if (groupId == null) {
       return null;
@@ -513,25 +541,38 @@ public class InterpreterSetting {
   }
 
   public void closeInterpreters(ExecutionContext executionContext) {
-    ManagedInterpreterGroup interpreterGroup = getInterpreterGroup(executionContext);
-    if (interpreterGroup != null) {
-      String sessionId = getInterpreterSessionId(executionContext);
-      interpreterGroup.close(sessionId);
-      if (interpreterGroup.isEmpty()) {
-        interpreterGroups.remove(interpreterGroup.getId());
+    interpreterGroupWriteLock.lock();
+    try {
+      ManagedInterpreterGroup interpreterGroup =
+          interpreterGroups.get(getInterpreterGroupId(executionContext));
+      if (interpreterGroup != null) {
+        String sessionId = getInterpreterSessionId(executionContext);
+        interpreterGroup.close(sessionId);
+        if (interpreterGroup.isEmpty()) {
+          interpreterGroups.remove(interpreterGroup.getId());
+        }
       }
+    } finally {
+      interpreterGroupWriteLock.unlock();
     }
   }
 
   public void close() {
-    LOGGER.info("Close InterpreterSetting: {}", name);
-    List<Thread> closeThreads = interpreterGroups.values().stream()
-            .map(g -> new Thread(g::close, name + "-close"))
-            .peek(t -> t.setUncaughtExceptionHandler((th, e) ->
-                    LOGGER.error("InterpreterSetting close error", e)))
-            .peek(Thread::start)
-            .collect(Collectors.toList());
-    interpreterGroups.clear();
+    List<ManagedInterpreterGroup> groupsToClose;
+    interpreterGroupWriteLock.lock();
+    try {
+      LOGGER.info("Close InterpreterSetting: {}", name);
+      groupsToClose = new ArrayList<>(interpreterGroups.values());
+      interpreterGroups.clear();
+    } finally {
+      interpreterGroupWriteLock.unlock();
+    }
+    List<Thread> closeThreads = groupsToClose.stream()
+              .map(g -> new Thread(g::close, name + "-close"))
+              .peek(t -> t.setUncaughtExceptionHandler((th, e) ->
+                      LOGGER.error("InterpreterSetting close error", e)))
+              .peek(Thread::start)
+              .collect(Collectors.toList());
     for (Thread t : closeThreads) {
       try {
         t.join();
@@ -682,7 +723,12 @@ public class InterpreterSetting {
   }
 
   public void setOption(InterpreterOption option) {
-    this.option = option;
+    interpreterGroupWriteLock.lock();
+    try {
+      this.option = option;
+    } finally {
+      interpreterGroupWriteLock.unlock();
+    }
   }
 
   public String getInterpreterDir() {
@@ -709,7 +755,7 @@ public class InterpreterSetting {
   }
 
   void setInterpreterOption(InterpreterOption interpreterOption) {
-    this.option = interpreterOption;
+    setOption(interpreterOption);
   }
 
   public void setProperties(Properties p) {

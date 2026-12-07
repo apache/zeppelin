@@ -170,6 +170,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
   private Provider<NoteParser> noteParser;
   private Provider<NotebookService> notebookServiceProvider;
   private AuthorizationService authorizationService;
+  private final ThreadLocal<ServiceContext> angularObjectWriteContext = new ThreadLocal<>();
   private Provider<JobManagerService> jobManagerServiceProvider;
   private Provider<Assistant> assistantProvider;
   private CompositeDisposable subscriptions;
@@ -818,7 +819,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
 
   private void inlineBroadcastNote(Note note) {
     Message message = new Message(OP.NOTE).put("note", note);
-    connectionManager.broadcast(note.getId(), message);
+    connectionManager.broadcastToReadersExcept(note.getId(), message, null);
   }
 
   private void inlineBroadcastParagraph(Note note, Paragraph p, String msgId) {
@@ -1514,22 +1515,24 @@ public class NotebookServer implements AngularObjectRegistryListener,
 
     getNotebookService().updateAngularObject(noteId, paragraphId, interpreterGroupId,
         varName, varValue, context,
-        new WebSocketServiceCallback<AngularObject>(conn) {
+        new NotebookService.AngularObjectWriteCallback() {
           @Override
-          public void onSuccess(AngularObject ao, ServiceContext context) throws IOException {
-            super.onSuccess(ao, context);
-            connectionManager.broadcastExcept(noteId,
+          public void onSuccess(String groupId, AngularObject ao, ServiceContext context)
+              throws IOException {
+            connectionManager.broadcastToReadersExcept(noteId,
                 new Message(
                     OP.ANGULAR_OBJECT_UPDATE).put("angularObject", ao)
-                    .put("interpreterGroupId", interpreterGroupId)
+                    .put("interpreterGroupId", groupId)
                     .put("noteId", noteId)
                     .put("paragraphId", ao.getParagraphId()),
                 conn);
-            getNotebook().processNote(noteId,
-              note -> {
-                note.addOrUpdateAngularObject(interpreterGroupId, ao);
-                return null;
-              });
+          }
+
+          @Override
+          public void onFailure(Exception exception, ServiceContext callbackContext)
+              throws IOException {
+            new WebSocketServiceCallback<AngularObject>(conn)
+                .onFailure(exception, callbackContext);
           }
         });
   }
@@ -1546,7 +1549,12 @@ public class NotebookServer implements AngularObjectRegistryListener,
         noteId, context, new WebSocketServiceCallback<>(conn))) {
       return;
     }
-    angularObjectClientBind(conn, fromMessage);
+    angularObjectWriteContext.set(context);
+    try {
+      angularObjectClientBind(conn, fromMessage);
+    } finally {
+      angularObjectWriteContext.remove();
+    }
   }
 
   protected void angularObjectClientBind(NotebookSocket conn, Message fromMessage)
@@ -1555,29 +1563,13 @@ public class NotebookServer implements AngularObjectRegistryListener,
     String varName = fromMessage.getType("name");
     Object varValue = fromMessage.get("value");
     String paragraphId = fromMessage.getType("paragraphId");
-    if (paragraphId == null) {
-      throw new IllegalArgumentException(
-          "target paragraph not specified for " + "angular value bind");
+    ServiceContext context = angularObjectWriteContext.get();
+    if (context == null) {
+      throw new ForbiddenException("Insufficient privileges");
     }
-
-    getNotebook().processNote(noteId,
-      note -> {
-        if (note != null) {
-          InterpreterGroup interpreterGroup;
-          try {
-            interpreterGroup = findInterpreterGroupForParagraph(note, paragraphId);
-          } catch (Exception e) {
-            LOGGER.error("No interpreter group found for noteId {} and paragraphId {}", noteId, paragraphId, e);
-            return null;
-          }
-          final RemoteAngularObjectRegistry registry = (RemoteAngularObjectRegistry)
-              interpreterGroup.getAngularObjectRegistry();
-          AngularObject ao = pushAngularObjectToRemoteRegistry(noteId, paragraphId, varName, varValue,
-              registry, interpreterGroup.getId(), conn);
-          note.addOrUpdateAngularObject(interpreterGroup.getId(), ao);
-        }
-        return null;
-      });
+    getNotebookService().bindAngularObject(
+        noteId, paragraphId, varName, varValue, context,
+        angularObjectWriteCallback(conn, noteId, paragraphId, OP.ANGULAR_OBJECT_UPDATE));
   }
 
   /**
@@ -1592,7 +1584,12 @@ public class NotebookServer implements AngularObjectRegistryListener,
         noteId, context, new WebSocketServiceCallback<>(conn))) {
       return;
     }
-    angularObjectClientUnbind(conn, fromMessage);
+    angularObjectWriteContext.set(context);
+    try {
+      angularObjectClientUnbind(conn, fromMessage);
+    } finally {
+      angularObjectWriteContext.remove();
+    }
   }
 
   protected void angularObjectClientUnbind(NotebookSocket conn, Message fromMessage)
@@ -1600,29 +1597,38 @@ public class NotebookServer implements AngularObjectRegistryListener,
     String noteId = fromMessage.getType("noteId");
     String varName = fromMessage.getType("name");
     String paragraphId = fromMessage.getType("paragraphId");
-    if (paragraphId == null) {
-      throw new IllegalArgumentException(
-          "target paragraph not specified for " + "angular value unBind");
+    ServiceContext context = angularObjectWriteContext.get();
+    if (context == null) {
+      throw new ForbiddenException("Insufficient privileges");
     }
+    getNotebookService().unbindAngularObject(
+        noteId, paragraphId, varName, context,
+        angularObjectWriteCallback(conn, noteId, paragraphId, OP.ANGULAR_OBJECT_REMOVE));
+  }
 
-    getNotebook().processNote(noteId,
-      note -> {
-        if (note != null) {
-          InterpreterGroup interpreterGroup;
-          try {
-            interpreterGroup = findInterpreterGroupForParagraph(note, paragraphId);
-          } catch (Exception e) {
-            LOGGER.error("No interpreter group found for noteId {} and paragraphId {}", noteId, paragraphId, e);
-            return null;
-          }
-          final RemoteAngularObjectRegistry registry =
-              (RemoteAngularObjectRegistry) interpreterGroup.getAngularObjectRegistry();
-          AngularObject ao =
-              removeAngularFromRemoteRegistry(noteId, paragraphId, varName, registry, interpreterGroup.getId(), conn);
-          note.deleteAngularObject(interpreterGroup.getId(), noteId, paragraphId, varName);
+  private NotebookService.AngularObjectWriteCallback angularObjectWriteCallback(
+      NotebookSocket conn, String noteId, String paragraphId, OP successOperation) {
+    return new NotebookService.AngularObjectWriteCallback() {
+      @Override
+      public void onSuccess(String interpreterGroupId, AngularObject angularObject,
+                            ServiceContext context) {
+        Message message = new Message(successOperation)
+            .put("interpreterGroupId", interpreterGroupId)
+            .put("noteId", noteId)
+            .put("paragraphId", paragraphId);
+        if (successOperation == OP.ANGULAR_OBJECT_REMOVE) {
+          message.put("name", angularObject.getName());
+        } else {
+          message.put("angularObject", angularObject);
         }
-        return null;
-      });
+        connectionManager.broadcastToReadersExcept(noteId, message, conn);
+      }
+
+      @Override
+      public void onFailure(Exception exception, ServiceContext context) throws IOException {
+        new WebSocketServiceCallback<AngularObject>(conn).onFailure(exception, context);
+      }
+    };
   }
 
   private InterpreterGroup findInterpreterGroupForParagraph(Note note, String paragraphId) throws Exception {
