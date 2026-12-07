@@ -26,6 +26,7 @@ import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.rest.exception.SessionNoteFoundException;
 import org.apache.zeppelin.server.JsonResponse;
 import org.apache.zeppelin.service.AuthenticationService;
+import org.apache.zeppelin.service.NoAuthenticationService;
 import org.apache.zeppelin.service.SessionManagerService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -53,6 +54,11 @@ public class SessionRestApi extends AbstractRestApi {
   private static final Logger LOGGER = LoggerFactory.getLogger(SessionRestApi.class);
 
   private final SessionManagerService sessionManagerService;
+
+  public SessionRestApi(Notebook notebook, InterpreterSettingManager interpreterSettingManager,
+      ZeppelinConfiguration zConf) {
+    this(notebook, interpreterSettingManager, zConf, new NoAuthenticationService());
+  }
 
   @Inject
   public SessionRestApi(Notebook notebook, InterpreterSettingManager interpreterSettingManager,
@@ -134,4 +140,5 @@ public class SessionRestApi extends AbstractRestApi {
       return new JsonResponse<>(Response.Status.OK, "", sessionInfo).build();
     }
   }
+
 }

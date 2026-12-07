@@ -437,7 +437,13 @@ public class Notebook {
     LOGGER.info("Remove note: {}", note.getId());
     // Set Remove to true to cancel saving this note
     note.setRemoved(true);
-    noteManager.removeNote(note.getId(), subject);
+    try {
+      noteManager.removeNote(note.getId(), subject);
+    } catch (IOException e) {
+      // Repository deletion was not confirmed, so keep the live note and ACL retryable.
+      note.setRemoved(false);
+      throw e;
+    }
     authorizationService.removeNoteAuth(note.getId());
 
     fireNoteRemoveEvent(note, subject);
@@ -466,6 +472,10 @@ public class Notebook {
         }
         return null;
     });
+    // Persist the authorization removal even when a previous attempt removed the note before
+    // ConfigStorage failed. This keeps a subsequent cleanup attempt able to finish the delete.
+    authorizationService.removeNoteAuth(noteId);
+    authorizationService.saveNoteAuth();
   }
 
   /**

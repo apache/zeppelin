@@ -38,6 +38,7 @@ import org.apache.zeppelin.notebook.scheduler.QuartzSchedulerService;
 import org.apache.zeppelin.resource.LocalResourcePool;
 import org.apache.zeppelin.scheduler.Job;
 import org.apache.zeppelin.scheduler.Job.Status;
+import org.apache.zeppelin.storage.ConfigStorage;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.apache.zeppelin.user.Credentials;
 import org.apache.commons.io.FilenameUtils;
@@ -77,9 +78,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 
 
 class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListener {
@@ -416,6 +422,57 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
         return null;
       });
     notebook.removeNote(noteId, anonymous);
+  }
+
+  @Test
+  void testRemoveNoteRetriesAuthorizationPersistenceAfterNoteRemoval() throws Exception {
+    ConfigStorage flakyStorage = spy(storage);
+    AuthorizationService flakyAuthorization =
+        new AuthorizationService(noteManager, zConf, flakyStorage);
+    Notebook retryNotebook = new Notebook(
+        zConf, flakyAuthorization, notebookRepo, noteManager, interpreterFactory,
+        interpreterSettingManager, credentials, eventBus);
+    String noteId = retryNotebook.createNote("retry-auth-delete", new AuthenticationInfo("user1"));
+
+    doThrow(new IOException("authorization persistence failure"))
+        .doCallRealMethod()
+        .when(flakyStorage).save(any(NotebookAuthorizationInfoSaving.class));
+
+    assertThrows(IOException.class,
+        () -> retryNotebook.removeNote(noteId, new AuthenticationInfo("user1")));
+    assertFalse(retryNotebook.getNotesInfo().stream()
+        .anyMatch(noteInfo -> noteId.equals(noteInfo.getId())));
+    assertTrue(storage.loadNotebookAuthorization().getAuthInfo().containsKey(noteId));
+
+    retryNotebook.removeNote(noteId, new AuthenticationInfo("user1"));
+    assertFalse(storage.loadNotebookAuthorization().getAuthInfo().containsKey(noteId));
+  }
+
+  @Test
+  void testRepositoryRemoveFailureRetainsNoteAndAuthorizationForRetry() throws Exception {
+    FailOnceRemoveVFSNotebookRepo repo = new FailOnceRemoveVFSNotebookRepo();
+    repo.init(zConf, noteParser);
+    NoteManager retryNoteManager = new NoteManager(repo, zConf);
+    AuthorizationService retryAuthorization =
+        new AuthorizationService(retryNoteManager, zConf, storage);
+    Notebook retryNotebook = new Notebook(
+        zConf, retryAuthorization, repo, retryNoteManager, interpreterFactory,
+        interpreterSettingManager, credentials, new ZeppelinEventBus());
+    AuthenticationInfo creator = new AuthenticationInfo("user1");
+    String noteId = retryNotebook.createNote("retry-repository-delete", creator);
+    Note note = retryNotebook.processNote(noteId, current -> current);
+
+    assertThrows(IOException.class, () -> retryNotebook.removeNote(noteId, creator));
+    assertFalse(note.isRemoved());
+    assertTrue(retryNoteManager.getNotesInfo().containsKey(noteId));
+    assertNotNull(repo.get(noteId, note.getPath(), creator));
+    assertTrue(retryAuthorization.getOwners(noteId).contains("user1"));
+    assertTrue(storage.loadNotebookAuthorization().getAuthInfo().containsKey(noteId));
+
+    retryNotebook.removeNote(noteId, creator);
+    assertFalse(retryNoteManager.getNotesInfo().containsKey(noteId));
+    assertFalse(repo.list(creator).containsKey(noteId));
+    assertFalse(storage.loadNotebookAuthorization().getAuthInfo().containsKey(noteId));
   }
 
   @Test
@@ -1979,6 +2036,20 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
 
   private interface StatusChangedListener {
     void onStatusChanged(Job<?> job, Status before, Status after);
+  }
+
+  private static class FailOnceRemoveVFSNotebookRepo extends VFSNotebookRepo {
+    private boolean failNextRemove = true;
+
+    @Override
+    public void remove(String noteId, String notePath, AuthenticationInfo subject)
+        throws IOException {
+      if (failNextRemove) {
+        failNextRemove = false;
+        throw new IOException("Injected remove failure");
+      }
+      super.remove(noteId, notePath, subject);
+    }
   }
 
 
