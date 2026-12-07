@@ -36,6 +36,12 @@ Coverage note: `covered` mechanically means this registry points to a matching e
 | NB-PARITY-050 | persistence | Notebook editor persists the latest text after typing stops | covered | owner: allow<br>writer: allow<br>reader: deny<br>runner: not-applicable | zeppelin-web-angular/e2e/tests/notebook/persistence/notebook-save-timing.spec.ts<br>@NB-PARITY-050 |  |
 | NB-PARITY-051 | persistence | Notebook editor does not lose an edit made while a prior save is in flight | covered | owner: allow<br>writer: allow<br>reader: deny<br>runner: not-applicable | zeppelin-web-angular/e2e/tests/notebook/persistence/notebook-save-timing.spec.ts<br>@NB-PARITY-051 |  |
 | NB-PARITY-060 | theme | Notebook honors host theme selection | gap | not-applicable |  | ZEPPELIN-6640 |
+| NB-PARITY-070 | navigation | Read-only view shows a live note | covered | not-applicable | zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts<br>@NB-PARITY-070 | ZEPPELIN-6729 |
+| NB-PARITY-071 | persistence | Read-only view shows a revision | covered | not-applicable | zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts<br>@NB-PARITY-071 | ZEPPELIN-6729 |
+| NB-PARITY-072 | result | Read-only view renders saved results | covered | not-applicable | zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts<br>@NB-PARITY-072 | ZEPPELIN-6729 |
+| NB-PARITY-073 | visualization | Read-only view applies saved chart settings | covered | not-applicable | zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts<br>@NB-PARITY-073 | ZEPPELIN-6729 |
+| NB-PARITY-074 | permission | Read-only view shows the reader access | covered | not-applicable | zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts<br>@NB-PARITY-074 | ZEPPELIN-6729 |
+| NB-PARITY-075 | lifecycle | Read-only view reports a note that cannot be loaded | covered | not-applicable | zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts<br>@NB-PARITY-075 | ZEPPELIN-6729 |
 
 ## Scenario Details
 
@@ -183,3 +189,81 @@ Coverage note: `covered` mechanically means this registry points to a matching e
 - Observable outcomes: NB-PARITY-060-OUTCOME-001: Notebook text remains readable. NB-PARITY-060-OUTCOME-002: Result and chart output inherit the host theme tokens. NB-PARITY-060-OUTCOME-003: The selected theme persists after reload.
 - Implementation evidence: zeppelin-web-angular/projects/zeppelin-react/src/theme/ZeppelinThemeProvider.tsx (ZeppelinThemeProvider)
 - Verification evidence: zeppelin-web-angular/e2e/tests/theme/dark-mode.spec.ts (Dark Mode Theme Switching)
+
+### NB-PARITY-070 Read-only view shows a live note
+
+- Area: navigation
+- Coverage: covered
+- Interpreter: not-applicable
+- Role verification: not-applicable
+- Preconditions: The saved-results fixture note (Markdown, Table, Text and Angular paragraphs with saved results) is imported. The private read route is opened with notebookCoreRead, and notebookCoreReact for the React renderer.
+- Action: Open the note on the private read route.
+- Observable outcomes: NB-PARITY-070-OUTCOME-001: The read status is ready. NB-PARITY-070-OUTCOME-002: The view identifies the opened note by its id. NB-PARITY-070-OUTCOME-003: Paragraph titles are shown in note order.
+- Renderer outcomes: NB-PARITY-070-OUTCOME-001 expects `"ready"` (angular: implemented, react: implemented); NB-PARITY-070-OUTCOME-002 expects `"${noteId}"` (angular: implemented, react: implemented); NB-PARITY-070-OUTCOME-003 expects `["Markdown","Table","Text","Angular"]` (angular: implemented, react: not-implemented)
+- Implementation evidence: zeppelin-web-angular/src/app/pages/workspace/notebook/core-read/notebook-core-read.component.html (NotebookCoreReadComponent); zeppelin-web-angular/projects/zeppelin-react/src/pages/NotebookReadSkeleton.tsx (NotebookReadSkeleton)
+- Verification evidence: zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts (Notebook read parity); zeppelin-web-angular/e2e/models/notebook-core-read-page.ts (NotebookCoreReadPage)
+
+### NB-PARITY-071 Read-only view shows a revision
+
+- Area: persistence
+- Coverage: covered
+- Interpreter: not-applicable
+- Role verification: not-applicable
+- Preconditions: The saved-results fixture note (Markdown, Table, Text and Angular paragraphs with saved results) is imported. The private read route is opened with notebookCoreRead, and notebookCoreReact for the React renderer. A revision is checkpointed, then the first paragraph is renamed to Renamed on the live note.
+- Action: Open the revision on the private read route.
+- Observable outcomes: NB-PARITY-071-OUTCOME-001: The view identifies the opened revision by its id. NB-PARITY-071-OUTCOME-002: The first paragraph title is the one saved in the revision, not the live rename.
+- Renderer outcomes: NB-PARITY-071-OUTCOME-001 expects `"${revisionId}"` (angular: implemented, react: implemented); NB-PARITY-071-OUTCOME-002 expects `"Markdown"` (angular: implemented, react: not-implemented)
+- Implementation evidence: zeppelin-web-angular/src/app/pages/workspace/notebook/core-read/notebook-core-read.component.html (NotebookCoreReadComponent); zeppelin-web-angular/projects/zeppelin-react/src/pages/NotebookReadSkeleton.tsx (NotebookReadSkeleton)
+- Verification evidence: zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts (Notebook read parity); zeppelin-web-angular/e2e/models/notebook-core-read-page.ts (NotebookCoreReadPage)
+
+### NB-PARITY-072 Read-only view renders saved results
+
+- Area: result
+- Coverage: covered
+- Interpreter: not-applicable
+- Role verification: not-applicable
+- Preconditions: The saved-results fixture note (Markdown, Table, Text and Angular paragraphs with saved results) is imported. The private read route is opened with notebookCoreRead, and notebookCoreReact for the React renderer.
+- Action: Open the note on the private read route.
+- Observable outcomes: NB-PARITY-072-OUTCOME-001: Supported saved results are rendered, one per HTML, TABLE and TEXT result. NB-PARITY-072-OUTCOME-002: The saved HTML result shows its markup text. NB-PARITY-072-OUTCOME-003: The saved TEXT result shows its text. NB-PARITY-072-OUTCOME-004: An ANGULAR result is marked as not shown, with its type.
+- Renderer outcomes: NB-PARITY-072-OUTCOME-001 expects `3` (angular: implemented, react: not-implemented); NB-PARITY-072-OUTCOME-002 expects `"Saved heading"` (angular: implemented, react: not-implemented); NB-PARITY-072-OUTCOME-003 expects `"saved text output"` (angular: implemented, react: not-implemented); NB-PARITY-072-OUTCOME-004 expects `"ANGULAR"` (angular: implemented, react: not-implemented)
+- Implementation evidence: zeppelin-web-angular/src/app/pages/workspace/notebook/core-read/notebook-core-read.component.html (NotebookCoreReadComponent)
+- Verification evidence: zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts (Notebook read parity); zeppelin-web-angular/e2e/models/notebook-core-read-page.ts (NotebookCoreReadPage)
+
+### NB-PARITY-073 Read-only view applies saved chart settings
+
+- Area: visualization
+- Coverage: covered
+- Interpreter: not-applicable
+- Role verification: not-applicable
+- Preconditions: The saved-results fixture note (Markdown, Table, Text and Angular paragraphs with saved results) is imported. The private read route is opened with notebookCoreRead, and notebookCoreReact for the React renderer.
+- Action: Open the note on the private read route.
+- Observable outcomes: NB-PARITY-073-OUTCOME-001: The TABLE result saved with lineChart mode draws a chart and no table.
+- Renderer outcomes: NB-PARITY-073-OUTCOME-001 expects `{"chart":true,"table":false}` (angular: implemented, react: not-implemented)
+- Implementation evidence: zeppelin-web-angular/src/app/pages/workspace/notebook/core-read/notebook-core-read.component.html (NotebookCoreReadComponent)
+- Verification evidence: zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts (Notebook read parity); zeppelin-web-angular/e2e/models/notebook-core-read-page.ts (NotebookCoreReadPage)
+
+### NB-PARITY-074 Read-only view shows the reader access
+
+- Area: permission
+- Coverage: covered
+- Interpreter: not-applicable
+- Role verification: not-applicable
+- Preconditions: The saved-results fixture note (Markdown, Table, Text and Angular paragraphs with saved results) is imported. The private read route is opened with notebookCoreRead, and notebookCoreReact for the React renderer. The server runs in anonymous mode, so the note has empty permission lists.
+- Action: Open the note on the private read route.
+- Observable outcomes: NB-PARITY-074-OUTCOME-001: The access label names the strongest permission of the current user.
+- Renderer outcomes: NB-PARITY-074-OUTCOME-001 expects `"Your access: owner"` (angular: implemented, react: not-implemented)
+- Implementation evidence: zeppelin-web-angular/src/app/pages/workspace/notebook/core-read/notebook-core-read.component.html (NotebookCoreReadComponent)
+- Verification evidence: zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts (Notebook read parity); zeppelin-web-angular/e2e/models/notebook-core-read-page.ts (NotebookCoreReadPage)
+
+### NB-PARITY-075 Read-only view reports a note that cannot be loaded
+
+- Area: lifecycle
+- Coverage: covered
+- Interpreter: not-applicable
+- Role verification: not-applicable
+- Preconditions: No note exists with the id NO_SUCH_NOTE.
+- Action: Open NO_SUCH_NOTE on the private read route.
+- Observable outcomes: NB-PARITY-075-OUTCOME-001: The read status is failed. NB-PARITY-075-OUTCOME-002: The error says the note could not be loaded. NB-PARITY-075-OUTCOME-003: No permissions are shown for a note that did not load.
+- Renderer outcomes: NB-PARITY-075-OUTCOME-001 expects `"failed"` (angular: implemented, react: implemented); NB-PARITY-075-OUTCOME-002 expects `"The note could not be loaded."` (angular: implemented, react: not-implemented); NB-PARITY-075-OUTCOME-003 expects `0` (angular: implemented, react: not-implemented)
+- Implementation evidence: zeppelin-web-angular/src/app/pages/workspace/notebook/core-read/notebook-core-read.component.html (NotebookCoreReadComponent); zeppelin-web-angular/projects/zeppelin-react/src/pages/NotebookReadSkeleton.tsx (NotebookReadSkeleton)
+- Verification evidence: zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts (Notebook read parity); zeppelin-web-angular/e2e/models/notebook-core-read-page.ts (NotebookCoreReadPage)
