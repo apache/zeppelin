@@ -72,6 +72,8 @@ public class NoteManager {
    * operations never observe a tree and a mapping that belong to different generations.
    */
   private volatile NoteTree noteTree;
+  private final ReentrantReadWriteLock noteTreeLifecycleLock =
+      new ReentrantReadWriteLock(true);
   private final ReentrantReadWriteLock[] noteLifecycleLocks = createNoteLifecycleLocks();
   // Exact-id locks keep ordinary processing and persistence bound to one note incarnation
   // without making unrelated note ids that share a lifecycle stripe block each other.
@@ -136,15 +138,11 @@ public class NoteManager {
   }
 
   private void lockAllNoteLifecycles() {
-    for (ReentrantReadWriteLock lock : noteLifecycleLocks) {
-      lock.writeLock().lock();
-    }
+    noteTreeLifecycleLock.writeLock().lock();
   }
 
   private void unlockAllNoteLifecycles() {
-    for (int i = noteLifecycleLocks.length - 1; i >= 0; i--) {
-      noteLifecycleLocks[i].writeLock().unlock();
-    }
+    noteTreeLifecycleLock.writeLock().unlock();
   }
 
 
@@ -247,8 +245,8 @@ public class NoteManager {
     ReentrantReadWriteLock.ReadLock incarnationLock =
         getNoteIncarnationLock(note.getId()).readLock();
     incarnationLock.lock();
-    ReentrantReadWriteLock.ReadLock lifecycleLock = getNoteLifecycleReadLock(note.getId());
-    lifecycleLock.lock();
+    ReentrantReadWriteLock.ReadLock treeLifecycleLock = noteTreeLifecycleLock.readLock();
+    treeLifecycleLock.lock();
     try {
       synchronized (this) {
         if (note.isRemoved()
@@ -262,12 +260,38 @@ public class NoteManager {
         }
       }
     } finally {
+      treeLifecycleLock.unlock();
+      incarnationLock.unlock();
+    }
+  }
+
+  public void replaceNote(Note note, AuthenticationInfo subject) throws IOException {
+    ReentrantReadWriteLock.WriteLock incarnationLock =
+        getNoteIncarnationLock(note.getId()).writeLock();
+    incarnationLock.lock();
+    ReentrantReadWriteLock.ReadLock treeLifecycleLock = noteTreeLifecycleLock.readLock();
+    treeLifecycleLock.lock();
+    ReentrantReadWriteLock.WriteLock lifecycleLock = getNoteLifecycleWriteLock(note.getId());
+    lifecycleLock.lock();
+    try {
+      synchronized (this) {
+        if (!this.noteTree.notesInfo.containsKey(note.getId())) {
+          throw new IOException("No metadata found for this note: " + note.getId());
+        }
+        addOrUpdateNoteNode(this.noteTree, new NoteInfo(note), false);
+        noteCache.putNote(note);
+        this.notebookRepo.save(note, subject);
+      }
+    } finally {
       lifecycleLock.unlock();
+      treeLifecycleLock.unlock();
       incarnationLock.unlock();
     }
   }
 
   public void addNote(Note note, AuthenticationInfo subject) throws IOException {
+    ReentrantReadWriteLock.ReadLock treeLifecycleLock = noteTreeLifecycleLock.readLock();
+    treeLifecycleLock.lock();
     ReentrantReadWriteLock.WriteLock lifecycleLock = getNoteLifecycleWriteLock(note.getId());
     lifecycleLock.lock();
     try {
@@ -277,6 +301,7 @@ public class NoteManager {
       }
     } finally {
       lifecycleLock.unlock();
+      treeLifecycleLock.unlock();
     }
   }
 
@@ -301,6 +326,8 @@ public class NoteManager {
     ReentrantReadWriteLock.WriteLock incarnationLock =
         getNoteIncarnationLock(noteId).writeLock();
     incarnationLock.lock();
+    ReentrantReadWriteLock.ReadLock treeLifecycleLock = noteTreeLifecycleLock.readLock();
+    treeLifecycleLock.lock();
     ReentrantReadWriteLock.WriteLock lifecycleLock = getNoteLifecycleWriteLock(noteId);
     lifecycleLock.lock();
     try {
@@ -317,6 +344,7 @@ public class NoteManager {
       }
     } finally {
       lifecycleLock.unlock();
+      treeLifecycleLock.unlock();
       incarnationLock.unlock();
     }
   }
@@ -329,6 +357,8 @@ public class NoteManager {
     }
 
     String notePath;
+    ReentrantReadWriteLock.ReadLock treeLifecycleLock = noteTreeLifecycleLock.readLock();
+    treeLifecycleLock.lock();
     ReentrantReadWriteLock.WriteLock lifecycleLock = getNoteLifecycleWriteLock(noteId);
     lifecycleLock.lock();
     try {
@@ -365,6 +395,7 @@ public class NoteManager {
       }
     } finally {
       lifecycleLock.unlock();
+      treeLifecycleLock.unlock();
     }
 
     // save note if note name is changed, because we need to update the note field in note json.
@@ -379,6 +410,9 @@ public class NoteManager {
           }
           ReentrantReadWriteLock.ReadLock saveLifecycleLock =
               getNoteLifecycleReadLock(noteId);
+          ReentrantReadWriteLock.ReadLock saveTreeLifecycleLock =
+              noteTreeLifecycleLock.readLock();
+          saveTreeLifecycleLock.lock();
           saveLifecycleLock.lock();
           try {
             // Re-read and save the current path while holding the same lifecycle admission
@@ -393,6 +427,7 @@ public class NoteManager {
             }
           } finally {
             saveLifecycleLock.unlock();
+            saveTreeLifecycleLock.unlock();
           }
           return null;
         });
@@ -493,9 +528,12 @@ public class NoteManager {
     }
     ReentrantReadWriteLock incarnationLock = getNoteIncarnationLock(noteId);
     Lock lock = reload ? incarnationLock.writeLock() : incarnationLock.readLock();
+    ReentrantReadWriteLock.ReadLock treeLifecycleLock = null;
     ReentrantReadWriteLock.ReadLock lifecycleLock = null;
     lock.lock();
     if (reload) {
+      treeLifecycleLock = noteTreeLifecycleLock.readLock();
+      treeLifecycleLock.lock();
       lifecycleLock = getNoteLifecycleReadLock(noteId);
       lifecycleLock.lock();
     }
@@ -510,6 +548,9 @@ public class NoteManager {
     } finally {
       if (lifecycleLock != null) {
         lifecycleLock.unlock();
+      }
+      if (treeLifecycleLock != null) {
+        treeLifecycleLock.unlock();
       }
       lock.unlock();
     }
@@ -528,6 +569,8 @@ public class NoteManager {
     ReentrantReadWriteLock.WriteLock incarnationLock =
         getNoteIncarnationLock(noteId).writeLock();
     incarnationLock.lock();
+    ReentrantReadWriteLock.ReadLock treeLifecycleLock = noteTreeLifecycleLock.readLock();
+    treeLifecycleLock.lock();
     ReentrantReadWriteLock.WriteLock lifecycleLock = getNoteLifecycleWriteLock(noteId);
     lifecycleLock.lock();
     try {
@@ -540,6 +583,7 @@ public class NoteManager {
       return noteNode.loadAndProcessNoteExclusive(noteProcessor);
     } finally {
       lifecycleLock.unlock();
+      treeLifecycleLock.unlock();
       incarnationLock.unlock();
     }
   }

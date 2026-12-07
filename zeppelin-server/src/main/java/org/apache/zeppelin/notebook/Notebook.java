@@ -653,7 +653,7 @@ public class Notebook {
     if (((NotebookRepoSync) notebookRepo).isRevisionSupportedInDefaultRepo()) {
       Note note = ((NotebookRepoWithVersionControl) notebookRepo)
               .setNoteRevision(noteId, notePath, revisionId, subject);
-      noteManager.saveNote(note);
+      noteManager.replaceNote(note, subject);
       return note;
     } else {
       return null;
