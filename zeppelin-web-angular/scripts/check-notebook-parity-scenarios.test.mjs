@@ -349,3 +349,34 @@ test('renders baseline commit and coverage evidence caveats', () => {
   );
   assert.match(markdown, /Semantic adequacy and runtime pass\/fail remain review and CI evidence/);
 });
+
+test('requires an issue for outcomes a renderer has not implemented', () => {
+  const { commit, webRoot } = createFixture();
+  const registry = baseRegistry(commit);
+  registry.scenarios[0].observableOutcomes[0] = {
+    ...registry.scenarios[0].observableOutcomes[0],
+    expected: 'visible',
+    renderers: { angular: 'implemented', react: 'not-implemented' }
+  };
+  fs.writeFileSync(path.join(webRoot, 'e2e/scenarios/notebook-parity.md'), renderMarkdown(registry));
+
+  assert.deepEqual(validateRegistry(registry, webRoot), [
+    'scenarios[0].coverage.issues must name the issue that implements its not-implemented renderer outcomes'
+  ]);
+
+  registry.scenarios[0].coverage.issues = ['ZEPPELIN-6729'];
+  fs.writeFileSync(path.join(webRoot, 'e2e/scenarios/notebook-parity.md'), renderMarkdown(registry));
+  assert.deepEqual(validateRegistry(registry, webRoot), []);
+});
+
+test('requires expected values and renderer statuses together', () => {
+  const { commit, webRoot } = createFixture();
+  const registry = baseRegistry(commit);
+  registry.scenarios[0].observableOutcomes[0].expected = 'visible';
+
+  assert.ok(
+    validateRegistry(registry, webRoot).some(error =>
+      error.startsWith('scenarios.0.observableOutcomes.0 must have property renderers')
+    )
+  );
+});

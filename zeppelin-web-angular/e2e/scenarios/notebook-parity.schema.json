@@ -73,10 +73,26 @@
     "roleVerificationStatus": {
       "enum": ["verified", "unverified", "not-applicable"]
     },
+    "rendererStatus": {
+      "enum": ["implemented", "not-implemented"]
+    },
+    "renderers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["angular", "react"],
+      "properties": {
+        "angular": { "$ref": "#/definitions/rendererStatus" },
+        "react": { "$ref": "#/definitions/rendererStatus" }
+      }
+    },
     "outcome": {
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "description"],
+      "dependencies": {
+        "renderers": ["expected"],
+        "expected": ["renderers"]
+      },
       "properties": {
         "id": {
           "type": "string",
@@ -85,7 +101,11 @@
         "description": {
           "type": "string",
           "minLength": 1
-        }
+        },
+        "expected": {
+          "description": "The value the parity spec asserts for every renderer. ${noteId} and ${revisionId} are replaced with the fixture ids."
+        },
+        "renderers": { "$ref": "#/definitions/renderers" }
       }
     },
     "coverageTest": {
