@@ -21,6 +21,7 @@ package org.apache.zeppelin.notebook;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -199,6 +200,9 @@ public class NoteManager {
         LOGGER.warn("Try to save note: {} when it is removed", note.getId());
       } else {
         String previousPath = this.noteTree.notesInfo.get(note.getId());
+        if (previousPath != null) {
+          getNoteNode(this.noteTree, previousPath).assertNotRemovalPending();
+        }
         if (!Objects.equals(previousPath, note.getPath())) {
           metadataVersion++;
         }
@@ -448,11 +452,57 @@ public class NoteManager {
       String folderPath,
       AuthenticationInfo subject,
       long expectedMetadataVersion) throws IOException {
+    try (FolderRemovalPreparation preparation =
+             beginFolderRemoval(folderPath, expectedMetadataVersion)) {
+      return removePreparedFolder(preparation, subject, expectedMetadataVersion);
+    }
+  }
+
+  synchronized FolderRemovalPreparation beginFolderRemoval(
+      String folderPath, long expectedMetadataVersion) throws IOException {
     assertMetadataVersion(expectedMetadataVersion);
-    NoteTree tree = this.noteTree;
-    Folder folder = getFolder(tree, folderPath);
+    Folder folder = getFolder(noteTree, folderPath);
     validateFolderContents(folder);
     List<NoteInfo> noteInfos = new ArrayList<>(folder.getNoteInfoRecursively());
+    List<NoteNode> noteNodes = new ArrayList<>(folder.getNoteNodeRecursively());
+    List<NoteNode> fencedNodes = new ArrayList<>();
+    try {
+      for (NoteNode noteNode : noteNodes) {
+        noteNode.beginRemoval();
+        fencedNodes.add(noteNode);
+      }
+      Set<String> noteIds = noteInfos.stream().map(NoteInfo::getId).collect(Collectors.toSet());
+      Map<String, Note> cachedNotes = noteCache.snapshot(noteIds);
+      return new FolderRemovalPreparation(
+          this, folder.getPath(), noteInfos, fencedNodes, cachedNotes);
+    } catch (IOException | RuntimeException | Error e) {
+      for (NoteNode noteNode : fencedNodes) {
+        noteNode.clearRemovalPending();
+      }
+      throw e;
+    }
+  }
+
+  Note loadNoteForRemoval(NoteInfo noteInfo) throws IOException {
+    Note note = notebookRepo.get(
+        noteInfo.getId(), noteInfo.getPath(), AuthenticationInfo.ANONYMOUS);
+    note.setPath(noteInfo.getPath());
+    note.setCronSupported(zConf);
+    return note;
+  }
+
+  synchronized List<NoteInfo> removePreparedFolder(
+      FolderRemovalPreparation preparation,
+      AuthenticationInfo subject,
+      long expectedMetadataVersion) throws IOException {
+    assertMetadataVersion(expectedMetadataVersion);
+    NoteTree tree = this.noteTree;
+    Folder folder = getFolder(tree, preparation.getFolderPath());
+    validateFolderContents(folder);
+    List<NoteInfo> currentNotes = new ArrayList<>(folder.getNoteInfoRecursively());
+    if (!preparation.matches(currentNotes)) {
+      throw new IOException("Notebook folder changed while preparing removal");
+    }
 
     notebookRepo.remove(folder.getPath(), subject);
     metadataVersion++;
@@ -463,14 +513,25 @@ public class NoteManager {
     } else {
       folder.getParent().removeFolder(folder.getName(), subject);
     }
-    for (NoteInfo noteInfo : noteInfos) {
+    for (NoteInfo noteInfo : currentNotes) {
       tree.notesInfo.remove(noteInfo.getId());
-      Note cachedNote = noteCache.removeNote(noteInfo.getId());
-      if (cachedNote != null) {
-        cachedNote.setRemoved(true);
-      }
+      noteCache.removeNote(noteInfo.getId());
     }
-    return noteInfos;
+    for (Note cachedNote : preparation.cachedNotes.values()) {
+      cachedNote.setRemoved(true);
+    }
+    preparation.complete();
+    return currentNotes;
+  }
+
+  private synchronized void cancelFolderRemoval(FolderRemovalPreparation preparation) {
+    if (preparation.complete) {
+      return;
+    }
+    for (NoteNode noteNode : preparation.fencedNodes) {
+      noteNode.clearRemovalPending();
+    }
+    preparation.complete = true;
   }
 
   public synchronized void restoreAllFromTrash(
@@ -492,24 +553,27 @@ public class NoteManager {
     notebookRepo.validateFolderMove(tree.trash.getPath(), "/");
 
     // Move each exact note so an existing empty destination parent is a normal merge target.
-    // Metadata remains untouched until every repository move has completed.
+    // Publish each completed move immediately, so a later repository failure cannot leave
+    // storage at the destination while metadata still advertises the trash path.
+    boolean changed = false;
     for (NoteNode noteNode : notes) {
-      notebookRepo.move(
-          noteNode.getNoteId(), noteNode.getNotePath(), destinations.get(noteNode), subject);
-    }
-
-    if (!notes.isEmpty() || !tree.trash.getFolders().isEmpty()) {
-      metadataVersion++;
-    }
-    for (NoteNode noteNode : notes) {
-      String noteId = noteNode.getNoteId();
       String oldPath = noteNode.getNotePath();
       String newPath = destinations.get(noteNode);
+      notebookRepo.move(
+          noteNode.getNoteId(), oldPath, newPath, subject);
+      if (!changed) {
+        metadataVersion++;
+        changed = true;
+      }
+      String noteId = noteNode.getNoteId();
       noteNode.getParent().removeNote(getNoteName(oldPath));
       noteNode.setNotePath(newPath);
       getOrCreateFolder(tree, getFolderName(newPath)).addNoteNode(noteNode);
       tree.notesInfo.put(noteId, newPath);
       updateCachedNotePath(noteId, newPath);
+    }
+    if (!changed && !tree.trash.getFolders().isEmpty()) {
+      metadataVersion++;
     }
     tree.trash.getNotes().clear();
     tree.trash.getFolders().clear();
@@ -716,6 +780,61 @@ public class NoteManager {
     }
   }
 
+  static final class FolderRemovalPreparation implements AutoCloseable {
+    private final NoteManager manager;
+    private final String folderPath;
+    private final List<NoteInfo> noteInfos;
+    private final List<NoteNode> fencedNodes;
+    private final Map<String, Note> cachedNotes;
+    private boolean complete;
+
+    private FolderRemovalPreparation(
+        NoteManager manager,
+        String folderPath,
+        List<NoteInfo> noteInfos,
+        List<NoteNode> fencedNodes,
+        Map<String, Note> cachedNotes) {
+      this.manager = manager;
+      this.folderPath = folderPath;
+      this.noteInfos = Collections.unmodifiableList(noteInfos);
+      this.fencedNodes = fencedNodes;
+      this.cachedNotes = cachedNotes;
+    }
+
+    String getFolderPath() {
+      return folderPath;
+    }
+
+    List<NoteInfo> getNoteInfos() {
+      return noteInfos;
+    }
+
+    Note getCachedNote(String noteId) {
+      return cachedNotes.get(noteId);
+    }
+
+    Note takeCachedNote(String noteId) {
+      return cachedNotes.remove(noteId);
+    }
+
+    boolean matches(List<NoteInfo> currentNotes) {
+      Map<String, String> expected = noteInfos.stream()
+          .collect(Collectors.toMap(NoteInfo::getId, NoteInfo::getPath));
+      Map<String, String> current = currentNotes.stream()
+          .collect(Collectors.toMap(NoteInfo::getId, NoteInfo::getPath));
+      return expected.equals(current);
+    }
+
+    void complete() {
+      complete = true;
+    }
+
+    @Override
+    public void close() {
+      manager.cancelFolderRemoval(this);
+    }
+  }
+
   /**
    * Represent one folder that could contains sub folders and note files.
    */
@@ -883,6 +1002,7 @@ public class NoteManager {
     private NotebookRepo notebookRepo;
     private NoteCache noteCache;
     private ZeppelinConfiguration zConf;
+    private boolean removalPending;
 
     public NoteNode(NoteInfo noteInfo, Folder parent, NotebookRepo notebookRepo,
         NoteCache noteCache, ZeppelinConfiguration zConf) {
@@ -909,6 +1029,9 @@ public class NoteManager {
       // load note
       Note note;
       synchronized (this) {
+        if (removalPending) {
+          throw new IOException("Note is being removed: " + noteInfo.getId());
+        }
         note = noteCache.getNote(noteInfo.getId());
         if (note == null || reload) {
           note = notebookRepo.get(noteInfo.getId(), noteInfo.getPath(), AuthenticationInfo.ANONYMOUS);
@@ -928,6 +1051,23 @@ public class NoteManager {
       } finally {
         note.getLock().readLock().unlock();
       }
+    }
+
+    private synchronized void beginRemoval() throws IOException {
+      if (removalPending) {
+        throw new IOException("Note removal is already in progress: " + noteInfo.getId());
+      }
+      removalPending = true;
+    }
+
+    private synchronized void assertNotRemovalPending() throws IOException {
+      if (removalPending) {
+        throw new IOException("Note is being removed: " + noteInfo.getId());
+      }
+    }
+
+    private synchronized void clearRemovalPending() {
+      removalPending = false;
     }
 
     public String getNoteId() {
@@ -1017,6 +1157,22 @@ public class NoteManager {
 
     public Note removeNote(String noteId) {
       return lruCache.remove(noteId);
+    }
+
+    public Map<String, Note> snapshot(Set<String> noteIds) throws IOException {
+      Map<String, Note> snapshot = new HashMap<>();
+      synchronized (lruCache) {
+        for (Map.Entry<String, Note> entry : lruCache.entrySet()) {
+          if (noteIds.contains(entry.getKey())) {
+            if (snapshot.size() >= threshold) {
+              throw new IOException(
+                  "Too many in-use notes to remove the folder within the cache limit");
+            }
+            snapshot.put(entry.getKey(), entry.getValue());
+          }
+        }
+      }
+      return snapshot;
     }
 
     private class LRUCache extends LinkedHashMap<String, Note> {

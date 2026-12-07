@@ -23,8 +23,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.IOUtils;
@@ -33,6 +37,7 @@ import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.conf.ZeppelinConfiguration.ConfVars;
 import org.apache.zeppelin.notebook.Note;
 import org.apache.zeppelin.notebook.NoteInfo;
+import org.apache.zeppelin.notebook.NoteManager;
 import org.apache.zeppelin.notebook.NoteParser;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.slf4j.Logger;
@@ -287,6 +292,92 @@ public class S3NotebookRepo extends AbstractNotebookRepo {
     } catch (AmazonClientException ace) {
       throw new IOException("Fail to move folder: " + folderPath + " to " + newFolderPath  + " in S3" , ace);
     }
+  }
+
+  @Override
+  public void validateFolderContents(String folderPath, Set<String> noteIds) throws IOException {
+    String source = canonicalFolderPath(folderPath);
+    Set<String> repositoryIds = new HashSet<>();
+    for (NoteInfo noteInfo : listNoteInfosForValidation()) {
+      if (!repositoryIds.add(noteInfo.getId())) {
+        throw new IOException("Duplicate repository note id: " + noteInfo.getId());
+      }
+      if (isInFolder(noteInfo.getPath(), source)
+          && (noteIds == null || !noteIds.contains(noteInfo.getId()))) {
+        throw new IOException("Repository contents do not match the notebook folder: " + source);
+      }
+    }
+  }
+
+  @Override
+  public void validateFolderMove(String folderPath, String newFolderPath) throws IOException {
+    String source = canonicalFolderPath(folderPath);
+    String destination = canonicalFolderPath(newFolderPath);
+    List<NoteInfo> notes = listNoteInfosForValidation();
+    Map<String, String> occupiedPaths = new HashMap<>();
+    Set<String> repositoryIds = new HashSet<>();
+    for (NoteInfo noteInfo : notes) {
+      if (!repositoryIds.add(noteInfo.getId())) {
+        throw new IOException("Duplicate repository note id: " + noteInfo.getId());
+      }
+      String previous = occupiedPaths.put(noteInfo.getPath(), noteInfo.getId());
+      if (previous != null && !previous.equals(noteInfo.getId())) {
+        throw new IOException("Duplicate repository note path: " + noteInfo.getPath());
+      }
+    }
+    for (NoteInfo noteInfo : notes) {
+      if (!isInFolder(noteInfo.getPath(), source)) {
+        continue;
+      }
+      String suffix = "/".equals(source)
+          ? noteInfo.getPath() : noteInfo.getPath().substring(source.length());
+      if (source.equals("/" + NoteManager.TRASH_FOLDER) && "/".equals(destination)) {
+        while (suffix.startsWith(source + "/")) {
+          suffix = suffix.substring(source.length());
+        }
+      }
+      String destinationPath = "/".equals(destination) ? suffix : destination + suffix;
+      String occupant = occupiedPaths.get(destinationPath);
+      if (occupant != null && !occupant.equals(noteInfo.getId())) {
+        throw new IOException("Destination note already exists: " + destinationPath);
+      }
+    }
+  }
+
+  private List<NoteInfo> listNoteInfosForValidation() throws IOException {
+    List<NoteInfo> notes = new ArrayList<>();
+    try {
+      ListObjectsRequest request = new ListObjectsRequest()
+          .withBucketName(bucketName)
+          .withPrefix(rootFolder + "/");
+      ObjectListing listing;
+      do {
+        listing = s3client.listObjects(request);
+        for (S3ObjectSummary object : listing.getObjectSummaries()) {
+          if (object.getKey().endsWith(".zpln")) {
+            notes.add(getNoteInfo(object.getKey()));
+          }
+        }
+        request.setMarker(listing.getNextMarker());
+      } while (listing.isTruncated());
+      return notes;
+    } catch (AmazonClientException e) {
+      throw new IOException("Fail to validate notebook folder in S3", e);
+    }
+  }
+
+  private String canonicalFolderPath(String folderPath) throws IOException {
+    NotebookPathValidator.requireAbsoluteFolderPath(folderPath);
+    NotebookPathValidator.rejectTraversalSegments(folderPath);
+    String canonical = folderPath;
+    while (canonical.length() > 1 && canonical.endsWith("/")) {
+      canonical = canonical.substring(0, canonical.length() - 1);
+    }
+    return canonical;
+  }
+
+  private boolean isInFolder(String notePath, String folderPath) {
+    return "/".equals(folderPath) || notePath.startsWith(folderPath + "/");
   }
 
   @Override

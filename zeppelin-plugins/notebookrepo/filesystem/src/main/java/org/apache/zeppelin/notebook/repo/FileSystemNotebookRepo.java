@@ -22,15 +22,19 @@ import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.notebook.FileSystemStorage;
 import org.apache.zeppelin.notebook.Note;
 import org.apache.zeppelin.notebook.NoteInfo;
+import org.apache.zeppelin.notebook.NoteManager;
 import org.apache.zeppelin.notebook.NoteParser;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * NotebookRepos for hdfs.
@@ -108,6 +112,92 @@ public class FileSystemNotebookRepo extends AbstractNotebookRepo {
     this.fs.tryMkDir(new Path(notebookDir, newFolderPath.substring(1)).getParent());
     this.fs.move(new Path(notebookDir, folderPath.substring(1)),
         new Path(notebookDir, newFolderPath.substring(1)));
+  }
+
+  @Override
+  public void validateFolderContents(String folderPath, Set<String> noteIds) throws IOException {
+    String source = canonicalFolderPath(folderPath);
+    Set<String> repositoryIds = new HashSet<>();
+    for (NoteInfo noteInfo : listNoteInfosForValidation()) {
+      if (!repositoryIds.add(noteInfo.getId())) {
+        throw new IOException("Duplicate repository note id: " + noteInfo.getId());
+      }
+      if (isInFolder(noteInfo.getPath(), source)
+          && (noteIds == null || !noteIds.contains(noteInfo.getId()))) {
+        throw new IOException("Repository contents do not match the notebook folder: " + source);
+      }
+    }
+  }
+
+  @Override
+  public void validateFolderMove(String folderPath, String newFolderPath) throws IOException {
+    String source = canonicalFolderPath(folderPath);
+    String destination = canonicalFolderPath(newFolderPath);
+    boolean restoreAll = source.equals("/" + NoteManager.TRASH_FOLDER)
+        && "/".equals(destination);
+    if (!restoreAll) {
+      Path physicalDestination = new Path(notebookDir, destination.substring(1));
+      if (fs.exists(physicalDestination)) {
+        throw new IOException("Destination folder already exists: " + destination);
+      }
+    }
+    List<NoteInfo> notes = listNoteInfosForValidation();
+    Map<String, String> occupiedPaths = new HashMap<>();
+    Set<String> repositoryIds = new HashSet<>();
+    for (NoteInfo noteInfo : notes) {
+      if (!repositoryIds.add(noteInfo.getId())) {
+        throw new IOException("Duplicate repository note id: " + noteInfo.getId());
+      }
+      String previous = occupiedPaths.put(noteInfo.getPath(), noteInfo.getId());
+      if (previous != null && !previous.equals(noteInfo.getId())) {
+        throw new IOException("Duplicate repository note path: " + noteInfo.getPath());
+      }
+    }
+    for (NoteInfo noteInfo : notes) {
+      if (!isInFolder(noteInfo.getPath(), source)) {
+        continue;
+      }
+      String suffix = "/".equals(source)
+          ? noteInfo.getPath() : noteInfo.getPath().substring(source.length());
+      if (source.equals("/" + NoteManager.TRASH_FOLDER) && "/".equals(destination)) {
+        while (suffix.startsWith(source + "/")) {
+          suffix = suffix.substring(source.length());
+        }
+      }
+      String destinationPath = "/".equals(destination) ? suffix : destination + suffix;
+      Path physicalNoteDestination =
+          new Path(notebookDir, buildNoteFileName(noteInfo.getId(), destinationPath));
+      if (fs.exists(physicalNoteDestination)) {
+        throw new IOException("Destination note already exists: " + destinationPath);
+      }
+      String occupant = occupiedPaths.get(destinationPath);
+      if (occupant != null && !occupant.equals(noteInfo.getId())) {
+        throw new IOException("Destination note already exists: " + destinationPath);
+      }
+    }
+  }
+
+  private List<NoteInfo> listNoteInfosForValidation() throws IOException {
+    List<NoteInfo> notes = new ArrayList<>();
+    for (Path path : fs.listAll(notebookDir)) {
+      notes.add(new NoteInfo(
+          getNoteId(path.getName()), getNotePath(notebookDir.toString(), path.toString())));
+    }
+    return notes;
+  }
+
+  private String canonicalFolderPath(String folderPath) throws IOException {
+    NotebookPathValidator.requireAbsoluteFolderPath(folderPath);
+    NotebookPathValidator.rejectTraversalSegments(folderPath);
+    String canonical = folderPath;
+    while (canonical.length() > 1 && canonical.endsWith("/")) {
+      canonical = canonical.substring(0, canonical.length() - 1);
+    }
+    return canonical;
+  }
+
+  private boolean isInFolder(String notePath, String folderPath) {
+    return "/".equals(folderPath) || notePath.startsWith(folderPath + "/");
   }
 
   @Override

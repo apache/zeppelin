@@ -18,6 +18,11 @@
 package org.apache.zeppelin.notebook;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Date;
@@ -39,6 +44,7 @@ import java.util.stream.Collectors;
 
 import jakarta.inject.Inject;
 
+import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.conf.ZeppelinConfiguration.ConfVars;
@@ -502,17 +508,21 @@ public class Notebook {
       if (note == null) {
         return noteProcessor.process(note);
       }
-      note.setInterpreterFactory(replFactory);
-      note.setInterpreterSettingManager(interpreterSettingManager);
-      note.setParagraphJobListener(paragraphJobListener);
-      note.setNoteEventListeners(noteEventListeners);
-      note.setCredentials(credentials);
-      for (final Paragraph p : note.getParagraphs()) {
-        p.setNote(note);
-      }
+      initializeNote(note);
       return noteProcessor.process(note);
     });
 
+  }
+
+  private void initializeNote(Note note) {
+    note.setInterpreterFactory(replFactory);
+    note.setInterpreterSettingManager(interpreterSettingManager);
+    note.setParagraphJobListener(paragraphJobListener);
+    note.setNoteEventListeners(noteEventListeners);
+    note.setCredentials(credentials);
+    for (final Paragraph p : note.getParagraphs()) {
+      p.setNote(note);
+    }
   }
 
   public String getNoteIdByPath(String notePath) throws IOException {
@@ -577,25 +587,135 @@ public class Notebook {
   public void removeFolder(String folderPath, AuthenticationInfo subject,
                            long expectedMetadataVersion) throws IOException {
     LOGGER.info("Remove folder {}", folderPath);
-    List<NoteInfo> removalPlan =
-        noteManager.prepareFolderRemoval(folderPath, expectedMetadataVersion);
-    for (NoteInfo noteInfo : removalPlan) {
-      processNote(noteInfo.getId(), note -> {
+    try (NoteManager.FolderRemovalPreparation preparation =
+             noteManager.beginFolderRemoval(folderPath, expectedMetadataVersion);
+         FolderRemovalSnapshot snapshot = new FolderRemovalSnapshot()) {
+      for (NoteInfo noteInfo : preparation.getNoteInfos()) {
+        Note note = preparation.getCachedNote(noteInfo.getId());
         if (note == null) {
-          return null;
+          note = noteManager.loadNoteForRemoval(noteInfo);
         }
-        note.setRemoved(true);
-        fireNoteRemoveEvent(note, subject);
-        if (zConf.isEventBusEnabled()) {
-          eventBus.post(new NoteRemovedEvent(note, subject));
+        initializeNote(note);
+        note.getLock().readLock().lock();
+        try {
+          snapshot.capture(note);
+        } finally {
+          note.getLock().readLock().unlock();
         }
-        return null;
-      });
+      }
+      List<NoteInfo> removedNotes = noteManager.removePreparedFolder(
+          preparation, subject, expectedMetadataVersion);
+      for (NoteInfo noteInfo : removedNotes) {
+        completeFolderNoteRemoval(
+            noteInfo, preparation.takeCachedNote(noteInfo.getId()), snapshot, subject);
+      }
     }
-    List<NoteInfo> removedNotes =
-        noteManager.removeFolder(folderPath, subject, expectedMetadataVersion);
-    for (NoteInfo noteInfo : removedNotes) {
-      authorizationService.removeNoteAuth(noteInfo.getId());
+  }
+
+  private void completeFolderNoteRemoval(
+      NoteInfo noteInfo,
+      Note originalCachedNote,
+      FolderRemovalSnapshot snapshot,
+      AuthenticationInfo subject) {
+    Note note = originalCachedNote;
+    if (note == null) {
+      try {
+        note = snapshot.load(noteInfo);
+      } catch (IOException e) {
+        LOGGER.error("Unable to load removed note {} for cleanup", noteInfo.getId(), e);
+      }
+    }
+    if (note != null) {
+      initializeNote(note);
+      note.setRemoved(true);
+      try {
+        fireNoteRemoveEvent(note, subject);
+      } catch (RuntimeException e) {
+        LOGGER.error("Unable to notify listeners after removing note {}", noteInfo.getId(), e);
+      }
+      if (zConf.isEventBusEnabled()) {
+        try {
+          eventBus.post(new NoteRemovedEvent(note, subject));
+        } catch (RuntimeException e) {
+          LOGGER.error("Unable to publish removal of note {}", noteInfo.getId(), e);
+        }
+      }
+    }
+    authorizationService.removeNoteAuth(noteInfo.getId());
+  }
+
+  private final class FolderRemovalSnapshot implements AutoCloseable {
+    private final Path directory;
+    private final Map<String, Path> noteFiles = new HashMap<>();
+    private int nextFile;
+
+    private FolderRemovalSnapshot() throws IOException {
+      this.directory = createPrivateTempDirectory();
+    }
+
+    private void capture(Note note) throws IOException {
+      Path file = directory.resolve(String.format("note-%08d.json", nextFile++));
+      createPrivateFile(file);
+      Files.write(
+          file,
+          note.toJson().getBytes(StandardCharsets.UTF_8),
+          StandardOpenOption.WRITE,
+          StandardOpenOption.TRUNCATE_EXISTING);
+      noteFiles.put(note.getId(), file);
+    }
+
+    private Note load(NoteInfo noteInfo) throws IOException {
+      Path file = noteFiles.get(noteInfo.getId());
+      if (file == null) {
+        throw new IOException("Missing removal snapshot for note " + noteInfo.getId());
+      }
+      String json = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+      return new GsonNoteParser(zConf).fromJson(noteInfo.getId(), json);
+    }
+
+    @Override
+    public void close() {
+      if (!FileUtils.deleteQuietly(directory.toFile())) {
+        LOGGER.warn("Unable to delete folder-removal snapshot {}", directory);
+      }
+    }
+  }
+
+  private static Path createPrivateTempDirectory() throws IOException {
+    try {
+      return Files.createTempDirectory(
+          "zeppelin-folder-removal-",
+          PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+    } catch (UnsupportedOperationException e) {
+      Path directory = Files.createTempDirectory("zeppelin-folder-removal-");
+      restrictToOwner(directory, true);
+      return directory;
+    }
+  }
+
+  private static void createPrivateFile(Path file) throws IOException {
+    try {
+      Files.createFile(
+          file,
+          PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+    } catch (UnsupportedOperationException e) {
+      Files.createFile(file);
+      restrictToOwner(file, false);
+    }
+  }
+
+  private static void restrictToOwner(Path path, boolean directory) throws IOException {
+    java.io.File file = path.toFile();
+    boolean restricted = file.setReadable(false, false)
+        && file.setWritable(false, false)
+        && file.setExecutable(false, false)
+        && file.setReadable(true, true)
+        && file.setWritable(true, true);
+    if (directory) {
+      restricted = restricted && file.setExecutable(true, true);
+    }
+    if (!restricted) {
+      throw new IOException("Unable to restrict temporary removal snapshot permissions");
     }
   }
 

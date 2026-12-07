@@ -38,6 +38,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -226,6 +227,50 @@ class NoteManagerTest {
     assertEquals("/~Trash/source/note", noteManager.getNotesInfo().get(sourceNote.getId()));
     assertEquals("/~Trash/source/private",
         noteManager.getNotesInfo().get(concurrentlyAddedNote.getId()));
+  }
+
+  @Test
+  void testRestoreAllPublishesCompletedMovesBeforeLaterFailure() throws IOException {
+    AtomicInteger moves = new AtomicInteger();
+    AtomicReference<String> movedNoteId = new AtomicReference<>();
+    InMemoryNotebookRepo repo = new InMemoryNotebookRepo() {
+      @Override
+      public void move(
+          String noteId,
+          String notePath,
+          String newNotePath,
+          AuthenticationInfo subject) {
+        if (moves.incrementAndGet() == 2) {
+          throw new IllegalStateException("injected second move failure");
+        }
+        Note note;
+        try {
+          note = get(noteId, notePath, subject);
+        } catch (IOException e) {
+          throw new IllegalStateException(e);
+        }
+        note.setPath(newNotePath);
+        movedNoteId.set(noteId);
+      }
+    };
+    Note first = createNote("/~Trash/restore/first");
+    Note second = createNote("/~Trash/restore/second");
+    repo.save(first, AuthenticationInfo.ANONYMOUS);
+    repo.save(second, AuthenticationInfo.ANONYMOUS);
+    NoteManager manager = new NoteManager(repo, zConf);
+
+    assertThrows(IllegalStateException.class,
+        () -> manager.restoreAllFromTrash(AuthenticationInfo.ANONYMOUS, -1));
+
+    String completedId = movedNoteId.get();
+    String pendingId = completedId.equals(first.getId()) ? second.getId() : first.getId();
+    assertEquals("/restore/" + (completedId.equals(first.getId()) ? "first" : "second"),
+        manager.getNotesInfo().get(completedId));
+    assertTrue(manager.getNotesInfo().get(pendingId).startsWith("/~Trash/restore/"));
+    assertEquals(manager.getNotesInfo().get(completedId),
+        repo.list(AuthenticationInfo.ANONYMOUS).get(completedId).getPath());
+    assertEquals(manager.getNotesInfo().get(pendingId),
+        repo.list(AuthenticationInfo.ANONYMOUS).get(pendingId).getPath());
   }
 
   private Note createNote(String notePath) {

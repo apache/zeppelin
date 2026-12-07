@@ -69,6 +69,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -1735,6 +1738,12 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
         lifecycleEvents.add("get:" + noteId);
         return super.get(noteId, notePath, subject);
       }
+
+      @Override
+      public void remove(String folderPath, AuthenticationInfo subject) throws IOException {
+        super.remove(folderPath, subject);
+        lifecycleEvents.add("repository-remove-complete");
+      }
     };
     boundedRepo.init(boundedConf, noteParser);
     NoteManager boundedManager = new NoteManager(boundedRepo, boundedConf);
@@ -1798,6 +1807,7 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
         return null;
       });
       lifecycleEvents.clear();
+      Set<java.nio.file.Path> snapshotsBefore = folderRemovalSnapshotPaths();
 
       boundedNotebook.removeFolder("/folder1", anonymous);
 
@@ -1805,22 +1815,229 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
       assertSame(cachedIdentity.get(), listenerIdentity.get());
       assertTrue(maxCacheSize.get() <= 1);
       assertEquals(0, boundedManager.getCacheSize());
-      int pendingGets = 0;
       int getCount = 0;
+      int repositoryRemove = lifecycleEvents.indexOf("repository-remove-complete");
+      assertTrue(repositoryRemove >= 0, lifecycleEvents.toString());
       for (String event : lifecycleEvents) {
         if (event.startsWith("get:")) {
-          pendingGets++;
           getCount++;
-          assertTrue(pendingGets <= 1, lifecycleEvents.toString());
         } else if (event.startsWith("listener:")) {
-          pendingGets = 0;
+          assertTrue(lifecycleEvents.indexOf(event) > repositoryRemove, lifecycleEvents.toString());
         }
       }
       assertTrue(getCount >= 2, lifecycleEvents.toString());
-      assertEquals(0, pendingGets, lifecycleEvents.toString());
+      assertEquals(snapshotsBefore, folderRemovalSnapshotPaths());
     } finally {
       boundedNotebook.close();
       boundedRepo.close();
+      FileUtils.deleteDirectory(boundedNotebookDir);
+    }
+  }
+
+  private Set<java.nio.file.Path> folderRemovalSnapshotPaths() throws IOException {
+    try (Stream<java.nio.file.Path> paths =
+             Files.list(new File(System.getProperty("java.io.tmpdir")).toPath())) {
+      return paths
+          .filter(path -> path.getFileName().toString().startsWith("zeppelin-folder-removal-"))
+          .collect(java.util.stream.Collectors.toSet());
+    }
+  }
+
+  @Test
+  void testRemoveFolderFailsBeforeMutationWhenLiveCacheExceedsRetentionBound()
+      throws Exception {
+    File boundedNotebookDir = Files.createTempDirectory("overflow-folder-removal").toFile();
+    ZeppelinConfiguration boundedConf = ZeppelinConfiguration.load();
+    boundedConf.setProperty(
+        ConfVars.ZEPPELIN_NOTEBOOK_DIR.getVarName(), boundedNotebookDir.getAbsolutePath());
+    boundedConf.setProperty(ConfVars.ZEPPELIN_NOTE_CACHE_THRESHOLD.getVarName(), "1");
+    VFSNotebookRepo boundedRepo = new VFSNotebookRepo();
+    boundedRepo.init(boundedConf, new GsonNoteParser(boundedConf));
+    NoteManager boundedManager = new NoteManager(boundedRepo, boundedConf);
+    AuthorizationService boundedAuthorization =
+        new AuthorizationService(boundedManager, boundedConf, storage);
+    Notebook boundedNotebook = new Notebook(
+        boundedConf, boundedAuthorization, boundedRepo, boundedManager,
+        interpreterFactory, interpreterSettingManager, credentials, new ZeppelinEventBus());
+    Note first = new Note(
+        "/overflow/first", "first", null, null, null, null, null,
+        boundedConf, new GsonNoteParser(boundedConf));
+    Note second = new Note(
+        "/overflow/second", "second", null, null, null, null, null,
+        boundedConf, new GsonNoteParser(boundedConf));
+    NoteEventListener listener = mock(NoteEventListener.class);
+    boundedNotebook.addNotebookEventListener(listener);
+
+    first.getLock().readLock().lock();
+    second.getLock().readLock().lock();
+    try {
+      boundedManager.addNote(first, anonymous);
+      boundedManager.addNote(second, anonymous);
+      assertTrue(boundedManager.getCacheSize() > 1);
+
+      assertThrows(IOException.class,
+          () -> boundedNotebook.removeFolder("/overflow", anonymous));
+
+      assertFalse(first.isRemoved());
+      assertFalse(second.isRemoved());
+      assertEquals("/overflow/first", boundedManager.getNotesInfo().get(first.getId()));
+      assertEquals("/overflow/second", boundedManager.getNotesInfo().get(second.getId()));
+      verify(listener, never()).onNoteRemove(any(), any());
+    } finally {
+      second.getLock().readLock().unlock();
+      first.getLock().readLock().unlock();
+      boundedNotebook.close();
+      FileUtils.deleteDirectory(boundedNotebookDir);
+    }
+  }
+
+  @Test
+  void testRemoveFolderCapturesNoteLoadedImmediatelyBeforeFinalDeletion() throws Exception {
+    File boundedNotebookDir = Files.createTempDirectory("late-load-folder-removal").toFile();
+    ZeppelinConfiguration boundedConf = ZeppelinConfiguration.load();
+    boundedConf.setProperty(
+        ConfVars.ZEPPELIN_NOTEBOOK_DIR.getVarName(), boundedNotebookDir.getAbsolutePath());
+    boundedConf.setProperty(ConfVars.ZEPPELIN_NOTE_CACHE_THRESHOLD.getVarName(), "1");
+    VFSNotebookRepo boundedRepo = new VFSNotebookRepo();
+    boundedRepo.init(boundedConf, new GsonNoteParser(boundedConf));
+    CountDownLatch beforeFinalRemoval = new CountDownLatch(1);
+    CountDownLatch allowFinalRemoval = new CountDownLatch(1);
+    NoteManager boundedManager = new NoteManager(boundedRepo, boundedConf) {
+      @Override
+      synchronized FolderRemovalPreparation beginFolderRemoval(
+          String folderPath, long expectedMetadataVersion) throws IOException {
+        beforeFinalRemoval.countDown();
+        try {
+          if (!allowFinalRemoval.await(30, TimeUnit.SECONDS)) {
+            throw new IOException("Timed out waiting to complete folder removal");
+          }
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException("Interrupted while completing folder removal", e);
+        }
+        return super.beginFolderRemoval(folderPath, expectedMetadataVersion);
+      }
+    };
+    AuthorizationService boundedAuthorization =
+        new AuthorizationService(boundedManager, boundedConf, storage);
+    Notebook boundedNotebook = new Notebook(
+        boundedConf, boundedAuthorization, boundedRepo, boundedManager,
+        interpreterFactory, interpreterSettingManager, credentials, new ZeppelinEventBus());
+    AtomicReference<Note> lateLoadedIdentity = new AtomicReference<>();
+    AtomicReference<Note> listenerIdentity = new AtomicReference<>();
+    AtomicReference<String> targetNoteId = new AtomicReference<>();
+    NoteEventListener listener = mock(NoteEventListener.class);
+    doAnswer(invocation -> {
+      Note removed = invocation.getArgument(0);
+      if (removed.getId().equals(targetNoteId.get())) {
+        listenerIdentity.set(removed);
+      }
+      return null;
+    }).when(listener).onNoteRemove(any(), any());
+    boundedNotebook.addNotebookEventListener(listener);
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+
+    try {
+      boundedNotebook.createNote("/late-load/first", anonymous);
+      boundedNotebook.createNote("/late-load/second", anonymous);
+      targetNoteId.set(
+          boundedManager.prepareFolderRemoval("/late-load", -1).get(0).getId());
+      Future<?> removal = executor.submit(() -> {
+        boundedNotebook.removeFolder("/late-load", anonymous);
+        return null;
+      });
+      assertTrue(beforeFinalRemoval.await(30, TimeUnit.SECONDS));
+
+      boundedNotebook.processNote(targetNoteId.get(), note -> {
+        lateLoadedIdentity.set(note);
+        return null;
+      });
+      allowFinalRemoval.countDown();
+      removal.get(30, TimeUnit.SECONDS);
+
+      assertSame(lateLoadedIdentity.get(), listenerIdentity.get());
+      assertTrue(lateLoadedIdentity.get().isRemoved());
+    } finally {
+      allowFinalRemoval.countDown();
+      executor.shutdownNow();
+      boundedNotebook.close();
+      FileUtils.deleteDirectory(boundedNotebookDir);
+    }
+  }
+
+  @Test
+  void testRemoveFolderFenceRejectsSamePathSaveBeforeDeletion() throws Exception {
+    File boundedNotebookDir = Files.createTempDirectory("fenced-folder-removal").toFile();
+    ZeppelinConfiguration boundedConf = ZeppelinConfiguration.load();
+    boundedConf.setProperty(
+        ConfVars.ZEPPELIN_NOTEBOOK_DIR.getVarName(), boundedNotebookDir.getAbsolutePath());
+    boundedConf.setProperty(ConfVars.ZEPPELIN_NOTE_CACHE_THRESHOLD.getVarName(), "1");
+    VFSNotebookRepo boundedRepo = new VFSNotebookRepo();
+    boundedRepo.init(boundedConf, new GsonNoteParser(boundedConf));
+    CountDownLatch removalFenced = new CountDownLatch(1);
+    CountDownLatch allowRemoval = new CountDownLatch(1);
+    NoteManager boundedManager = new NoteManager(boundedRepo, boundedConf) {
+      @Override
+      FolderRemovalPreparation beginFolderRemoval(
+          String folderPath, long expectedMetadataVersion) throws IOException {
+        FolderRemovalPreparation preparation =
+            super.beginFolderRemoval(folderPath, expectedMetadataVersion);
+        removalFenced.countDown();
+        try {
+          if (!allowRemoval.await(30, TimeUnit.SECONDS)) {
+            preparation.close();
+            throw new IOException("Timed out waiting to complete folder removal");
+          }
+        } catch (InterruptedException e) {
+          preparation.close();
+          Thread.currentThread().interrupt();
+          throw new IOException("Interrupted while completing folder removal", e);
+        }
+        return preparation;
+      }
+    };
+    AuthorizationService boundedAuthorization =
+        new AuthorizationService(boundedManager, boundedConf, storage);
+    Notebook boundedNotebook = new Notebook(
+        boundedConf, boundedAuthorization, boundedRepo, boundedManager,
+        interpreterFactory, interpreterSettingManager, credentials, new ZeppelinEventBus());
+    AtomicReference<Note> liveIdentity = new AtomicReference<>();
+    AtomicReference<Note> listenerIdentity = new AtomicReference<>();
+    NoteEventListener listener = mock(NoteEventListener.class);
+    doAnswer(invocation -> {
+      listenerIdentity.set(invocation.getArgument(0));
+      return null;
+    }).when(listener).onNoteRemove(any(), any());
+    boundedNotebook.addNotebookEventListener(listener);
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+
+    try {
+      String noteId = boundedNotebook.createNote("/fenced/note", anonymous);
+      boundedNotebook.processNote(noteId, note -> {
+        liveIdentity.set(note);
+        return null;
+      });
+      Future<?> removal = executor.submit(() -> {
+        boundedNotebook.removeFolder("/fenced", anonymous);
+        return null;
+      });
+      assertTrue(removalFenced.await(30, TimeUnit.SECONDS));
+
+      liveIdentity.get().addNewParagraph(anonymous);
+      assertThrows(IOException.class,
+          () -> boundedManager.saveNote(liveIdentity.get(), anonymous));
+      assertTrue(boundedRepo.get(noteId, "/fenced/note", anonymous).getParagraphs().isEmpty());
+
+      allowRemoval.countDown();
+      removal.get(30, TimeUnit.SECONDS);
+
+      assertSame(liveIdentity.get(), listenerIdentity.get());
+      assertTrue(liveIdentity.get().isRemoved());
+      assertFalse(boundedManager.getNotesInfo().containsKey(noteId));
+    } finally {
+      allowRemoval.countDown();
+      executor.shutdownNow();
+      boundedNotebook.close();
       FileUtils.deleteDirectory(boundedNotebookDir);
     }
   }
@@ -1858,14 +2075,80 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
   }
 
   @Test
-  void testUnversionedRemoveCleansAuthorizationForNotesAddedByListener() throws IOException {
+  void testRemoveFolderDefersRemovalStateAndEventsUntilFinalVersionCheck() throws Exception {
+    File failureNotebookDir = Files.createTempDirectory("failed-folder-removal").toFile();
+    ZeppelinConfiguration failureConf = ZeppelinConfiguration.load();
+    failureConf.setProperty(
+        ConfVars.ZEPPELIN_NOTEBOOK_DIR.getVarName(), failureNotebookDir.getAbsolutePath());
+    failureConf.setProperty(ConfVars.ZEPPELIN_NOTE_CACHE_THRESHOLD.getVarName(), "0");
+    AtomicBoolean mutateDuringLoad = new AtomicBoolean();
+    AtomicReference<NoteManager> managerRef = new AtomicReference<>();
+    AtomicReference<String> concurrentNoteId = new AtomicReference<>();
+    VFSNotebookRepo failureRepo = new VFSNotebookRepo() {
+      @Override
+      public Note get(String noteId, String notePath, AuthenticationInfo subject)
+          throws IOException {
+        Note note = super.get(noteId, notePath, subject);
+        if (mutateDuringLoad.compareAndSet(true, false)) {
+          Note concurrent = new Note(
+              "/concurrent/note", "concurrent", null, null, null, null, null,
+              failureConf, new GsonNoteParser(failureConf));
+          managerRef.get().addNote(concurrent, subject);
+          concurrentNoteId.set(concurrent.getId());
+        }
+        return note;
+      }
+    };
+    failureRepo.init(failureConf, new GsonNoteParser(failureConf));
+    NoteManager failureManager = new NoteManager(failureRepo, failureConf);
+    managerRef.set(failureManager);
+    AuthorizationService failureAuthorization =
+        new AuthorizationService(failureManager, failureConf, storage);
+    Notebook failureNotebook = new Notebook(
+        failureConf, failureAuthorization, failureRepo, failureManager,
+        interpreterFactory, interpreterSettingManager, credentials, new ZeppelinEventBus());
+    NoteEventListener listener = mock(NoteEventListener.class);
+    failureNotebook.addNotebookEventListener(listener);
+
+    try {
+      String noteId = failureNotebook.createNote("/failure-folder/note", anonymous);
+      NoteManager.FolderSnapshot authorized =
+          failureManager.getFolderSnapshot("/failure-folder");
+      Set<String> owners = new HashSet<>(failureAuthorization.getOwners(noteId));
+      Set<java.nio.file.Path> snapshotsBefore = folderRemovalSnapshotPaths();
+      mutateDuringLoad.set(true);
+
+      assertThrows(IOException.class,
+          () -> failureNotebook.removeFolder(
+              "/failure-folder", anonymous, authorized.getVersion()));
+
+      failureNotebook.processNote(noteId, note -> {
+        assertFalse(note.isRemoved());
+        return null;
+      });
+      verify(listener, never()).onNoteRemove(any(), any());
+      assertEquals("/failure-folder/note", failureManager.getNotesInfo().get(noteId));
+      assertEquals("/concurrent/note",
+          failureManager.getNotesInfo().get(concurrentNoteId.get()));
+      assertEquals(owners, failureAuthorization.getOwners(noteId));
+      assertNotNull(failureRepo.get(noteId, "/failure-folder/note", anonymous));
+      assertEquals(snapshotsBefore, folderRemovalSnapshotPaths());
+    } finally {
+      failureNotebook.close();
+      FileUtils.deleteDirectory(failureNotebookDir);
+    }
+  }
+
+  @Test
+  void testUnversionedRemoveDoesNotDeleteNotesAddedAfterRepositoryRemoval() throws IOException {
     String originalNoteId = notebook.createNote("/dynamic-folder/original", anonymous);
+    AuthenticationInfo listenerOwner = new AuthenticationInfo("listener-owner");
     AtomicBoolean added = new AtomicBoolean();
     AtomicReference<String> addedNoteId = new AtomicReference<>();
     NoteEventListener listener = mock(NoteEventListener.class);
     doAnswer(invocation -> {
       if (added.compareAndSet(false, true)) {
-        addedNoteId.set(notebook.createNote("/dynamic-folder/added", anonymous));
+        addedNoteId.set(notebook.createNote("/dynamic-folder/added", listenerOwner));
       }
       return null;
     }).when(listener).onNoteRemove(any(), any());
@@ -1875,9 +2158,10 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
 
     assertNotNull(addedNoteId.get());
     assertFalse(noteManager.getNotesInfo().containsKey(originalNoteId));
-    assertFalse(noteManager.getNotesInfo().containsKey(addedNoteId.get()));
+    assertEquals("/dynamic-folder/added",
+        noteManager.getNotesInfo().get(addedNoteId.get()));
     assertTrue(authorizationService.getOwners(originalNoteId).isEmpty());
-    assertTrue(authorizationService.getOwners(addedNoteId.get()).isEmpty());
+    assertFalse(authorizationService.getOwners(addedNoteId.get()).isEmpty());
   }
 
   @Test
