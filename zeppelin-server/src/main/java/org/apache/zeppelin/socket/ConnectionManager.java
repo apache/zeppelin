@@ -326,8 +326,13 @@ public class ConnectionManager {
       if (exclude != null && exclude.equals(connection)) {
         continue;
       }
-      Set<String> userAndRoles = new HashSet<>(authorizationService.getRoles(connection.getUser()));
-      userAndRoles.add(connection.getUser());
+      String user = connection.getUser();
+      if (StringUtils.isBlank(user)) {
+        LOGGER.debug("Skip note-scoped broadcast to an unauthenticated socket");
+        continue;
+      }
+      Set<String> userAndRoles = new HashSet<>(authorizationService.getRoles(user));
+      userAndRoles.add(user);
       try {
         authorizationService.runIfReader(
             noteId, userAndRoles, () -> connection.send(serializedMessage));
