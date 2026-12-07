@@ -30,6 +30,7 @@ import org.apache.zeppelin.interpreter.InterpreterNotFoundException;
 import org.apache.zeppelin.interpreter.InterpreterOption;
 import org.apache.zeppelin.interpreter.InterpreterResult;
 import org.apache.zeppelin.interpreter.InterpreterSetting;
+import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreter;
 import org.apache.zeppelin.notebook.repo.NotebookRepo;
 import org.apache.zeppelin.notebook.repo.NotebookRepoWithVersionControl;
@@ -68,6 +69,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
@@ -83,6 +88,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 
 class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListener {
@@ -555,6 +561,149 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
       if (failNextRemove) {
         failNextRemove = false;
         throw new IOException("Injected remove failure");
+      }
+      super.remove(noteId, notePath, subject);
+    }
+  }
+
+  @Test
+  void concurrentFailedRemovesSerializeRollbackAndLaterSave() throws Exception {
+    BlockingTwoFailureVFSNotebookRepo repo = new BlockingTwoFailureVFSNotebookRepo();
+    repo.init(zConf, noteParser);
+    TrackingNoteManager retryNoteManager = new TrackingNoteManager(repo, zConf);
+    AuthorizationService retryAuthorizationService =
+        new AuthorizationService(retryNoteManager, zConf, storage);
+    Notebook retryNotebook = new Notebook(zConf, retryAuthorizationService, repo,
+        retryNoteManager, interpreterFactory, interpreterSettingManager, credentials,
+        new ZeppelinEventBus());
+    String noteId = retryNotebook.createNote("concurrent-remove-failure", anonymous);
+    Note note = retryNotebook.processNote(noteId, current -> current);
+    Paragraph paragraph = note.addNewParagraph(anonymous);
+    paragraph.setText("before concurrent removes");
+    retryNotebook.saveNote(note, anonymous);
+
+    ExecutorService executor = Executors.newFixedThreadPool(3);
+    try {
+      Future<?> firstRemove = executor.submit(() -> {
+        retryNotebook.removeNote(noteId, anonymous);
+        return null;
+      });
+      assertTrue(repo.firstRemoveEntered.await(10, TimeUnit.SECONDS));
+
+      Future<?> secondRemove = executor.submit(() -> {
+        retryNotebook.removeNote(noteId, anonymous);
+        return null;
+      });
+      assertTrue(retryNoteManager.removeCallsEntered.await(10, TimeUnit.SECONDS));
+
+      paragraph.setText("after concurrent removes");
+      CountDownLatch saveCallEntered = retryNoteManager.expectNextSaveCall();
+      CountDownLatch saveStarted = new CountDownLatch(1);
+      Future<?> save = executor.submit(() -> {
+        saveStarted.countDown();
+        retryNotebook.saveNote(note, anonymous);
+        return null;
+      });
+      assertTrue(saveStarted.await(10, TimeUnit.SECONDS));
+      assertTrue(saveCallEntered.await(10, TimeUnit.SECONDS));
+      assertFalse(save.isDone());
+
+      repo.releaseFirstRemove.countDown();
+      assertRemoveFailed(firstRemove);
+      assertRemoveFailed(secondRemove);
+      save.get(10, TimeUnit.SECONDS);
+
+      assertFalse(note.isRemoved());
+      assertSame(note, retryNotebook.processNote(noteId, current -> current));
+      Note persisted = repo.get(noteId, note.getPath(), anonymous);
+      assertNotNull(persisted);
+      assertEquals("after concurrent removes",
+          persisted.getParagraph(paragraph.getId()).getText());
+
+      retryNotebook.removeNote(noteId, anonymous);
+      assertFalse(retryNotebook.containsNoteById(noteId));
+    } finally {
+      repo.releaseFirstRemove.countDown();
+      executor.shutdownNow();
+      assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+    }
+  }
+
+  @Test
+  void retainedSessionInterpreterGroupsFailClosedAcrossLiveSettings() {
+    String noteId = "session-note";
+    String sessionId = "session-id";
+    ManagedInterpreterGroup firstGroup = mock(ManagedInterpreterGroup.class);
+    ManagedInterpreterGroup secondGroup = mock(ManagedInterpreterGroup.class);
+    when(firstGroup.getId()).thenReturn(sessionId);
+    when(secondGroup.getId()).thenReturn(sessionId);
+    when(firstGroup.isCloseCompleted()).thenReturn(false, false, true);
+    when(secondGroup.isCloseCompleted()).thenReturn(false);
+    notebook.registerSessionInterpreterGroup(noteId, sessionId);
+    notebook.retainSessionInterpreterGroup(noteId, sessionId, firstGroup);
+    notebook.retainSessionInterpreterGroup(noteId, sessionId, secondGroup);
+
+    assertThrows(IllegalStateException.class,
+        () -> notebook.getRetainedSessionInterpreterGroup(noteId, sessionId));
+    assertSame(secondGroup,
+        notebook.getRetainedSessionInterpreterGroup(noteId, sessionId));
+  }
+
+  private static void assertRemoveFailed(Future<?> remove) throws Exception {
+    ExecutionException failure = assertThrows(ExecutionException.class,
+        () -> remove.get(10, TimeUnit.SECONDS));
+    assertTrue(failure.getCause() instanceof IOException);
+  }
+
+  private static class TrackingNoteManager extends NoteManager {
+    private final CountDownLatch removeCallsEntered = new CountDownLatch(2);
+    private volatile CountDownLatch saveCallEntered = new CountDownLatch(0);
+
+    TrackingNoteManager(NotebookRepo notebookRepo, ZeppelinConfiguration zConf)
+        throws IOException {
+      super(notebookRepo, zConf);
+    }
+
+    CountDownLatch expectNextSaveCall() {
+      saveCallEntered = new CountDownLatch(1);
+      return saveCallEntered;
+    }
+
+    @Override
+    boolean removeNoteAndMarkRemoved(Note note, AuthenticationInfo subject) throws IOException {
+      removeCallsEntered.countDown();
+      return super.removeNoteAndMarkRemoved(note, subject);
+    }
+
+    @Override
+    public void saveNote(Note note, AuthenticationInfo subject) throws IOException {
+      saveCallEntered.countDown();
+      super.saveNote(note, subject);
+    }
+  }
+
+  private static class BlockingTwoFailureVFSNotebookRepo extends VFSNotebookRepo {
+    private final AtomicInteger removeAttempts = new AtomicInteger();
+    private final CountDownLatch firstRemoveEntered = new CountDownLatch(1);
+    private final CountDownLatch releaseFirstRemove = new CountDownLatch(1);
+
+    @Override
+    public void remove(String noteId, String notePath, AuthenticationInfo subject)
+        throws IOException {
+      int attempt = removeAttempts.incrementAndGet();
+      if (attempt == 1) {
+        firstRemoveEntered.countDown();
+        try {
+          if (!releaseFirstRemove.await(10, TimeUnit.SECONDS)) {
+            throw new IOException("Timed out waiting to release first remove");
+          }
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException("Interrupted while waiting to release first remove", e);
+        }
+      }
+      if (attempt <= 2) {
+        throw new IOException("Injected remove failure " + attempt);
       }
       super.remove(noteId, notePath, subject);
     }

@@ -21,10 +21,14 @@ package org.apache.zeppelin.service;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.zeppelin.common.SessionInfo;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
+import org.apache.zeppelin.interpreter.Interpreter;
+import org.apache.zeppelin.interpreter.InterpreterGroup;
+import org.apache.zeppelin.interpreter.InterpreterSetting;
 import org.apache.zeppelin.interpreter.InterpreterSettingManager;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
 import org.apache.zeppelin.notebook.Notebook;
+import org.apache.zeppelin.notebook.Paragraph;
 import org.apache.zeppelin.scheduler.ExecutorFactory;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.slf4j.Logger;
@@ -95,14 +99,13 @@ public class SessionManagerService {
   public synchronized SessionInfo createSession(String interpreter, AuthenticationInfo subject)
       throws IOException, InterruptedException {
     String owner = Objects.requireNonNull(subject.getUser());
-    String interpreterSettingName = resolveInterpreterSettingName(interpreter);
     for (int attempt = 0; attempt < RETRY; attempt++) {
       String sessionId = interpreter + "_" + System.currentTimeMillis();
       if (!sessions.containsKey(sessionId)) {
         String noteId = notebook.createNote(buildNotePath(interpreter, sessionId), subject);
         SessionInfo sessionInfo = new SessionInfo(sessionId, noteId, interpreter);
-        sessions.put(sessionId,
-            new Session(owner, interpreterSettingName, sessionId, sessionInfo));
+        notebook.registerSessionInterpreterGroup(noteId, sessionId);
+        sessions.put(sessionId, new Session(owner, sessionId, sessionInfo));
         return snapshot(sessionInfo);
       }
       Thread.sleep(1);
@@ -112,18 +115,6 @@ public class SessionManagerService {
 
   private String buildNotePath(String interpreter, String sessionId) {
     return "/_ZSession/" + interpreter + "/" + sessionId;
-  }
-
-  private String resolveInterpreterSettingName(String interpreter) {
-    if (interpreter == null) {
-      return null;
-    }
-    String[] interpreterNameParts = interpreter.split("\\.", -1);
-    if (interpreterNameParts.length == 2
-        && StringUtils.isNoneBlank(interpreterNameParts)) {
-      return interpreterNameParts[0];
-    }
-    return interpreter;
   }
 
   /**
@@ -153,12 +144,15 @@ public class SessionManagerService {
   private void removeSession(Session session) throws IOException {
     if (!session.interpreterGroupClosed) {
       if (!session.interpreterGroupResolved) {
-        session.interpreterGroup = interpreterSettingManager.getInterpreterGroupById(
-            session.interpreterSettingName, session.interpreterGroupId);
+        ManagedInterpreterGroup executedGroup = findExecutedInterpreterGroup(session);
+        if (executedGroup != null) {
+          session.interpreterGroup = executedGroup;
+        }
+        session.cleanupInterpreterGroup = session.interpreterGroup;
         session.interpreterGroupResolved = true;
       }
-      if (session.interpreterGroup != null) {
-        session.interpreterGroup.close();
+      if (session.cleanupInterpreterGroup != null) {
+        session.cleanupInterpreterGroup.close();
       }
       // Notebook removal may fail and be retried. Do not resolve the id again on that retry:
       // another group may have legitimately reused it after the original group was closed.
@@ -166,6 +160,8 @@ public class SessionManagerService {
     }
     notebook.removeNote(session.info.getNoteId(), new AuthenticationInfo(session.owner),
         session.interpreterGroupId);
+    notebook.clearRetainedSessionInterpreterGroup(
+        session.info.getNoteId(), session.interpreterGroupId);
     sessions.remove(session.info.getSessionId(), session);
   }
 
@@ -216,13 +212,26 @@ public class SessionManagerService {
 
   private void updateSessionState(Session session) {
     SessionInfo sessionInfo = session.info;
-    ManagedInterpreterGroup interpreterGroup =
-        interpreterSettingManager.getInterpreterGroupById(
-            session.interpreterSettingName, session.interpreterGroupId);
+    if (!session.interpreterGroupResolved) {
+      try {
+        ManagedInterpreterGroup executedGroup = findExecutedInterpreterGroup(session);
+        if (executedGroup != null) {
+          session.interpreterGroup = executedGroup;
+        }
+      } catch (IOException e) {
+        LOGGER.warn("Failed to resolve interpreter group for session {}",
+            session.info.getSessionId(), e);
+        return;
+      }
+    }
+    ManagedInterpreterGroup interpreterGroup = session.interpreterGroupResolved
+        ? session.cleanupInterpreterGroup : session.interpreterGroup;
     if (interpreterGroup != null) {
-      RemoteInterpreterProcess remoteInterpreterProcess = interpreterGroup.getRemoteInterpreterProcess();
+      RemoteInterpreterProcess remoteInterpreterProcess =
+          interpreterGroup.getRemoteInterpreterProcess();
       if (remoteInterpreterProcess == null) {
-        sessionInfo.setState(SessionState.READY.name());
+        sessionInfo.setState(SessionState.RUNNING.name().equals(sessionInfo.getState())
+            ? SessionState.STOPPED.name() : SessionState.READY.name());
         return;
       }
       sessionInfo.setStartTime(remoteInterpreterProcess.getStartTime());
@@ -236,6 +245,80 @@ public class SessionManagerService {
     if (SessionState.RUNNING.name().equals(sessionInfo.getState())) {
       sessionInfo.setState(SessionState.STOPPED.name());
     }
+  }
+
+  private ManagedInterpreterGroup findExecutedInterpreterGroup(Session session) throws IOException {
+    ManagedInterpreterGroup retainedGroup = notebook.getRetainedSessionInterpreterGroup(
+        session.info.getNoteId(), session.interpreterGroupId);
+    if (retainedGroup != null) {
+      return retainedGroup;
+    }
+    ManagedInterpreterGroup executedGroup = notebook.processNote(session.info.getNoteId(), note -> {
+      if (note == null) {
+        return null;
+      }
+      ManagedInterpreterGroup currentExecuted = null;
+      ManagedInterpreterGroup retiredExecuted = null;
+      ManagedInterpreterGroup persistedExecuted = null;
+      for (Paragraph paragraph : note.getParagraphs()) {
+        Interpreter interpreter = paragraph.getInterpreter();
+        if (session.owner.equals(paragraph.getUser()) && interpreter != null) {
+          InterpreterGroup interpreterGroup = interpreter.getInterpreterGroup();
+          if (interpreterGroup instanceof ManagedInterpreterGroup
+              && session.interpreterGroupId.equals(interpreterGroup.getId())) {
+            ManagedInterpreterGroup managedGroup = (ManagedInterpreterGroup) interpreterGroup;
+            InterpreterSetting setting = managedGroup.getInterpreterSetting();
+            ManagedInterpreterGroup currentGroup =
+                interpreterSettingManager.getInterpreterGroupById(
+                    setting.getName(), session.interpreterGroupId);
+            if (currentGroup == managedGroup) {
+              if (currentExecuted != null && currentExecuted != managedGroup) {
+                throw new IllegalStateException("Multiple interpreter groups were executed for "
+                    + "session " + session.info.getSessionId());
+              }
+              currentExecuted = managedGroup;
+            } else if (retiredExecuted == null) {
+              // Keep the retired exact handle only as a last resort. A later paragraph may point
+              // at the currently registered replacement for this session generation.
+              retiredExecuted = managedGroup;
+            }
+          }
+        }
+        // A cache reload deliberately resets the transient paragraph subject to anonymous. The
+        // persisted tuple is execution evidence from this exact backing note, so do not discard it
+        // based on that transient user value.
+        if (session.interpreterGroupId.equals(paragraph.getSessionInterpreterGroupId())
+            && StringUtils.isNotBlank(paragraph.getSessionInterpreterSettingName())
+            && StringUtils.isNotBlank(paragraph.getSessionInterpreterGroupLifecycleId())) {
+          ManagedInterpreterGroup persistedGroup =
+              interpreterSettingManager.getInterpreterGroupById(
+                  paragraph.getSessionInterpreterSettingName(), session.interpreterGroupId);
+          if (persistedGroup != null
+              && paragraph.getSessionInterpreterGroupLifecycleId()
+                  .equals(persistedGroup.getLifecycleId())) {
+            if (persistedExecuted != null && persistedExecuted != persistedGroup) {
+              throw new IllegalStateException("Multiple persisted interpreter groups exist for "
+                  + "session " + session.info.getSessionId());
+            }
+            persistedExecuted = persistedGroup;
+          }
+        }
+      }
+      if (currentExecuted != null) {
+        return currentExecuted;
+      }
+      if (persistedExecuted != null) {
+        return persistedExecuted;
+      }
+      if (session.interpreterGroup != null) {
+        return session.interpreterGroup;
+      }
+      return retiredExecuted;
+    });
+    if (executedGroup != null) {
+      return executedGroup;
+    }
+    return null;
   }
 
   /**
@@ -271,17 +354,15 @@ public class SessionManagerService {
 
   private static class Session {
     private final String owner;
-    private final String interpreterSettingName;
     private final String interpreterGroupId;
     private final SessionInfo info;
     private boolean interpreterGroupResolved;
     private ManagedInterpreterGroup interpreterGroup;
+    private ManagedInterpreterGroup cleanupInterpreterGroup;
     private boolean interpreterGroupClosed;
 
-    private Session(String owner, String interpreterSettingName, String interpreterGroupId,
-                    SessionInfo info) {
+    private Session(String owner, String interpreterGroupId, SessionInfo info) {
       this.owner = owner;
-      this.interpreterSettingName = interpreterSettingName;
       this.interpreterGroupId = interpreterGroupId;
       this.info = info;
     }
