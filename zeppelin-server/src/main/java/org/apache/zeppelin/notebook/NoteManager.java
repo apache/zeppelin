@@ -377,14 +377,22 @@ public class NoteManager {
           if (note == null) {
             return null;
           }
-          // newNotePath was fixed at method entry, so re-read the current path and save
-          // it under the same monitor to keep a concurrent move out of the gap.
-          synchronized (this) {
-            String currentPath = this.noteTree.notesInfo.get(noteId);
-            if (currentPath != null) {
-              note.setPath(currentPath);
-              saveNote(note, subject);
+          ReentrantReadWriteLock.ReadLock saveLifecycleLock =
+              getNoteLifecycleReadLock(noteId);
+          saveLifecycleLock.lock();
+          try {
+            // Re-read and save the current path while holding the same lifecycle admission
+            // that saveNote uses. This keeps concurrent moves out without taking the monitor
+            // before the lifecycle lock.
+            synchronized (this) {
+              String currentPath = this.noteTree.notesInfo.get(noteId);
+              if (currentPath != null) {
+                note.setPath(currentPath);
+                saveNote(note, subject);
+              }
             }
+          } finally {
+            saveLifecycleLock.unlock();
           }
           return null;
         });
