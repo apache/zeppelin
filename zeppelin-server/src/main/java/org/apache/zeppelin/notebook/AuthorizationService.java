@@ -30,6 +30,8 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * This class is responsible for maintain notes authorization info. And provide api for
@@ -39,6 +41,7 @@ public class AuthorizationService {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(AuthorizationService.class);
   private static final Set<String> EMPTY_SET = new HashSet<>();
+  private static final int NOTE_AUTHORIZATION_LOCK_STRIPES = 256;
 
   private final ZeppelinConfiguration zConf;
   private final ConfigStorage configStorage;
@@ -48,6 +51,27 @@ public class AuthorizationService {
 
   // cached note permission info. (noteId --> NoteAuth)
   private Map<String, NoteAuth> notesAuth = new ConcurrentHashMap<>();
+  private final ReentrantReadWriteLock[] noteAuthorizationLocks =
+      createNoteAuthorizationLocks();
+
+  @FunctionalInterface
+  public interface AuthorizedReadOperation {
+    void run() throws IOException;
+  }
+
+  private static ReentrantReadWriteLock[] createNoteAuthorizationLocks() {
+    ReentrantReadWriteLock[] locks =
+        new ReentrantReadWriteLock[NOTE_AUTHORIZATION_LOCK_STRIPES];
+    for (int i = 0; i < locks.length; i++) {
+      locks[i] = new ReentrantReadWriteLock();
+    }
+    return locks;
+  }
+
+  private ReentrantReadWriteLock noteAuthorizationLock(String noteId) {
+    int hash = noteId == null ? 0 : noteId.hashCode();
+    return noteAuthorizationLocks[(hash & Integer.MAX_VALUE) % noteAuthorizationLocks.length];
+  }
 
   @Inject
   public AuthorizationService(NoteManager noteManager, ZeppelinConfiguration zConf,
@@ -85,8 +109,14 @@ public class AuthorizationService {
    * @throws IOException
    */
   public void createNoteAuth(String noteId, AuthenticationInfo subject) {
-    NoteAuth noteAuth = new NoteAuth(noteId, subject, zConf);
-    this.notesAuth.put(noteId, noteAuth);
+    Lock lock = noteAuthorizationLock(noteId).writeLock();
+    lock.lock();
+    try {
+      NoteAuth noteAuth = new NoteAuth(noteId, subject, zConf);
+      this.notesAuth.put(noteId, noteAuth);
+    } finally {
+      lock.unlock();
+    }
   }
 
   /**
@@ -99,7 +129,13 @@ public class AuthorizationService {
   }
 
   public void removeNoteAuth(String noteId) {
-    this.notesAuth.remove(noteId);
+    Lock lock = noteAuthorizationLock(noteId).writeLock();
+    lock.lock();
+    try {
+      this.notesAuth.remove(noteId);
+    } finally {
+      lock.unlock();
+    }
   }
 
   // skip empty user and remove the white space around user name.
@@ -138,39 +174,63 @@ public class AuthorizationService {
   }
 
   public void setOwners(String noteId, Set<String> entities, boolean broadcast) throws IOException {
-    entities = normalizeUsers(entities);
-    NoteAuth noteAuth = notesAuth.get(noteId);
-    if (noteAuth == null) {
-      throw new IOException("No noteAuth found for noteId: " + noteId);
+    Lock lock = noteAuthorizationLock(noteId).writeLock();
+    lock.lock();
+    try {
+      entities = normalizeUsers(entities);
+      NoteAuth noteAuth = notesAuth.get(noteId);
+      if (noteAuth == null) {
+        throw new IOException("No noteAuth found for noteId: " + noteId);
+      }
+      noteAuth.setOwners(entities);
+    } finally {
+      lock.unlock();
     }
-    noteAuth.setOwners(entities);
   }
 
   public void setReaders(String noteId, Set<String> entities, boolean broadcast) throws IOException {
-    entities = normalizeUsers(entities);
-    NoteAuth noteAuth = notesAuth.get(noteId);
-    if (noteAuth == null) {
-      throw new IOException("No noteAuth found for noteId: " + noteId);
+    Lock lock = noteAuthorizationLock(noteId).writeLock();
+    lock.lock();
+    try {
+      entities = normalizeUsers(entities);
+      NoteAuth noteAuth = notesAuth.get(noteId);
+      if (noteAuth == null) {
+        throw new IOException("No noteAuth found for noteId: " + noteId);
+      }
+      noteAuth.setReaders(entities);
+    } finally {
+      lock.unlock();
     }
-    noteAuth.setReaders(entities);
   }
 
   public void setRunners(String noteId, Set<String> entities, boolean broadcast) throws IOException {
-    entities = normalizeUsers(entities);
-    NoteAuth noteAuth = notesAuth.get(noteId);
-    if (noteAuth == null) {
-      throw new IOException("No noteAuth found for noteId: " + noteId);
+    Lock lock = noteAuthorizationLock(noteId).writeLock();
+    lock.lock();
+    try {
+      entities = normalizeUsers(entities);
+      NoteAuth noteAuth = notesAuth.get(noteId);
+      if (noteAuth == null) {
+        throw new IOException("No noteAuth found for noteId: " + noteId);
+      }
+      noteAuth.setRunners(entities);
+    } finally {
+      lock.unlock();
     }
-    noteAuth.setRunners(entities);
   }
 
   public void setWriters(String noteId, Set<String> entities, boolean broadcast) throws IOException {
-    entities = normalizeUsers(entities);
-    NoteAuth noteAuth = notesAuth.get(noteId);
-    if (noteAuth == null) {
-      throw new IOException("No noteAuth found for noteId: " + noteId);
+    Lock lock = noteAuthorizationLock(noteId).writeLock();
+    lock.lock();
+    try {
+      entities = normalizeUsers(entities);
+      NoteAuth noteAuth = notesAuth.get(noteId);
+      if (noteAuth == null) {
+        throw new IOException("No noteAuth found for noteId: " + noteId);
+      }
+      noteAuth.setWriters(entities);
+    } finally {
+      lock.unlock();
     }
-    noteAuth.setWriters(entities);
   }
 
   public void setRoles(String user, Set<String> roles, boolean broadcast) {
@@ -183,15 +243,20 @@ public class AuthorizationService {
   }
 
   public void clearPermission(String noteId, boolean broadcast) throws IOException {
-    NoteAuth noteAuth = notesAuth.get(noteId);
-    if (noteAuth == null) {
-      throw new IOException("No noteAuth found for noteId: " + noteId);
+    Lock lock = noteAuthorizationLock(noteId).writeLock();
+    lock.lock();
+    try {
+      NoteAuth noteAuth = notesAuth.get(noteId);
+      if (noteAuth == null) {
+        throw new IOException("No noteAuth found for noteId: " + noteId);
+      }
+      noteAuth.setReaders(new HashSet<>());
+      noteAuth.setRunners(new HashSet<>());
+      noteAuth.setWriters(new HashSet<>());
+      noteAuth.setOwners(new HashSet<>());
+    } finally {
+      lock.unlock();
     }
-    noteAuth.setReaders(new HashSet<>());
-    noteAuth.setRunners(new HashSet<>());
-    noteAuth.setWriters(new HashSet<>());
-    noteAuth.setOwners(new HashSet<>());
-
   }
 
   public Set<String> getOwners(String noteId) {
@@ -245,10 +310,15 @@ public class AuthorizationService {
   }
 
   public boolean isReader(String noteId, Set<String> entities) {
-    return isMember(entities, getReaders(noteId)) ||
-            isMember(entities, getOwners(noteId)) ||
-            isMember(entities, getWriters(noteId)) ||
-            isMember(entities, getRunners(noteId)) ||
+    NoteAuth noteAuth = notesAuth.get(noteId);
+    return noteAuth != null && isReader(noteAuth, entities);
+  }
+
+  private boolean isReader(NoteAuth noteAuth, Set<String> entities) {
+    return isMember(entities, noteAuth.getReaders()) ||
+            isMember(entities, noteAuth.getOwners()) ||
+            isMember(entities, noteAuth.getWriters()) ||
+            isMember(entities, noteAuth.getRunners()) ||
             isAdmin(entities);
   }
 
@@ -306,6 +376,29 @@ public class AuthorizationService {
       return false;
     }
     return isReader(noteId, userAndRoles);
+  }
+
+  /**
+   * Run a note read while its authorization record cannot be changed or removed. A missing
+   * authorization record is denied when authentication is enabled; an explicit record with empty
+   * ACLs retains Zeppelin's public-note semantics.
+   */
+  public boolean runIfReadPermission(Set<String> userAndRoles, String noteId,
+      AuthorizedReadOperation operation) throws IOException {
+    Lock lock = noteAuthorizationLock(noteId).readLock();
+    lock.lock();
+    try {
+      if (!zConf.isAnonymousAllowed()) {
+        NoteAuth noteAuth = notesAuth.get(noteId);
+        if (noteAuth == null || userAndRoles == null || !isReader(noteAuth, userAndRoles)) {
+          return false;
+        }
+      }
+      operation.run();
+      return true;
+    } finally {
+      lock.unlock();
+    }
   }
 
   public boolean hasRunPermission(Set<String> userAndRoles, String noteId) {
