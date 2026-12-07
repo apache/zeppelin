@@ -43,6 +43,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -383,6 +385,62 @@ class NoteManagerTest {
   }
 
   @Test
+  void staleProcessingCannotRecreateADeletedReloadedNote() throws Exception {
+    ReloadingNotebookRepo repo = new ReloadingNotebookRepo();
+    NoteManager manager = new NoteManager(repo, zConf);
+    Note original = createNote("/prod/reloaded");
+    manager.saveNote(original);
+
+    Note replacement = createNote(original.getPath());
+    replacement.setId(original.getId());
+    repo.setReloadedNote(replacement);
+
+    CountDownLatch staleProcessingEntered = new CountDownLatch(1);
+    CountDownLatch releaseStaleProcessing = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> staleProcessing = executor.submit(() -> manager.processNote(original.getId(), note -> {
+        assertSame(original, note);
+        staleProcessingEntered.countDown();
+        try {
+          assertTrue(releaseStaleProcessing.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException(e);
+        }
+        return null;
+      }));
+      assertTrue(staleProcessingEntered.await(5, TimeUnit.SECONDS));
+
+      Future<Note> reload = executor.submit(
+          () -> manager.processNote(original.getId(), true, note -> note));
+      assertThrows(TimeoutException.class, () -> reload.get(100, TimeUnit.MILLISECONDS));
+
+      releaseStaleProcessing.countDown();
+      staleProcessing.get(5, TimeUnit.SECONDS);
+      assertSame(replacement, reload.get(5, TimeUnit.SECONDS));
+      manager.processNoteExclusive(original.getId(), note -> {
+        assertSame(replacement, note);
+        return null;
+      });
+      manager.saveNote(original);
+      assertSame(replacement, manager.processNote(original.getId(), note -> note));
+      manager.removeNote(original.getId(), AuthenticationInfo.ANONYMOUS);
+
+      manager.saveNote(original);
+
+      assertTrue(original.isRemoved());
+      assertTrue(replacement.isRemoved());
+      assertFalse(manager.getNotesInfo().containsKey(original.getId()));
+      assertNull(manager.processNote(original.getId(), note -> note));
+      assertFalse(repo.list(AuthenticationInfo.ANONYMOUS).containsKey(original.getId()));
+    } finally {
+      releaseStaleProcessing.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
   void testConcurrentAddNoteAndMoveNoteOnSamePath() throws Exception {
     int rounds = 100, adders = 4;
     for (int r = 0; r < rounds; r++) {
@@ -484,6 +542,19 @@ class NoteManagerTest {
       }
     } finally {
       pool.shutdownNow();
+    }
+  }
+
+  private static class ReloadingNotebookRepo extends InMemoryNotebookRepo {
+    private Note reloadedNote;
+
+    void setReloadedNote(Note reloadedNote) {
+      this.reloadedNote = reloadedNote;
+    }
+
+    @Override
+    public Note get(String noteId, String notePath, AuthenticationInfo subject) throws IOException {
+      return reloadedNote == null ? super.get(noteId, notePath, subject) : reloadedNote;
     }
   }
 
