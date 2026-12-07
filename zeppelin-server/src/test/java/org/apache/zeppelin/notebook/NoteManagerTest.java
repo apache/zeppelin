@@ -464,7 +464,11 @@ class NoteManagerTest {
     Note replacement = createNote(original.getPath());
     replacement.setId(original.getId());
 
-    noteManager.replaceNote(replacement, AuthenticationInfo.ANONYMOUS);
+    noteManager.processNoteExclusive(original.getId(), current -> {
+      assertSame(original, current);
+      noteManager.replaceNote(replacement, AuthenticationInfo.ANONYMOUS);
+      return null;
+    });
     noteManager.saveNote(original);
 
     assertTrue(original.isRemoved());
