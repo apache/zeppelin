@@ -204,7 +204,12 @@ describe('AssistantConversationPanel', () => {
     expect(within(messages()).getByText('This saved answer must remain visible.')).toBeTruthy();
   });
 
-  it.each([0, 1])('preserves an upward scroll and exposes unread text after %i prior deltas', async priorDeltas => {
+  it.each([
+    [0, false],
+    [0, true],
+    [1, false],
+    [1, true]
+  ])('preserves upward wheel input after %i deltas (native scroll already applied: %s)', async (priorDeltas, moved) => {
     const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(100);
     const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(300);
     const scrollHeight = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(800);
@@ -231,11 +236,16 @@ describe('AssistantConversationPanel', () => {
       );
 
       fireEvent.wheel(viewport, { deltaY: -100 });
-      // The browser moves the viewport before it dispatches the scroll event.
-      viewport.scrollTop = 600;
+      if (moved) viewport.scrollTop = 600;
+      scrollHeight.mockReturnValue(900);
       await act(async () => (priorDeltas ? harness.secondDelta : harness.firstDelta).resolve());
       const answer = priorDeltas ? 'Only revenue A continues' : 'Only revenue A';
       expect(within(viewport).getByText(answer)).toBeTruthy();
+      if (!moved) {
+        expect(viewport.scrollTop).toBe(700);
+        viewport.scrollTop = 600;
+        fireEvent.scroll(viewport);
+      }
       expect(screen.getByRole('button', { name: 'Jump to latest' }).dataset.available).toBe('true');
       expect(viewport.scrollTop).toBe(600);
     } finally {
@@ -248,6 +258,44 @@ describe('AssistantConversationPanel', () => {
       width.mockRestore();
       scrollHeight.mockRestore();
       range.mockRestore();
+    }
+  });
+
+  it('resumes following after an upward wheel does not move the viewport', async () => {
+    const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(100);
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(300);
+    const scrollHeight = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(800);
+    const harness = streamingFixture();
+    vi.spyOn(harness.source.api, 'listConversations').mockResolvedValue([]);
+
+    try {
+      await mountPanel(harness.source);
+      await submit('Stream a long answer');
+      const viewport = messages();
+      expect(viewport.scrollTop).toBe(700);
+
+      vi.useFakeTimers();
+      fireEvent.wheel(viewport, { deltaY: -100 });
+      scrollHeight.mockReturnValue(900);
+      await act(async () => harness.firstDelta.resolve());
+      expect(viewport.scrollTop).toBe(700);
+
+      await act(async () => vi.runOnlyPendingTimersAsync());
+      expect(viewport.scrollTop).toBe(800);
+      scrollHeight.mockReturnValue(1000);
+      await act(async () => harness.secondDelta.resolve());
+      expect(viewport.scrollTop).toBe(900);
+      expect(screen.getByRole('button', { name: 'Jump to latest' }).dataset.available).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      await act(async () => {
+        harness.firstDelta.resolve();
+        harness.secondDelta.resolve();
+        harness.finish.resolve();
+      });
+      height.mockRestore();
+      width.mockRestore();
+      scrollHeight.mockRestore();
     }
   });
 

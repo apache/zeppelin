@@ -198,12 +198,17 @@ const trackUnreadAnswer = (viewport: HTMLElement, stack: HTMLElement, position: 
 
 const NEAR_LATEST_PX = 48;
 const LOAD_EARLIER_PX = 16;
+const WHEEL_IDLE_MS = 150;
+
+type ScrollInput = 'scroll' | 'upward-wheel';
+type ReconcileReason = 'content' | 'resize' | 'wheel-idle';
 
 interface ScrollSession {
-  reconcile(reason: 'content' | 'resize'): void;
+  reconcile(reason: ReconcileReason): void;
   onScroll(): void;
   jumpToLatest(): void;
-  noteScrollInput(): void;
+  noteScrollInput(input?: ScrollInput): void;
+  endScrollInput(): void;
 }
 
 const createScrollSession = (
@@ -220,7 +225,14 @@ const createScrollSession = (
   let width = 0;
   let height = 0;
   let contentHeight = 0;
-  let interacting = false;
+  let interaction: ScrollInput | undefined;
+  let wheelIdleTimer: number | undefined;
+
+  const endScrollInput = () => {
+    interaction = undefined;
+    window.clearTimeout(wheelIdleTimer);
+    wheelIdleTimer = undefined;
+  };
 
   const bottomTop = () => Math.max(0, viewport.scrollHeight - viewport.clientHeight);
   const geometryChanged = () =>
@@ -264,8 +276,11 @@ const createScrollSession = (
     unread.clear();
   };
 
-  const reconcile = (reason: 'content' | 'resize') => {
-    if (!viewport.clientHeight || !viewport.clientWidth || (reason === 'resize' && !geometryChanged())) return;
+  const reconcile = (reason: ReconcileReason) => {
+    if (!viewport.clientHeight || !viewport.clientWidth || (reason === 'resize' && !geometryChanged())) {
+      if (reason === 'wheel-idle') endScrollInput();
+      return;
+    }
 
     const bottom = bottomTop();
     const scrolledUp = measuredTop !== undefined && viewport.scrollTop < Math.min(measuredTop, bottom) - 1;
@@ -273,15 +288,24 @@ const createScrollSession = (
       // A commit can run after the viewport moves but before the browser delivers scroll.
       position.follow = false;
       position.anchor = capturePosition();
-      if (!interacting && !position.answer) unread.sync(latest.current, 'baseline');
+      if (!interaction && !position.answer) unread.sync(latest.current, 'baseline');
       measuredTop = viewport.scrollTop;
       expectedTop = measuredTop;
-      interacting = false;
+      endScrollInput();
+    } else if (reason === 'wheel-idle') {
+      endScrollInput();
+      // A wheel that never moved the viewport did not interrupt following.
+      if (position.follow) resumeFollowing();
     }
 
     if (position.follow) {
-      writeTop(bottom);
-      if (interacting) unread.sync(latest.current, 'baseline');
+      // Firefox can apply the native wheel movement after the stream commit.
+      if (interaction === 'upward-wheel') {
+        unread.sync(latest.current);
+      } else {
+        writeTop(bottom);
+        if (interaction) unread.sync(latest.current, 'baseline');
+      }
       setJumpAvailable(false);
     } else {
       if (position.anchor) restorePosition(position.anchor, bottom);
@@ -302,16 +326,22 @@ const createScrollSession = (
     const scrollTop = viewport.scrollTop;
     const expected = expectedTop !== undefined && Math.abs(scrollTop - expectedTop) <= 1;
     expectedTop = undefined;
-    if (!interacting && expected) return;
-    if (!interacting && geometryChanged()) {
+    const pendingWheel = interaction === 'upward-wheel';
+    if (pendingWheel && Math.abs(scrollTop - (measuredTop ?? scrollTop)) <= 1) return;
+    if (!interaction && expected) return;
+    if (!interaction && geometryChanged()) {
       reconcile('resize');
       return;
     }
 
-    interacting = false;
+    endScrollInput();
     const scrollingUp = scrollTop < (measuredTop ?? 0) - 1;
     const nearLatest = !scrollingUp && bottomTop() - scrollTop <= NEAR_LATEST_PX;
-    if (position.follow && !nearLatest && !position.answer) unread.sync(latest.current, 'baseline');
+    if (pendingWheel) {
+      unread.sync(latest.current);
+    } else if (position.follow && !nearLatest && !position.answer) {
+      unread.sync(latest.current, 'baseline');
+    }
     const jumpAvailable = unread.updateVisibility();
     setJumpAvailable(jumpAvailable);
     if (nearLatest && !jumpAvailable) {
@@ -325,7 +355,7 @@ const createScrollSession = (
   };
 
   const jumpToLatest = () => {
-    interacting = false;
+    endScrollInput();
     resumeFollowing();
     writeTop(bottomTop());
     measuredTop = viewport.scrollTop;
@@ -333,14 +363,19 @@ const createScrollSession = (
     setJumpAvailable(false);
   };
 
-  const noteScrollInput = () => {
+  const noteScrollInput = (input: ScrollInput = 'scroll') => {
     // A racing delta needs the visible answer as it was before this scroll.
-    if (position.follow && !interacting) unread.sync(latest.current, 'baseline');
-    interacting = true;
+    if (position.follow && !interaction) unread.sync(latest.current, 'baseline');
+    endScrollInput();
+    interaction = position.follow && input === 'upward-wheel' && viewport.scrollTop > 1 ? input : 'scroll';
+    // Native wheel input need not produce a scroll event (for example, a canceled gesture).
+    if (interaction === 'upward-wheel') {
+      wheelIdleTimer = window.setTimeout(() => reconcile('wheel-idle'), WHEEL_IDLE_MS);
+    }
     expectedTop = undefined;
   };
 
-  return { reconcile, onScroll, jumpToLatest, noteScrollInput };
+  return { reconcile, onScroll, jumpToLatest, noteScrollInput, endScrollInput };
 };
 
 const SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '];
@@ -351,6 +386,13 @@ const observeScrollViewport = (
   { reconcile, noteScrollInput }: ScrollSession
 ) => {
   const onInput = (event: Event) => {
+    if (event.defaultPrevented) return;
+    if (event instanceof WheelEvent) {
+      if (!event.ctrlKey && !event.shiftKey && Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+        noteScrollInput(event.deltaY < 0 ? 'upward-wheel' : 'scroll');
+      }
+      return;
+    }
     if (event instanceof KeyboardEvent) {
       if (!SCROLL_KEYS.includes(event.key)) return;
       if (
@@ -417,6 +459,7 @@ const useViewportSession = (
 
     return () => {
       disconnect();
+      mounted.endScrollInput();
       session.current = undefined;
     };
   }, [scope, key, visible]);

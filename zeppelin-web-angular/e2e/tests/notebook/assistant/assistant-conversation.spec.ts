@@ -286,6 +286,36 @@ test.describe('Notebook AI Assistant conversations over REST and WebSocket', () 
     await expect(page.getByRole('button', { name: 'Jump to latest', exact: true })).not.toBeVisible();
   });
 
+  test('keeps the reading position when wheeling up during streaming', async ({ page }) => {
+    await streamRevenue();
+    const messages = assistant.messages;
+    const scrollTop = () => messages.evaluate(element => element.scrollTop);
+    const bottom = await scrollTop();
+    const duringWheel = 'Europe: new revenue figures arrived during the wheel gesture.';
+    await page.exposeFunction('streamRevenueOnWheel', () => wire.appendRunDelta(0, `\n\n${duringWheel}`));
+    await messages.hover();
+    await messages.evaluate(element => {
+      element.addEventListener(
+        'wheel',
+        () => void (window as Window & { streamRevenueOnWheel(): Promise<void> }).streamRevenueOnWheel(),
+        { once: true }
+      );
+    });
+    await page.mouse.wheel(0, -480);
+    await expect(messages.getByText(duringWheel, { exact: true })).toBeAttached();
+    await expect.poll(scrollTop).toBeLessThan(bottom - 80);
+
+    const readingTop = await scrollTop();
+    const later = 'Americas: another update arrived while reading above the latest answer.';
+    wire.appendRunDelta(0, `\n\n${later}`);
+    const update = messages.getByText(later, { exact: true });
+    await expect(update).toBeAttached();
+    await expect(update).not.toBeInViewport();
+    await expect(page.getByRole('button', { name: 'Jump to latest', exact: true })).toBeVisible();
+    // Native wheel scrolling may still be moving up, but the stream must not move the view down.
+    await expect.poll(scrollTop).toBeLessThanOrEqual(readingTop + 1);
+  });
+
   test('keeps the centered Jump action over the viewport and resumes following on Enter', async ({ page }) => {
     const jump = page.getByRole('button', { name: 'Jump to latest', exact: true });
     const passage = await streamRevenue();
