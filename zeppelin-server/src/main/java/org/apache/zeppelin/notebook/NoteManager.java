@@ -121,11 +121,6 @@ public class NoteManager {
     return noteLifecycleLocks[Math.floorMod(hash, noteLifecycleLocks.length)].writeLock();
   }
 
-  private ReentrantReadWriteLock.ReadLock getNoteLifecycleReadLock(String noteId) {
-    int hash = noteId == null ? 0 : noteId.hashCode();
-    return noteLifecycleLocks[Math.floorMod(hash, noteLifecycleLocks.length)].readLock();
-  }
-
   private void lockAllNoteLifecycles() {
     for (ReentrantReadWriteLock lock : noteLifecycleLocks) {
       lock.writeLock().lock();
@@ -222,20 +217,14 @@ public class NoteManager {
    * @throws IOException
    */
   public void saveNote(Note note, AuthenticationInfo subject) throws IOException {
-    ReentrantReadWriteLock.ReadLock lifecycleLock = getNoteLifecycleReadLock(note.getId());
-    lifecycleLock.lock();
-    try {
-      if (note.isRemoved()) {
-        LOGGER.warn("Try to save note: {} when it is removed", note.getId());
-      } else {
-        synchronized (this) {
-          addOrUpdateNoteNode(this.noteTree, new NoteInfo(note), false);
-          noteCache.putNote(note);
-          this.notebookRepo.save(note, subject);
-        }
+    if (note.isRemoved()) {
+      LOGGER.warn("Try to save note: {} when it is removed", note.getId());
+    } else {
+      synchronized (this) {
+        addOrUpdateNoteNode(this.noteTree, new NoteInfo(note), false);
+        noteCache.putNote(note);
+        this.notebookRepo.save(note, subject);
       }
-    } finally {
-      lifecycleLock.unlock();
     }
   }
 
@@ -437,21 +426,13 @@ public class NoteManager {
    */
   public <T> T processNote(String noteId, boolean reload, NoteProcessor<T> noteProcessor)
       throws IOException {
-    ReentrantReadWriteLock.ReadLock lifecycleLock = getNoteLifecycleReadLock(noteId);
-    lifecycleLock.lock();
-    try {
-      // Read the tree once, so that the mapping lookup below and the tree traversal that
-      // follows it are both resolved against the same generation of the metadata.
-      NoteTree tree = this.noteTree;
-      if (tree == null || noteId == null || !tree.notesInfo.containsKey(noteId)) {
-        return noteProcessor.process(null);
-      }
-      String notePath = tree.notesInfo.get(noteId);
-      NoteNode noteNode = getNoteNode(tree, notePath);
-      return noteNode.loadAndProcessNote(reload, noteProcessor);
-    } finally {
-      lifecycleLock.unlock();
+    NoteTree tree = this.noteTree;
+    if (tree == null || noteId == null || !tree.notesInfo.containsKey(noteId)) {
+      return noteProcessor.process(null);
     }
+    String notePath = tree.notesInfo.get(noteId);
+    NoteNode noteNode = getNoteNode(tree, notePath);
+    return noteNode.loadAndProcessNote(reload, noteProcessor);
   }
 
   /**
