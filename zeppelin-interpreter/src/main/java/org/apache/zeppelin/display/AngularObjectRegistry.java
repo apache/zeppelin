@@ -134,6 +134,27 @@ public class AngularObjectRegistry {
   }
 
   /**
+   * Update only if the registry still contains the exact object that was authorized and sent to
+   * the remote process. This prevents a concurrent remove/re-add of the same key from being
+   * overwritten by a stale browser update.
+   */
+  public boolean updateIfCurrent(AngularObject expected, Object value, boolean emit) {
+    synchronized (registry) {
+      AngularObject current = getRegistryForKey(
+          expected.getNoteId(), expected.getParagraphId()).get(expected.getName());
+      if (current != expected) {
+        return false;
+      }
+      setLocalValue(expected, value, emit);
+      return true;
+    }
+  }
+
+  protected void setLocalValue(AngularObject angularObject, Object value, boolean emit) {
+    angularObject.set(value, emit);
+  }
+
+  /**
    * Remove a object from registry
    *
    * @param name Name of object to remove
@@ -214,7 +235,7 @@ public class AngularObjectRegistry {
     }
     return all;
   }
-  
+
   /**
    * Get all angular object related to specific note.
    * That includes all global scope objects, notebook scope objects and paragraph scope objects
