@@ -328,6 +328,8 @@ class InterpreterSettingManagerTest extends AbstractInterpreterTest {
       Interpreter sessionInterpreter = interpreterSetting.getDefaultInterpreter(sessionContext);
       ManagedInterpreterGroup sessionGroup =
           (ManagedInterpreterGroup) sessionInterpreter.getInterpreterGroup();
+      notebook.retainSessionInterpreterGroup(
+          session.getNoteId(), session.getSessionId(), sessionGroup);
       InterpreterSetting siblingSetting = interpreterSettingManager.getByName("mock1");
       ManagedInterpreterGroup siblingGroup = (ManagedInterpreterGroup)
           siblingSetting.getDefaultInterpreter(sessionContext).getInterpreterGroup();

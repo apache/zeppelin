@@ -22,6 +22,7 @@ import static org.apache.zeppelin.interpreter.InterpreterResult.Code.ERROR;
 import static org.apache.zeppelin.scheduler.Job.Status.ABORT;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.io.UnsupportedEncodingException;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -42,6 +43,7 @@ import org.apache.zeppelin.display.AngularObject;
 import org.apache.zeppelin.display.AngularObjectRegistry;
 import org.apache.zeppelin.interpreter.InterpreterResult;
 import org.apache.zeppelin.interpreter.InterpreterSetting;
+import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.interpreter.thrift.InterpreterCompletion;
 import org.apache.zeppelin.notebook.Note;
 import org.apache.zeppelin.notebook.NoteInfo;
@@ -506,7 +508,29 @@ public class NotebookService {
 
     try {
       notebook.saveNote(note, context.getAutheInfo());
-      note.run(p.getId(), sessionId, blocking, context.getAutheInfo().getUser());
+      if (StringUtils.isBlank(sessionId)) {
+        note.run(p.getId(), sessionId, blocking, context.getAutheInfo().getUser());
+      } else {
+        Paragraph executionParagraph = p;
+        Runnable persistSessionBinding = () -> {
+          try {
+            if (executionParagraph.getInterpreter() != null
+                && executionParagraph.getInterpreter().getInterpreterGroup()
+                    instanceof ManagedInterpreterGroup) {
+              notebook.retainSessionInterpreterGroup(
+                  note.getId(), sessionId,
+                  (ManagedInterpreterGroup)
+                      executionParagraph.getInterpreter().getInterpreterGroup());
+            }
+            notebook.saveNote(note, context.getAutheInfo());
+          } catch (IOException e) {
+            throw new UncheckedIOException(e);
+          }
+        };
+        note.runWithPreSubmissionPersistence(
+            p.getId(), sessionId, blocking, context.getAutheInfo().getUser(),
+            persistSessionBinding);
+      }
       callback.onSuccess(p, context);
       return true;
     } catch (Exception ex) {
