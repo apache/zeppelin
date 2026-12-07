@@ -19,6 +19,7 @@
 package org.apache.zeppelin.notebook;
 
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
@@ -157,7 +158,20 @@ public class NoteManager {
   public void reloadNotes() throws IOException {
     lockAllNoteLifecycles();
     try {
-      this.noteTree = buildNoteTree();
+      NoteTree previousTree = this.noteTree;
+      NoteTree reloadedTree = buildNoteTree();
+      synchronized (this) {
+        for (Map.Entry<String, String> entry : previousTree.notesInfo.entrySet()) {
+          String noteId = entry.getKey();
+          Note cachedNote = noteCache.getNote(noteId);
+          if (!reloadedTree.notesInfo.containsKey(noteId)) {
+            noteCache.removeNote(noteId);
+          } else if (cachedNote != null) {
+            cachedNote.setPath(reloadedTree.notesInfo.get(noteId));
+          }
+        }
+        this.noteTree = reloadedTree;
+      }
     } finally {
       unlockAllNoteLifecycles();
     }
@@ -233,10 +247,14 @@ public class NoteManager {
     ReentrantReadWriteLock.ReadLock incarnationLock =
         getNoteIncarnationLock(note.getId()).readLock();
     incarnationLock.lock();
+    ReentrantReadWriteLock.ReadLock lifecycleLock = getNoteLifecycleReadLock(note.getId());
+    lifecycleLock.lock();
     try {
       synchronized (this) {
-        if (note.isRemoved()) {
-          LOGGER.warn("Try to save note: {} when it is removed", note.getId());
+        if (note.isRemoved()
+            || (this.noteTree.notesInfo.containsKey(note.getId())
+                && !noteCache.isCurrentIncarnation(note))) {
+          LOGGER.warn("Try to save note: {} when it is not the current incarnation", note.getId());
         } else {
           addOrUpdateNoteNode(this.noteTree, new NoteInfo(note), false);
           noteCache.putNote(note);
@@ -244,6 +262,7 @@ public class NoteManager {
         }
       }
     } finally {
+      lifecycleLock.unlock();
       incarnationLock.unlock();
     }
   }
@@ -279,11 +298,11 @@ public class NoteManager {
    * @throws IOException
    */
   public void removeNote(String noteId, AuthenticationInfo subject) throws IOException {
-    ReentrantReadWriteLock.WriteLock lifecycleLock = getNoteLifecycleWriteLock(noteId);
-    lifecycleLock.lock();
     ReentrantReadWriteLock.WriteLock incarnationLock =
         getNoteIncarnationLock(noteId).writeLock();
     incarnationLock.lock();
+    ReentrantReadWriteLock.WriteLock lifecycleLock = getNoteLifecycleWriteLock(noteId);
+    lifecycleLock.lock();
     try {
       synchronized (this) {
         NoteTree tree = this.noteTree;
@@ -297,8 +316,8 @@ public class NoteManager {
         this.notebookRepo.remove(noteId, notePath, subject);
       }
     } finally {
-      incarnationLock.unlock();
       lifecycleLock.unlock();
+      incarnationLock.unlock();
     }
   }
 
@@ -391,6 +410,10 @@ public class NoteManager {
         // update notesInfo
         for (NoteInfo noteInfo : folder.getNoteInfoRecursively()) {
           tree.notesInfo.put(noteInfo.getId(), noteInfo.getPath());
+          Note cachedNote = noteCache.getNote(noteInfo.getId());
+          if (cachedNote != null) {
+            cachedNote.setPath(noteInfo.getPath());
+          }
         }
       }
     } finally {
@@ -463,11 +486,11 @@ public class NoteManager {
     ReentrantReadWriteLock incarnationLock = getNoteIncarnationLock(noteId);
     Lock lock = reload ? incarnationLock.writeLock() : incarnationLock.readLock();
     ReentrantReadWriteLock.ReadLock lifecycleLock = null;
+    lock.lock();
     if (reload) {
       lifecycleLock = getNoteLifecycleReadLock(noteId);
       lifecycleLock.lock();
     }
-    lock.lock();
     try {
       NoteTree tree = this.noteTree;
       if (tree == null || !tree.notesInfo.containsKey(noteId)) {
@@ -477,10 +500,10 @@ public class NoteManager {
       NoteNode noteNode = getNoteNode(tree, notePath);
       return noteNode.loadAndProcessNote(reload, noteProcessor);
     } finally {
-      lock.unlock();
       if (lifecycleLock != null) {
         lifecycleLock.unlock();
       }
+      lock.unlock();
     }
   }
 
@@ -494,11 +517,11 @@ public class NoteManager {
     if (initialTree == null || noteId == null || !initialTree.notesInfo.containsKey(noteId)) {
       return noteProcessor.process(null);
     }
-    ReentrantReadWriteLock.WriteLock lifecycleLock = getNoteLifecycleWriteLock(noteId);
-    lifecycleLock.lock();
     ReentrantReadWriteLock.WriteLock incarnationLock =
         getNoteIncarnationLock(noteId).writeLock();
     incarnationLock.lock();
+    ReentrantReadWriteLock.WriteLock lifecycleLock = getNoteLifecycleWriteLock(noteId);
+    lifecycleLock.lock();
     try {
       NoteTree tree = this.noteTree;
       if (tree == null || noteId == null || !tree.notesInfo.containsKey(noteId)) {
@@ -508,8 +531,8 @@ public class NoteManager {
       NoteNode noteNode = getNoteNode(tree, notePath);
       return noteNode.loadAndProcessNoteExclusive(noteProcessor);
     } finally {
-      incarnationLock.unlock();
       lifecycleLock.unlock();
+      incarnationLock.unlock();
     }
   }
 
@@ -935,6 +958,8 @@ public class NoteManager {
 
     private final int threshold;
     private final Map<String, Note> lruCache;
+    private final Map<String, WeakReference<Note>> currentIncarnations =
+        new ConcurrentHashMap<>();
     private final Counter cacheHit;
     private final Counter cacheMiss;
 
@@ -962,11 +987,31 @@ public class NoteManager {
     }
 
     public void putNote(Note note) {
+      WeakReference<Note> previousReference =
+          currentIncarnations.put(note.getId(), new WeakReference<>(note));
+      Note previousNote = previousReference == null ? null : previousReference.get();
+      if (previousNote != null && previousNote != note) {
+        previousNote.setRemoved(true);
+      }
       lruCache.put(note.getId(), note);
     }
 
     public Note removeNote(String noteId) {
-      return lruCache.remove(noteId);
+      Note removedNote = lruCache.remove(noteId);
+      WeakReference<Note> currentReference = currentIncarnations.remove(noteId);
+      Note currentNote = currentReference == null ? null : currentReference.get();
+      if (removedNote != null) {
+        removedNote.setRemoved(true);
+      }
+      if (currentNote != null) {
+        currentNote.setRemoved(true);
+      }
+      return removedNote;
+    }
+
+    public boolean isCurrentIncarnation(Note note) {
+      WeakReference<Note> currentReference = currentIncarnations.get(note.getId());
+      return currentReference != null && currentReference.get() == note;
     }
 
     private class LRUCache extends LinkedHashMap<String, Note> {

@@ -441,6 +441,138 @@ class NoteManagerTest {
   }
 
   @Test
+  void evictedIncarnationCannotRecreateADeletedNote() throws Exception {
+    Note original = createNote("/prod/evicted");
+    noteManager.saveNote(original);
+    for (int i = 0; i < zConf.getNoteCacheThreshold(); i++) {
+      noteManager.saveNote(createNote("/prod/fill_" + i));
+    }
+    assertFalse(original.isRemoved());
+
+    noteManager.removeNote(original.getId(), AuthenticationInfo.ANONYMOUS);
+    assertTrue(original.isRemoved());
+    noteManager.saveNote(original);
+
+    assertFalse(noteManager.getNotesInfo().containsKey(original.getId()));
+    assertNull(noteManager.processNote(original.getId(), note -> note));
+  }
+
+  @Test
+  void globalReloadRetiresADeletedCachedIncarnationBeforeLateSave() throws Exception {
+    ReloadingNotebookRepo repo = new ReloadingNotebookRepo();
+    NoteManager manager = new NoteManager(repo, zConf);
+    Note original = createNote("/prod/global-reload");
+    manager.saveNote(original);
+
+    CountDownLatch processingEntered = new CountDownLatch(1);
+    CountDownLatch releaseProcessing = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> processing = executor.submit(() -> manager.processNote(original.getId(), note -> {
+        processingEntered.countDown();
+        try {
+          assertTrue(releaseProcessing.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException(e);
+        }
+        manager.saveNote(note);
+        return null;
+      }));
+      assertTrue(processingEntered.await(5, TimeUnit.SECONDS));
+
+      repo.remove(original.getId(), original.getPath(), AuthenticationInfo.ANONYMOUS);
+      Future<?> reload = executor.submit(() -> {
+        manager.reloadNotes();
+        return null;
+      });
+      reload.get(5, TimeUnit.SECONDS);
+
+      releaseProcessing.countDown();
+      processing.get(5, TimeUnit.SECONDS);
+      assertTrue(original.isRemoved());
+      assertFalse(manager.getNotesInfo().containsKey(original.getId()));
+      assertFalse(repo.list(AuthenticationInfo.ANONYMOUS).containsKey(original.getId()));
+    } finally {
+      releaseProcessing.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void folderMoveUpdatesCachedPathBeforeLateSave() throws Exception {
+    ReloadingNotebookRepo repo = new ReloadingNotebookRepo();
+    NoteManager manager = new NoteManager(repo, zConf);
+    Note original = createNote("/source/note");
+    manager.saveNote(original);
+
+    CountDownLatch processingEntered = new CountDownLatch(1);
+    CountDownLatch releaseProcessing = new CountDownLatch(1);
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> processing = executor.submit(() -> manager.processNote(original.getId(), note -> {
+        processingEntered.countDown();
+        try {
+          assertTrue(releaseProcessing.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException(e);
+        }
+        manager.saveNote(note);
+        return null;
+      }));
+      assertTrue(processingEntered.await(5, TimeUnit.SECONDS));
+
+      manager.moveFolder("/source", "/destination", AuthenticationInfo.ANONYMOUS);
+      releaseProcessing.countDown();
+      processing.get(5, TimeUnit.SECONDS);
+
+      assertEquals("/destination/note", manager.getNotesInfo().get(original.getId()));
+      assertEquals("/destination/note",
+          repo.list(AuthenticationInfo.ANONYMOUS).get(original.getId()).getPath());
+    } finally {
+      releaseProcessing.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void moveInsideRegularProcessingDoesNotDeadlockWithExclusiveProcessing() throws Exception {
+    Note note = createNote("/source/lock-order");
+    noteManager.saveNote(note);
+    CountDownLatch processingEntered = new CountDownLatch(1);
+    CountDownLatch allowMove = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> processing = executor.submit(() -> noteManager.processNote(note.getId(), current -> {
+        processingEntered.countDown();
+        try {
+          assertTrue(allowMove.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException(e);
+        }
+        noteManager.moveNote(note.getId(), "/destination/lock-order",
+            AuthenticationInfo.ANONYMOUS);
+        return null;
+      }));
+      assertTrue(processingEntered.await(5, TimeUnit.SECONDS));
+
+      Future<?> exclusive = executor.submit(
+          () -> noteManager.processNoteExclusive(note.getId(), current -> null));
+      assertThrows(TimeoutException.class, () -> exclusive.get(100, TimeUnit.MILLISECONDS));
+
+      allowMove.countDown();
+      processing.get(5, TimeUnit.SECONDS);
+      exclusive.get(5, TimeUnit.SECONDS);
+      assertEquals("/destination/lock-order", noteManager.getNotesInfo().get(note.getId()));
+    } finally {
+      allowMove.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
   void testConcurrentAddNoteAndMoveNoteOnSamePath() throws Exception {
     int rounds = 100, adders = 4;
     for (int r = 0; r < rounds; r++) {
