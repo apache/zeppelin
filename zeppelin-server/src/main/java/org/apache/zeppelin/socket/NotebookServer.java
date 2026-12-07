@@ -173,6 +173,20 @@ public class NotebookServer implements AngularObjectRegistryListener,
   private Provider<JobManagerService> jobManagerServiceProvider;
   private Provider<Assistant> assistantProvider;
   private CompositeDisposable subscriptions;
+  private final ThreadLocal<Note> authorizedConversionNote = new ThreadLocal<>();
+  private volatile ConversionTestHook conversionTestHook;
+
+  interface ConversionTestHook {
+    default void beforeAuthorization(String noteId) throws IOException {
+    }
+
+    default void afterNoteLoaded(String noteId, Note note) throws IOException {
+    }
+  }
+
+  void setConversionTestHook(ConversionTestHook conversionTestHook) {
+    this.conversionTestHook = conversionTestHook;
+  }
 
   public NotebookServer() {
     NotebookServer.self.set(this);
@@ -1352,25 +1366,51 @@ public class NotebookServer implements AngularObjectRegistryListener,
         });
   }
 
-  protected void convertNote(NotebookSocket conn, ServiceContext context, Message fromMessage)
+  private void convertNote(NotebookSocket conn, ServiceContext context, Message fromMessage)
       throws IOException {
     String noteId = fromMessage.get("noteId").toString();
-    getNotebook().processNote(noteId,
-      note -> {
-        if (note == null) {
-          throw new IOException("No such note: " + noteId);
-        }
-        if (!authorizationService.isReader(noteId, context.getUserAndRoles())) {
-          permissionError(conn, "convert", context.getAutheInfo().getUser(),
-              context.getUserAndRoles(), authorizationService.getReaders(noteId));
+    ConversionTestHook hook = conversionTestHook;
+    if (hook != null) {
+      hook.beforeAuthorization(noteId);
+    }
+    boolean authorized = authorizationService.runIfReadPermission(
+        context.getUserAndRoles(), noteId, () -> getNotebook().processNote(noteId, note -> {
+          if (note == null) {
+            throw new IOException("No such note: " + noteId);
+          }
+          ConversionTestHook currentHook = conversionTestHook;
+          if (currentHook != null) {
+            currentHook.afterNoteLoaded(noteId, note);
+          }
+          Note previous = authorizedConversionNote.get();
+          authorizedConversionNote.set(note);
+          try {
+            convertNote(conn, fromMessage);
+          } finally {
+            if (previous == null) {
+              authorizedConversionNote.remove();
+            } else {
+              authorizedConversionNote.set(previous);
+            }
+          }
           return null;
-        }
-        Message resp = new Message(OP.CONVERTED_NOTE_NBFORMAT)
-            .put("nbformat", new JupyterUtil().getNbformat(note.toJson()))
-            .put("noteName", fromMessage.get("noteName"));
-        conn.send(serializeMessage(resp));
-        return null;
-      });
+        }));
+    if (!authorized) {
+      conn.send(serializeMessage(new Message(OP.AUTH_INFO)
+          .put("info", "Insufficient privileges to convert note.")));
+    }
+  }
+
+  /** Compatibility hook invoked only after the request has current note-read authorization. */
+  protected void convertNote(NotebookSocket conn, Message fromMessage) throws IOException {
+    Note note = authorizedConversionNote.get();
+    if (note == null) {
+      throw new IOException("Notebook conversion requires an authorized dispatch context");
+    }
+    Message resp = new Message(OP.CONVERTED_NOTE_NBFORMAT)
+        .put("nbformat", new JupyterUtil().getNbformat(note.toJson()))
+        .put("noteName", fromMessage.get("noteName"));
+    conn.send(serializeMessage(resp));
   }
 
   protected String importNote(NotebookSocket conn, ServiceContext context, Message fromMessage) throws IOException {

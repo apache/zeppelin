@@ -80,6 +80,7 @@ import org.apache.zeppelin.scheduler.Job.Status;
 import org.apache.zeppelin.service.JobManagerService;
 import org.apache.zeppelin.service.NotebookService;
 import org.apache.zeppelin.service.ServiceContext;
+import org.apache.zeppelin.storage.ConfigStorage;
 import org.apache.zeppelin.ticket.TicketContainer;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.junit.jupiter.api.AfterAll;
@@ -966,11 +967,18 @@ class NotebookServerTest extends AbstractTestRestApi {
             return null;
           });
 
+      ZeppelinConfiguration authenticatedConfiguration = mock(ZeppelinConfiguration.class);
+      when(authenticatedConfiguration.isAnonymousAllowed()).thenReturn(false);
+      when(authenticatedConfiguration.isUsernameForceLowerCase()).thenReturn(false);
+      AuthorizationService authenticatedAuthorizationService = new AuthorizationService(
+          notebook.getNoteManager(), authenticatedConfiguration, mock(ConfigStorage.class));
       Set<String> ownerOnly = new HashSet<>(Arrays.asList(owner));
-      authorizationService.setOwners(noteId, ownerOnly);
-      authorizationService.setReaders(noteId, new HashSet<>(Arrays.asList(reader)));
-      authorizationService.setWriters(noteId, ownerOnly);
-      authorizationService.setRunners(noteId, ownerOnly);
+      authenticatedAuthorizationService.setOwners(noteId, ownerOnly);
+      authenticatedAuthorizationService.setReaders(
+          noteId, new HashSet<>(Arrays.asList(reader)));
+      authenticatedAuthorizationService.setWriters(noteId, ownerOnly);
+      authenticatedAuthorizationService.setRunners(noteId, ownerOnly);
+      notebookServer.setAuthorizationService(authenticatedAuthorizationService);
 
       NotebookSocket requesterSocket = createWebSocket();
       when(requesterSocket.getUser()).thenReturn(requester);
@@ -1011,6 +1019,7 @@ class NotebookServerTest extends AbstractTestRestApi {
       assertEquals("private-note", convertedMessage.get("noteName"));
       assertTrue(convertedMessage.get("nbformat").toString().contains(sentinel));
     } finally {
+      notebookServer.setAuthorizationService(authorizationService);
       if (noteId != null) {
         notebook.removeNote(noteId, ownerAuth);
       }
