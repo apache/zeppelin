@@ -1178,7 +1178,7 @@ public class NotebookService {
                               ServiceContext context,
                               ServiceCallback<Note> callback) throws IOException {
 
-    notebook.processNote(noteId,
+    notebook.processNoteExclusive(noteId,
       note -> {
         if (note == null) {
           callback.onFailure(new NoteNotFoundException(noteId), context);
