@@ -280,6 +280,11 @@ class NotebookServiceTest {
     notebookService.removeNote(note2Id, context, callback);
     verify(callback).onSuccess("Delete note successfully", context);
 
+    // Preserve the established missing-note response after its ACL entry has been removed.
+    reset(callback);
+    notebookService.removeNote(note2Id, context, callback);
+    verify(callback).onFailure(any(NoteNotFoundException.class), eq(context));
+
     // list note again
     reset(callback);
     notesInfo = notebookService.listNotesInfo(false, context, callback);

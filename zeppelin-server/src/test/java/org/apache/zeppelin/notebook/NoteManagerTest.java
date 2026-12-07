@@ -341,6 +341,48 @@ class NoteManagerTest {
   }
 
   @Test
+  void regularProcessingDoesNotBlockAnUnrelatedLifecycleMutation() throws Exception {
+    Note processing = createNote("/prod/processing");
+    processing.setId("Aa");
+    Note moving = createNote("/prod/moving");
+    moving.setId("BB");
+    // "Aa" and "BB" have the same Java hash, so they deliberately share a lifecycle stripe.
+    assertEquals(processing.getId().hashCode(), moving.getId().hashCode());
+    noteManager.saveNote(processing);
+    noteManager.saveNote(moving);
+
+    CountDownLatch processingEntered = new CountDownLatch(1);
+    CountDownLatch releaseProcessing = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> read = executor.submit(() -> noteManager.processNote(processing.getId(), note -> {
+        processingEntered.countDown();
+        try {
+          assertTrue(releaseProcessing.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException(e);
+        }
+        return null;
+      }));
+      assertTrue(processingEntered.await(5, TimeUnit.SECONDS));
+
+      Future<?> move = executor.submit(() -> {
+        noteManager.moveNote(moving.getId(), "/prod/moved", AuthenticationInfo.ANONYMOUS);
+        return null;
+      });
+      move.get(5, TimeUnit.SECONDS);
+      assertEquals("/prod/moved", noteManager.getNotesInfo().get(moving.getId()));
+
+      releaseProcessing.countDown();
+      read.get(5, TimeUnit.SECONDS);
+    } finally {
+      releaseProcessing.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
   void testConcurrentAddNoteAndMoveNoteOnSamePath() throws Exception {
     int rounds = 100, adders = 4;
     for (int r = 0; r < rounds; r++) {

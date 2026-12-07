@@ -418,7 +418,8 @@ public class AuthorizationService {
     lock.lock();
     try {
       NoteAuth noteAuth = notesAuth.get(noteId);
-      return noteAuth != null && (isMember(entities, noteAuth.getOwners()) || isAdmin(entities));
+      Set<String> owners = noteAuth == null ? EMPTY_SET : noteAuth.getOwners();
+      return isMember(entities, owners) || isAdmin(entities);
     } finally {
       lock.unlock();
     }
@@ -429,8 +430,9 @@ public class AuthorizationService {
     lock.lock();
     try {
       NoteAuth noteAuth = notesAuth.get(noteId);
-      return noteAuth != null && (isMember(entities, noteAuth.getWriters()) ||
-          isMember(entities, noteAuth.getOwners()) || isAdmin(entities));
+      Set<String> writers = noteAuth == null ? EMPTY_SET : noteAuth.getWriters();
+      Set<String> owners = noteAuth == null ? EMPTY_SET : noteAuth.getOwners();
+      return isMember(entities, writers) || isMember(entities, owners) || isAdmin(entities);
     } finally {
       lock.unlock();
     }
@@ -441,10 +443,12 @@ public class AuthorizationService {
     lock.lock();
     try {
       NoteAuth noteAuth = notesAuth.get(noteId);
-      return noteAuth != null && (isMember(entities, noteAuth.getReaders()) ||
-          isMember(entities, noteAuth.getOwners()) ||
-          isMember(entities, noteAuth.getWriters()) ||
-          isMember(entities, noteAuth.getRunners()) || isAdmin(entities));
+      Set<String> readers = noteAuth == null ? EMPTY_SET : noteAuth.getReaders();
+      Set<String> owners = noteAuth == null ? EMPTY_SET : noteAuth.getOwners();
+      Set<String> writers = noteAuth == null ? EMPTY_SET : noteAuth.getWriters();
+      Set<String> runners = noteAuth == null ? EMPTY_SET : noteAuth.getRunners();
+      return isMember(entities, readers) || isMember(entities, owners) ||
+          isMember(entities, writers) || isMember(entities, runners) || isAdmin(entities);
     } finally {
       lock.unlock();
     }
@@ -455,9 +459,11 @@ public class AuthorizationService {
     lock.lock();
     try {
       NoteAuth noteAuth = notesAuth.get(noteId);
-      return noteAuth != null && (isMember(entities, noteAuth.getRunners()) ||
-          isMember(entities, noteAuth.getWriters()) ||
-          isMember(entities, noteAuth.getOwners()) || isAdmin(entities));
+      Set<String> runners = noteAuth == null ? EMPTY_SET : noteAuth.getRunners();
+      Set<String> writers = noteAuth == null ? EMPTY_SET : noteAuth.getWriters();
+      Set<String> owners = noteAuth == null ? EMPTY_SET : noteAuth.getOwners();
+      return isMember(entities, runners) || isMember(entities, writers) ||
+          isMember(entities, owners) || isAdmin(entities);
     } finally {
       lock.unlock();
     }
