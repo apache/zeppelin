@@ -113,9 +113,7 @@ export class AppMessageInterceptor implements MessageInterceptor {
       info === '' ||
       noteId === '' ||
       requestGroupId === '' ||
-      (requestOp !== OP.GET_NOTE &&
-        requestOp !== OP.NOTE_REVISION &&
-        requestOp !== OP.LIST_REVISION_HISTORY)
+      (requestOp !== OP.GET_NOTE && requestOp !== OP.NOTE_REVISION && requestOp !== OP.LIST_REVISION_HISTORY)
     ) {
       return false;
     }

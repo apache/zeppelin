@@ -53,9 +53,7 @@ const authInfo = (
     data: { info, requestOp, noteId, requestGroupId }
   }) as unknown as Message;
 
-const standaloneMetadataCases: Array<
-  [string, string | undefined, string | undefined, PairableReadOp | undefined]
-> = [
+const standaloneMetadataCases: Array<[string, string | undefined, string | undefined, PairableReadOp | undefined]> = [
   ['missing info', undefined, 'note-1', OP.GET_NOTE],
   ['empty info', '', 'note-1', OP.GET_NOTE],
   ['blank info', '  ', 'note-1', OP.GET_NOTE],
@@ -153,9 +151,7 @@ describe('AppMessageInterceptor with captured shell messages', () => {
     const host = interceptor();
     for (let index = 0; index < 9; index++) {
       host.received(authInfo(OP.GET_NOTE, 'note-1', 'denied', `group-${index}`, `get-${index}`));
-      host.received(
-        authInfo(OP.LIST_REVISION_HISTORY, 'note-1', 'denied', `group-${index}`, `history-${index}`)
-      );
+      host.received(authInfo(OP.LIST_REVISION_HISTORY, 'note-1', 'denied', `group-${index}`, `history-${index}`));
     }
 
     expect(create).toHaveBeenCalledTimes(9);
