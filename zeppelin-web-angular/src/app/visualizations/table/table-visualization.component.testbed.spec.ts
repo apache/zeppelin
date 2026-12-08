@@ -26,8 +26,8 @@ import template from './table-visualization.component.html?raw';
 const mountTable = async () => {
   const rows = [
     { city: 'City1', sales: '1' },
-    { city: 'City10', sales: '10' },
-    { city: 'City2', sales: '2' }
+    { city: 'City2', sales: '2' },
+    { city: 'City10', sales: '10' }
   ];
   await TestBed.configureTestingModule({
     declarations: [TableVisualizationComponent],
@@ -64,7 +64,7 @@ describe('TableVisualizationComponent header clicks (TestBed)', () => {
 
     expect(filterIcon.classList).toContain('ant-table-filter-open');
     expect(fixture.componentInstance.getColOptionOrThrow('city').sort).toBe('');
-    expect(fixture.componentInstance.rows.map(row => row.city)).toEqual(['City1', 'City10', 'City2']);
+    expect(fixture.componentInstance.rows.map(row => row.city)).toEqual(['City1', 'City2', 'City10']);
   });
 
   it('still sorts when the header itself is clicked', async () => {
@@ -74,5 +74,6 @@ describe('TableVisualizationComponent header clicks (TestBed)', () => {
     fixture.detectChanges();
 
     expect(fixture.componentInstance.getColOptionOrThrow('city').sort).toBe('asc');
+    expect(fixture.componentInstance.rows.map(row => row.city)).toEqual(['City1', 'City10', 'City2']);
   });
 });
