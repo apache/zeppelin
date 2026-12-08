@@ -164,4 +164,28 @@ describe('PivotTransformation', () => {
       'sales(sum).4-5'
     ]);
   });
+
+  it('keeps two key combinations apart in stackedAreaChart when their values join to the same text', () => {
+    const tableData = new TableData();
+    tableData.columns = ['region', 'zone', 'sales'];
+    tableData.rows = [
+      { region: '1-2', zone: '3', sales: '10' },
+      { region: '1', zone: '2-3', sales: '20' }
+    ];
+    const config = {
+      mode: 'stackedAreaChart',
+      keys: [column('region', 0), column('zone', 1)],
+      groups: [],
+      values: [column('sales', 2)]
+    } as unknown as GraphConfig;
+
+    const view = new PivotTransformation(config).transform(tableData);
+
+    expect(
+      view.rows.map((row: { __value__: number; __percent__: number }) => [row.__value__, row.__percent__])
+    ).toEqual([
+      [10, 1],
+      [20, 1]
+    ]);
+  });
 });

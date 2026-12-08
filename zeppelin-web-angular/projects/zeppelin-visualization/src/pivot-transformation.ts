@@ -270,7 +270,7 @@ export class PivotTransformation extends Transformation {
         type: 'percent',
         field: '__value__',
         dimension: '__key__',
-        groupBy: keys,
+        groupBy: [keyTuple, ...keys],
         as: '__percent__'
       });
     }
