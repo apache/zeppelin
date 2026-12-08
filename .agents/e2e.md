@@ -64,6 +64,7 @@ Much of the suite predates this section: it inlines CSS and mostly omits `exact:
 | --- | --- |
 | `npm run e2e` | Full suite |
 | `npm run e2e:fast` | Chromium only (fast) |
+| `npx playwright test --project=storage-reload --no-deps` | Storage reload cases only (see prerequisites below) |
 | `npm run e2e:fast -- tests/<area>/<feature>.spec.ts` | One spec (path is relative to `e2e/`) |
 | `npm run e2e:fast -- -g '<test title>'` | One test, matched by title |
 | `npx eslint e2e/tests/<area>/<feature>.spec.ts` | Lint one file; `npm run lint` covers the whole app |
@@ -76,6 +77,10 @@ Much of the suite predates this section: it inlines CSS and mostly omits `exact:
 | `npm run e2e:ci` | CI mode (`CI=true`, baseURL `:8080`), main then classic suite |
 | `npm run e2e:codegen` | Record against `:4200` |
 | `npm run e2e:cleanup` | Delete leftover test notebooks (`e2e/cleanup-util.ts`) |
+
+The two `storage-reload` cases skip unless `ZEPPELIN_E2E_TEST_NOTEBOOK_DIR` points to the server's dedicated test notebook directory. Global setup deletes and recreates that directory, even with `--no-deps`, so use a disposable directory only. `npm run e2e:fast` excludes these cases.
+
+The standalone command requires valid `playwright/.auth/user.json` from an earlier setup run. Run it from `zeppelin-web-angular`, with no other E2E suite using the same server.
 
 ## Migration (Angular to React Microfrontend)
 
