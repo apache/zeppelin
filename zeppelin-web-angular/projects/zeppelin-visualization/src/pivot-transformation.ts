@@ -28,6 +28,27 @@ export const seriesLabel = (seriesId: string): string => {
   return groupName ? `${name}.${groupName}` : `${name}`;
 };
 
+/**
+ * The label of every series ID. A legend finds its items by label, so series that would share a
+ * label get their group values quoted instead: `('1-2', '3')` and `('1', '2-3')` both read
+ * `1-2-3`, and become `"1-2"-"3"` and `"1"-"2-3"`.
+ */
+export const seriesLabels = (seriesIds: string[]): Map<string, string> => {
+  const ids = [...new Set(seriesIds)];
+  const count = new Map<string, number>();
+  ids.forEach(id => count.set(seriesLabel(id), (count.get(seriesLabel(id)) ?? 0) + 1));
+  return new Map(
+    ids.map(id => {
+      const label = seriesLabel(id);
+      if (count.get(label) === 1) {
+        return [id, label];
+      }
+      const [name, ...groupValues] = JSON.parse(id);
+      return [id, `${name}.${groupValues.map((value: unknown) => JSON.stringify(value)).join('-')}`];
+    })
+  );
+};
+
 export class PivotTransformation extends Transformation {
   constructor(config: GraphConfig) {
     super(config);

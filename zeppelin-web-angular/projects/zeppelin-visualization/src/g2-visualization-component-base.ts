@@ -15,7 +15,7 @@ import { Component, ElementRef, OnDestroy } from '@angular/core';
 import * as G2 from '@antv/g2';
 
 import { GraphConfig } from '@zeppelin/sdk';
-import { seriesLabel } from './pivot-transformation';
+import { seriesLabel, seriesLabels } from './pivot-transformation';
 import { Visualization } from './visualization';
 
 @Component({
@@ -26,6 +26,7 @@ export abstract class G2VisualizationComponentBase implements OnDestroy {
   abstract container: ElementRef<HTMLDivElement>;
   chart?: G2.Chart | null;
   config?: GraphConfig;
+  private labels = new Map<string, string>();
 
   constructor(public visualization: Visualization) {}
 
@@ -40,13 +41,19 @@ export abstract class G2VisualizationComponentBase implements OnDestroy {
     const chart = this.initChart(this.config);
     chart.source(this.visualization.transformed);
     // __key__ holds a series ID; legends and tooltips show its label
-    chart.scale('__key__', { formatter: seriesLabel });
+    const rows: Array<{ __key__?: string }> = this.visualization.transformed.rows;
+    this.labels = seriesLabels(rows.map(row => row.__key__).filter((id): id is string => typeof id === 'string'));
+    chart.scale('__key__', { formatter: (seriesId: string) => this.seriesLabel(seriesId) });
     this.renderBefore(this.config, chart);
     chart.render();
     this.renderAfter(this.config);
   }
 
   renderAfter(_config: GraphConfig): void {}
+
+  seriesLabel(seriesId: string): string {
+    return this.labels.get(seriesId) ?? seriesLabel(seriesId);
+  }
 
   getKey(): string {
     if (!this.config) {

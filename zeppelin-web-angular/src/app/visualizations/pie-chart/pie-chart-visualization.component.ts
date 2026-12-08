@@ -22,7 +22,7 @@ import {
 import * as G2 from '@antv/g2';
 import { GraphConfig } from '@zeppelin/sdk';
 
-import { G2VisualizationComponentBase, seriesLabel, Visualization, VISUALIZATION } from '@zeppelin/visualization';
+import { G2VisualizationComponentBase, Visualization, VISUALIZATION } from '@zeppelin/visualization';
 
 import { VisualizationPivotSettingComponent } from '../common/pivot-setting/pivot-setting.component';
 
@@ -68,7 +68,7 @@ export class PieChartVisualizationComponent extends G2VisualizationComponentBase
         stroke: '#fff'
       })
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      .tooltip('__key__*__value__', (seriesId: any, value: any) => ({ name: seriesLabel(seriesId), value }));
+      .tooltip('__key__*__value__', (seriesId: any, value: any) => ({ name: this.seriesLabel(seriesId), value }));
   }
 
   ngAfterViewInit() {

@@ -15,7 +15,7 @@ import { describe, expect, it } from 'vitest';
 
 import { GraphConfig } from '@zeppelin/sdk';
 
-import { PivotTransformation, seriesLabel } from './pivot-transformation';
+import { PivotTransformation, seriesLabel, seriesLabels } from './pivot-transformation';
 import { TableData } from './table-data';
 
 const column = (name: string, index: number) => ({ name, index, aggr: 'sum' });
@@ -136,6 +136,32 @@ describe('PivotTransformation', () => {
     expect(keysAndValues(view)).toEqual([
       ['sales(sum).2019-01', 10],
       ['sales(sum).2019-02', 20]
+    ]);
+  });
+
+  it('gives series that would share a label their own label, and leaves the others as they were', () => {
+    const tableData = new TableData();
+    tableData.columns = ['store', 'region', 'month', 'sales'];
+    tableData.rows = [
+      { store: 'A', region: '1-2', month: '3', sales: '10' },
+      { store: 'A', region: '1', month: '2-3', sales: '20' },
+      { store: 'A', region: '4', month: '5', sales: '30' }
+    ];
+
+    const config = {
+      mode: 'multiBarChart',
+      keys: [column('store', 0)],
+      groups: [column('region', 1), column('month', 2)],
+      values: [column('sales', 3)]
+    } as unknown as GraphConfig;
+
+    const view = new PivotTransformation(config).transform(tableData);
+    const labels = seriesLabels(view.rows.map((row: { __key__: string }) => row.__key__));
+
+    expect(view.rows.map((row: { __key__: string }) => labels.get(row.__key__))).toEqual([
+      'sales(sum)."1-2"-"3"',
+      'sales(sum)."1"-"2-3"',
+      'sales(sum).4-5'
     ]);
   });
 });
