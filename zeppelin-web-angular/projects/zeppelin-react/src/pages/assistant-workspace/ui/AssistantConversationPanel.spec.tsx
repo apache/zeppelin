@@ -241,8 +241,8 @@ describe('AssistantConversationPanel', () => {
       await act(async () => (priorDeltas ? harness.secondDelta : harness.firstDelta).resolve());
       const answer = priorDeltas ? 'Only revenue A continues' : 'Only revenue A';
       expect(within(viewport).getByText(answer)).toBeTruthy();
+      expect(viewport.scrollTop).toBe(moved ? 600 : 700);
       if (!moved) {
-        expect(viewport.scrollTop).toBe(700);
         viewport.scrollTop = 600;
         fireEvent.scroll(viewport);
       }
