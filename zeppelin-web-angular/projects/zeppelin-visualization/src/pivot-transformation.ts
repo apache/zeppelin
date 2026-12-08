@@ -104,8 +104,11 @@ export class PivotTransformation extends Transformation {
       aggregates = [];
     }
 
-    // keys and groups are categories: parseFloat would merge '2019-01' and '2019-02' into 2019
-    const categoryColumns = [...config.keys, ...config.groups].map(e => e.name);
+    // keys and groups are categories: parseFloat would merge '2019-01' and '2019-02' into 2019.
+    // Scatter mode takes its axes from the setting, so it keeps coercing everything but config.keys.
+    const categoryColumns = config.mode !== 'scatterChart' ? [...keys, ...groups] : config.keys.map(e => e.name);
+    // a category column that is also a value is aggregated from a numeric copy
+    const numericCopy = (name: string) => `__number__${name}`;
 
     // try coercion to number type
     dv.transform({
@@ -113,9 +116,12 @@ export class PivotTransformation extends Transformation {
       // @ts-ignore: TODO - Should write type declaration file.
       callback: row => {
         Object.keys(row).forEach(k => {
+          const numberValue = Number.parseFloat(row[k]);
+          const coerced = Number.isFinite(numberValue) ? numberValue : row[k];
           if (categoryColumns.indexOf(k) === -1) {
-            const numberValue = Number.parseFloat(row[k]);
-            row[k] = Number.isFinite(numberValue) ? numberValue : row[k];
+            row[k] = coerced;
+          } else if (config.values.some(v => v.name === k)) {
+            row[numericCopy(k)] = coerced;
           }
         });
         return row;
@@ -127,7 +133,7 @@ export class PivotTransformation extends Transformation {
       // aggregate values
       dv.transform({
         type: 'aggregate',
-        fields: config.values.map(v => v.name),
+        fields: config.values.map(v => (categoryColumns.indexOf(v.name) === -1 ? v.name : numericCopy(v.name))),
         operations: aggregates,
         as: values,
         groupBy: [...keys, ...groups]

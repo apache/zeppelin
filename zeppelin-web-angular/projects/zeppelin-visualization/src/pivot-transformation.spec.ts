@@ -20,7 +20,55 @@ import { TableData } from './table-data';
 
 const column = (name: string, index: number) => ({ name, index, aggr: 'sum' });
 
+const salesByStore = () => {
+  const tableData = new TableData();
+  tableData.columns = ['store', 'sales'];
+  tableData.rows = [
+    { store: 'A', sales: '5' },
+    { store: 'A', sales: '5' },
+    { store: 'B', sales: '20' }
+  ];
+  return tableData;
+};
+
+const keysAndValues = (view: { rows: Array<{ __key__: string; __value__: number }> }) =>
+  view.rows.map(row => [row.__key__, row.__value__]);
+
 describe('PivotTransformation', () => {
+  it('sums a column as numbers when it is both a group and a value', () => {
+    const config = {
+      mode: 'multiBarChart',
+      keys: [column('store', 0)],
+      groups: [column('sales', 1)],
+      values: [column('sales', 1)]
+    } as unknown as GraphConfig;
+
+    const view = new PivotTransformation(config).transform(salesByStore());
+
+    expect(keysAndValues(view)).toEqual(
+      expect.arrayContaining([
+        ['sales(sum).5', 10],
+        ['sales(sum).20', 20]
+      ])
+    );
+  });
+
+  it('sums a column as numbers when it is both a key and a value', () => {
+    const config = {
+      mode: 'multiBarChart',
+      keys: [column('sales', 1)],
+      groups: [],
+      values: [column('sales', 1)]
+    } as unknown as GraphConfig;
+
+    const view = new PivotTransformation(config).transform(salesByStore());
+
+    expect(keysAndValues(view)).toEqual([
+      ['sales(sum)', 10],
+      ['sales(sum)', 20]
+    ]);
+  });
+
   it('keeps group values apart when they only start with the same number', () => {
     const tableData = new TableData();
     tableData.columns = ['store', 'month', 'sales'];
