@@ -201,6 +201,21 @@ class InterpreterOutputTest implements InterpreterOutputListener {
     InterpreterOutput.LIMIT = Constants.ZEPPELIN_INTERPRETER_OUTPUT_LIMIT;
   }
 
+  @Test
+  void testWriteWithOffset() throws IOException {
+    out.write("xxabcdef\n".getBytes(), 2, 7);
+    assertEquals("abcdef\n", new String(out.getOutputAt(0).toByteArray()));
+  }
+
+  @Test
+  void testResultMessageOutputWriteWithOffset() throws IOException {
+    try (InterpreterResultMessageOutput messageOut =
+        new InterpreterResultMessageOutput(InterpreterResult.Type.TEXT, null)) {
+      messageOut.write("xxabcdef\n".getBytes(), 2, 7);
+      assertEquals("abcdef\n", new String(messageOut.toByteArray()));
+    }
+  }
+
 
   @Override
   public void onUpdateAll(InterpreterOutput out) {
