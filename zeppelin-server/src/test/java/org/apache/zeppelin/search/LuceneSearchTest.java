@@ -153,6 +153,26 @@ class LuceneSearchTest {
   }
 
   @Test
+  void canQueryByTitleOfParagraphWithoutText() throws IOException, InterruptedException {
+    // given
+    String noteId = newNote("Notebook1");
+    notebook.processNote(noteId,
+      note -> {
+        note.addNewParagraph(AuthenticationInfo.ANONYMOUS).setTitle("titleWithoutText");
+        return null;
+      });
+    drainSearchEvents();
+
+    // when
+    List<Map<String, String>> results = noteSearchService.query("titleWithoutText", id -> true);
+
+    // then
+    assertEquals(1, results.size());
+    assertTrue(results.get(0).get("header").contains("titleWithoutText"));
+    assertEquals("", results.get(0).get("text"));
+  }
+
+  @Test
   void indexKeyContract() throws IOException, InterruptedException {
     // given
     String note1Id = newNoteWithParagraph("Notebook1", "test");
