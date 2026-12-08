@@ -15,7 +15,7 @@ import { describe, expect, it } from 'vitest';
 
 import { GraphConfig } from '@zeppelin/sdk';
 
-import { PivotTransformation } from './pivot-transformation';
+import { PivotTransformation, seriesLabel } from './pivot-transformation';
 import { TableData } from './table-data';
 
 const column = (name: string, index: number) => ({ name, index, aggr: 'sum' });
@@ -32,7 +32,7 @@ const salesByStore = () => {
 };
 
 const keysAndValues = (view: { rows: Array<{ __key__: string; __value__: number }> }) =>
-  view.rows.map(row => [row.__key__, row.__value__]);
+  view.rows.map(row => [seriesLabel(row.__key__), row.__value__]);
 
 describe('PivotTransformation', () => {
   it('sums a column as numbers when it is both a group and a value', () => {
@@ -69,27 +69,31 @@ describe('PivotTransformation', () => {
     ]);
   });
 
-  it('keeps two groups apart when their values join to the same text', () => {
-    const tableData = new TableData();
-    tableData.columns = ['store', 'region', 'zone', 'sales'];
-    tableData.rows = [
-      { store: 'A', region: '1-2', zone: '3', sales: '10' },
-      { store: 'A', region: '1', zone: '2-3', sales: '20' }
-    ];
-    const config = {
-      mode: 'multiBarChart',
-      keys: [column('store', 0)],
-      groups: [column('region', 1), column('zone', 2)],
-      values: [column('sales', 3)]
-    } as unknown as GraphConfig;
+  it.each(['multiBarChart', 'pieChart', 'stackedAreaChart'])(
+    'keeps two groups apart in %s when their values join to the same text',
+    mode => {
+      const tableData = new TableData();
+      tableData.columns = ['store', 'region', 'zone', 'sales'];
+      tableData.rows = [
+        { store: 'A', region: '1-2', zone: '3', sales: '10' },
+        { store: 'A', region: '1', zone: '2-3', sales: '20' }
+      ];
+      const config = {
+        mode,
+        keys: [column('store', 0)],
+        groups: [column('region', 1), column('zone', 2)],
+        values: [column('sales', 3)]
+      } as unknown as GraphConfig;
 
-    const view = new PivotTransformation(config).transform(tableData);
+      const view = new PivotTransformation(config).transform(tableData);
 
-    expect(keysAndValues(view)).toEqual([
-      ['sales(sum).1-2-3', 10],
-      ['sales(sum).1-2-3', 20]
-    ]);
-  });
+      const [first, second] = view.rows;
+      expect(view.rows).toHaveLength(2);
+      expect(first.__key__).not.toBe(second.__key__);
+      expect(seriesLabel(first.__key__)).toBe(seriesLabel(second.__key__));
+      expect([first.__value__, second.__value__]).toEqual([10, 20]);
+    }
+  );
 
   it('does not overwrite a result column that is named like a helper column', () => {
     const tableData = new TableData();
@@ -129,7 +133,7 @@ describe('PivotTransformation', () => {
 
     const view = new PivotTransformation(config).transform(tableData);
 
-    expect(view.rows.map((row: { __key__: string; __value__: number }) => [row.__key__, row.__value__])).toEqual([
+    expect(keysAndValues(view)).toEqual([
       ['sales(sum).2019-01', 10],
       ['sales(sum).2019-02', 20]
     ]);

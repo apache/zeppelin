@@ -15,6 +15,7 @@ import { Component, ElementRef, OnDestroy } from '@angular/core';
 import * as G2 from '@antv/g2';
 
 import { GraphConfig } from '@zeppelin/sdk';
+import { seriesLabel } from './pivot-transformation';
 import { Visualization } from './visualization';
 
 @Component({
@@ -38,6 +39,8 @@ export abstract class G2VisualizationComponentBase implements OnDestroy {
     this.refreshSetting(this.config);
     const chart = this.initChart(this.config);
     chart.source(this.visualization.transformed);
+    // __key__ holds a series ID; legends and tooltips show its label
+    chart.scale('__key__', { formatter: seriesLabel });
     this.renderBefore(this.config, chart);
     chart.render();
     this.renderAfter(this.config);

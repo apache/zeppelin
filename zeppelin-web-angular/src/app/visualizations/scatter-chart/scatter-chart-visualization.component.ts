@@ -25,7 +25,7 @@ import { GraphConfig } from '@zeppelin/sdk';
 
 import { get } from 'lodash';
 
-import { G2VisualizationComponentBase, Visualization, VISUALIZATION } from '@zeppelin/visualization';
+import { G2VisualizationComponentBase, seriesLabel, Visualization, VISUALIZATION } from '@zeppelin/visualization';
 
 import { VisualizationScatterSettingComponent } from '../common/scatter-setting/scatter-setting.component';
 import { calcTickCount } from '../common/util/calc-tick-count';
@@ -85,7 +85,10 @@ export class ScatterChartVisualizationComponent extends G2VisualizationComponent
     if (size) {
       this.setPointSize(geom, size);
       chart.legend(size, false);
-      geom.tooltip('__key__*__value__', (name: string, value: number) => ({ name, value: String(value) }));
+      geom.tooltip('__key__*__value__', (seriesId: string, value: number) => ({
+        name: seriesLabel(seriesId),
+        value: String(value)
+      }));
     }
   }
 

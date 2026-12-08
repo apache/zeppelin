@@ -18,6 +18,16 @@ import { get } from 'lodash';
 import { TableData } from './table-data';
 import { Transformation } from './transformation';
 
+/**
+ * `__key__` is the series ID: the series name and its group values, JSON-encoded so that two
+ * different combinations never share an ID. This turns an ID into the text shown for the series.
+ */
+export const seriesLabel = (seriesId: string): string => {
+  const [name, ...groupValues] = JSON.parse(seriesId);
+  const groupName = groupValues.join('-');
+  return groupName ? `${name}.${groupName}` : `${name}`;
+};
+
 export class PivotTransformation extends Transformation {
   constructor(config: GraphConfig) {
     super(config);
@@ -206,22 +216,12 @@ export class PivotTransformation extends Transformation {
     // @ts-ignore: TODO - Should write type declaration file.
     const groupsData = [];
     Object.keys(dv.rows).forEach(groupKey => {
-      // the series label keeps the plain joined values
-      // @ts-ignore: TODO - Should write type declaration file.
-      const groupName = groups.map(g => dv.rows[groupKey][0][g]).join('-');
       // @ts-ignore: TODO - Should write type declaration file.
       dv.rows[groupKey].forEach(row => {
-        const getKey = () => {
-          if (config.mode !== 'pieChart') {
-            return groupName ? `${row.__key__}.${groupName}` : row.__key__;
-          } else {
-            const keyName = keys.map(k => row[k]).join('.');
-            return groupName ? `${keyName}.${groupName}` : keyName;
-          }
-        };
+        const name = config.mode !== 'pieChart' ? row.__key__ : keys.map(k => row[k]).join('.');
         groupsData.push({
           ...row,
-          __key__: getKey()
+          __key__: JSON.stringify([name, ...groups.map(g => row[g])])
         });
       });
     });
