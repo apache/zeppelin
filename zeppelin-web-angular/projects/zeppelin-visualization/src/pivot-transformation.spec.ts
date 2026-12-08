@@ -69,6 +69,50 @@ describe('PivotTransformation', () => {
     ]);
   });
 
+  it('keeps two groups apart when their values join to the same text', () => {
+    const tableData = new TableData();
+    tableData.columns = ['store', 'region', 'zone', 'sales'];
+    tableData.rows = [
+      { store: 'A', region: '1-2', zone: '3', sales: '10' },
+      { store: 'A', region: '1', zone: '2-3', sales: '20' }
+    ];
+    const config = {
+      mode: 'multiBarChart',
+      keys: [column('store', 0)],
+      groups: [column('region', 1), column('zone', 2)],
+      values: [column('sales', 3)]
+    } as unknown as GraphConfig;
+
+    const view = new PivotTransformation(config).transform(tableData);
+
+    expect(keysAndValues(view)).toEqual([
+      ['sales(sum).1-2-3', 10],
+      ['sales(sum).1-2-3', 20]
+    ]);
+  });
+
+  it('does not overwrite a result column that is named like a helper column', () => {
+    const tableData = new TableData();
+    tableData.columns = ['store', 'sales', '__number__sales'];
+    tableData.rows = [
+      { store: 'A', sales: '5', __number__sales: '100' },
+      { store: 'A', sales: '5', __number__sales: '200' }
+    ];
+    const config = {
+      mode: 'multiBarChart',
+      keys: [column('store', 0)],
+      groups: [column('sales', 1)],
+      values: [column('sales', 1), column('__number__sales', 2)]
+    } as unknown as GraphConfig;
+
+    const view = new PivotTransformation(config).transform(tableData);
+
+    expect(keysAndValues(view)).toEqual([
+      ['sales(sum).5', 10],
+      ['__number__sales(sum).5', 300]
+    ]);
+  });
+
   it('keeps group values apart when they only start with the same number', () => {
     const tableData = new TableData();
     tableData.columns = ['store', 'month', 'sales'];

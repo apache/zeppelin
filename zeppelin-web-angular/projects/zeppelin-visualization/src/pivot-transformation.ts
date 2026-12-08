@@ -107,8 +107,15 @@ export class PivotTransformation extends Transformation {
     // keys and groups are categories: parseFloat would merge '2019-01' and '2019-02' into 2019.
     // Scatter mode takes its axes from the setting, so it keeps coercing everything but config.keys.
     const categoryColumns = config.mode !== 'scatterChart' ? [...keys, ...groups] : config.keys.map(e => e.name);
+    // Helper columns get names that no column of the result uses.
+    const unusedName = (name: string): string =>
+      tableData.columns.indexOf(name) === -1 ? name : unusedName(`_${name}`);
     // a category column that is also a value is aggregated from a numeric copy
-    const numericCopy = (name: string) => `__number__${name}`;
+    const numericCopy = (name: string) => unusedName(`__number__${name}`);
+    // AntV keys a group by joining its group-by values with '-', so ('1-2', '3') and ('1', '2-3') would
+    // share a key. A JSON-encoded tuple in front of the values keeps every combination apart.
+    const keyTuple = unusedName('__keys__');
+    const groupTuple = unusedName('__groups__');
 
     // try coercion to number type
     dv.transform({
@@ -124,6 +131,8 @@ export class PivotTransformation extends Transformation {
             row[numericCopy(k)] = coerced;
           }
         });
+        row[keyTuple] = JSON.stringify(keys.map(k => row[k]));
+        row[groupTuple] = JSON.stringify(groups.map(g => row[g]));
         return row;
       }
     });
@@ -136,13 +145,13 @@ export class PivotTransformation extends Transformation {
         fields: config.values.map(v => (categoryColumns.indexOf(v.name) === -1 ? v.name : numericCopy(v.name))),
         operations: aggregates,
         as: values,
-        groupBy: [...keys, ...groups]
+        groupBy: [keyTuple, groupTuple, ...keys, ...groups]
       });
 
       // fill the rows to keep the charts is continuity
       dv.transform({
         type: 'fill-rows',
-        groupBy: [...keys, ...groups],
+        groupBy: [keyTuple, groupTuple, ...keys, ...groups],
         fillBy: 'group'
       });
 
@@ -175,7 +184,7 @@ export class PivotTransformation extends Transformation {
           dv.transform({
             field,
             type: 'impute',
-            groupBy: keys,
+            groupBy: [keyTuple, ...keys],
             method: 'value',
             value: config.mode === 'stackedAreaChart' ? 0 : null
           });
@@ -191,13 +200,15 @@ export class PivotTransformation extends Transformation {
 
     dv.transform({
       type: 'partition',
-      groupBy: groups
+      groupBy: [groupTuple, ...groups]
     });
 
     // @ts-ignore: TODO - Should write type declaration file.
     const groupsData = [];
     Object.keys(dv.rows).forEach(groupKey => {
-      const groupName = groupKey.replace(/^_/, '');
+      // the series label keeps the plain joined values
+      // @ts-ignore: TODO - Should write type declaration file.
+      const groupName = groups.map(g => dv.rows[groupKey][0][g]).join('-');
       // @ts-ignore: TODO - Should write type declaration file.
       dv.rows[groupKey].forEach(row => {
         const getKey = () => {
