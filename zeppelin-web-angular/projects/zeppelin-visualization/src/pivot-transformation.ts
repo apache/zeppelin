@@ -104,13 +104,16 @@ export class PivotTransformation extends Transformation {
       aggregates = [];
     }
 
+    // keys and groups are categories: parseFloat would merge '2019-01' and '2019-02' into 2019
+    const categoryColumns = [...config.keys, ...config.groups].map(e => e.name);
+
     // try coercion to number type
     dv.transform({
       type: 'map',
       // @ts-ignore: TODO - Should write type declaration file.
       callback: row => {
         Object.keys(row).forEach(k => {
-          if (config.keys.map(e => e.name).indexOf(k) === -1) {
+          if (categoryColumns.indexOf(k) === -1) {
             const numberValue = Number.parseFloat(row[k]);
             row[k] = Number.isFinite(numberValue) ? numberValue : row[k];
           }
