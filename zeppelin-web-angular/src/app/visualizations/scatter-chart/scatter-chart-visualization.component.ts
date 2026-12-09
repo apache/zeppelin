@@ -85,7 +85,10 @@ export class ScatterChartVisualizationComponent extends G2VisualizationComponent
     if (size) {
       this.setPointSize(geom, size);
       chart.legend(size, false);
-      geom.tooltip('__key__*__value__', (name: string, value: number) => ({ name, value: String(value) }));
+      geom.tooltip('__key__*__value__', (seriesId: string, value: number) => ({
+        name: this.seriesLabel(seriesId),
+        value: String(value)
+      }));
     }
   }
 

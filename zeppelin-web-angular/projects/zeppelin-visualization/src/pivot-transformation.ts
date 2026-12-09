@@ -18,6 +18,50 @@ import { get } from 'lodash';
 import { TableData } from './table-data';
 import { Transformation } from './transformation';
 
+/**
+ * `__key__` is the series ID: the series name and its group values, JSON-encoded so that two
+ * different combinations never share an ID. This turns an ID into the text shown for the series.
+ */
+export const seriesLabel = (seriesId: string): string => {
+  const [name, ...groupValues] = JSON.parse(seriesId);
+  const groupName = groupValues.join('-');
+  return groupName ? `${name}.${groupName}` : `${name}`;
+};
+
+/**
+ * The label of every series ID. A legend finds its items by label, so no two series may share one.
+ * Series that would share a label get their group values quoted instead: `('1-2', '3')` and
+ * `('1', '2-3')` both read `1-2-3`, and become `"1-2"-"3"` and `"1"-"2-3"`. A quoted label that
+ * another series already has is quoted again until it is free.
+ */
+export const seriesLabels = (seriesIds: string[]): Map<string, string> => {
+  const ids = [...new Set(seriesIds)];
+  const count = new Map<string, number>();
+  ids.forEach(id => count.set(seriesLabel(id), (count.get(seriesLabel(id)) ?? 0) + 1));
+  // labels that stay as they are come first, so that a generated label never takes one of them
+  const used = new Set(ids.map(seriesLabel).filter(label => count.get(label) === 1));
+  return new Map(
+    ids.map(id => {
+      let label = seriesLabel(id);
+      if (count.get(label) === 1) {
+        return [id, label];
+      }
+      let [name, ...groupValues] = JSON.parse(id);
+      do {
+        // a series without group values has only its name to quote
+        if (groupValues.length) {
+          groupValues = groupValues.map((value: unknown) => JSON.stringify(value));
+          label = `${name}.${groupValues.join('-')}`;
+        } else {
+          label = name = JSON.stringify(name);
+        }
+      } while (used.has(label));
+      used.add(label);
+      return [id, label];
+    })
+  );
+};
+
 export class PivotTransformation extends Transformation {
   constructor(config: GraphConfig) {
     super(config);
@@ -104,17 +148,35 @@ export class PivotTransformation extends Transformation {
       aggregates = [];
     }
 
+    // keys and groups are categories: parseFloat would merge '2019-01' and '2019-02' into 2019.
+    // Scatter mode takes its axes from the setting, so it keeps coercing everything but config.keys.
+    const categoryColumns = config.mode !== 'scatterChart' ? [...keys, ...groups] : config.keys.map(e => e.name);
+    // Helper columns get names that no column of the result uses.
+    const unusedName = (name: string): string =>
+      tableData.columns.indexOf(name) === -1 ? name : unusedName(`_${name}`);
+    // a category column that is also a value is aggregated from a numeric copy
+    const numericCopy = (name: string) => unusedName(`__number__${name}`);
+    // AntV keys a group by joining its group-by values with '-', so ('1-2', '3') and ('1', '2-3') would
+    // share a key. A JSON-encoded tuple in front of the values keeps every combination apart.
+    const keyTuple = unusedName('__keys__');
+    const groupTuple = unusedName('__groups__');
+
     // try coercion to number type
     dv.transform({
       type: 'map',
       // @ts-ignore: TODO - Should write type declaration file.
       callback: row => {
         Object.keys(row).forEach(k => {
-          if (config.keys.map(e => e.name).indexOf(k) === -1) {
-            const numberValue = Number.parseFloat(row[k]);
-            row[k] = Number.isFinite(numberValue) ? numberValue : row[k];
+          const numberValue = Number.parseFloat(row[k]);
+          const coerced = Number.isFinite(numberValue) ? numberValue : row[k];
+          if (categoryColumns.indexOf(k) === -1) {
+            row[k] = coerced;
+          } else if (config.values.some(v => v.name === k)) {
+            row[numericCopy(k)] = coerced;
           }
         });
+        row[keyTuple] = JSON.stringify(keys.map(k => row[k]));
+        row[groupTuple] = JSON.stringify(groups.map(g => row[g]));
         return row;
       }
     });
@@ -124,16 +186,16 @@ export class PivotTransformation extends Transformation {
       // aggregate values
       dv.transform({
         type: 'aggregate',
-        fields: config.values.map(v => v.name),
+        fields: config.values.map(v => (categoryColumns.indexOf(v.name) === -1 ? v.name : numericCopy(v.name))),
         operations: aggregates,
         as: values,
-        groupBy: [...keys, ...groups]
+        groupBy: [keyTuple, groupTuple, ...keys, ...groups]
       });
 
       // fill the rows to keep the charts is continuity
       dv.transform({
         type: 'fill-rows',
-        groupBy: [...keys, ...groups],
+        groupBy: [keyTuple, groupTuple, ...keys, ...groups],
         fillBy: 'group'
       });
 
@@ -166,7 +228,7 @@ export class PivotTransformation extends Transformation {
           dv.transform({
             field,
             type: 'impute',
-            groupBy: keys,
+            groupBy: [keyTuple, ...keys],
             method: 'value',
             value: config.mode === 'stackedAreaChart' ? 0 : null
           });
@@ -182,26 +244,18 @@ export class PivotTransformation extends Transformation {
 
     dv.transform({
       type: 'partition',
-      groupBy: groups
+      groupBy: [groupTuple, ...groups]
     });
 
     // @ts-ignore: TODO - Should write type declaration file.
     const groupsData = [];
     Object.keys(dv.rows).forEach(groupKey => {
-      const groupName = groupKey.replace(/^_/, '');
       // @ts-ignore: TODO - Should write type declaration file.
       dv.rows[groupKey].forEach(row => {
-        const getKey = () => {
-          if (config.mode !== 'pieChart') {
-            return groupName ? `${row.__key__}.${groupName}` : row.__key__;
-          } else {
-            const keyName = keys.map(k => row[k]).join('.');
-            return groupName ? `${keyName}.${groupName}` : keyName;
-          }
-        };
+        const name = config.mode !== 'pieChart' ? row.__key__ : keys.map(k => row[k]).join('.');
         groupsData.push({
           ...row,
-          __key__: getKey()
+          __key__: JSON.stringify([name, ...groups.map(g => row[g])])
         });
       });
     });
@@ -229,7 +283,7 @@ export class PivotTransformation extends Transformation {
         type: 'percent',
         field: '__value__',
         dimension: '__key__',
-        groupBy: keys,
+        groupBy: [keyTuple, ...keys],
         as: '__percent__'
       });
     }
