@@ -765,7 +765,7 @@ Properties
 </table>
 
 [Trino JDBC Driver Docs](https://trino.io/docs/current/client/jdbc.html) <br/>
-[Presto JDBC Driver Docs](https://prestodb.io/docs/current/installation/jdbc.html)
+[Presto JDBC Driver Docs](https://prestodb.io/docs/current/clients/java.html)
 
 Dependencies
 
