@@ -29,22 +29,35 @@ export const seriesLabel = (seriesId: string): string => {
 };
 
 /**
- * The label of every series ID. A legend finds its items by label, so series that would share a
- * label get their group values quoted instead: `('1-2', '3')` and `('1', '2-3')` both read
- * `1-2-3`, and become `"1-2"-"3"` and `"1"-"2-3"`.
+ * The label of every series ID. A legend finds its items by label, so no two series may share one.
+ * Series that would share a label get their group values quoted instead: `('1-2', '3')` and
+ * `('1', '2-3')` both read `1-2-3`, and become `"1-2"-"3"` and `"1"-"2-3"`. A quoted label that
+ * another series already has is quoted again until it is free.
  */
 export const seriesLabels = (seriesIds: string[]): Map<string, string> => {
   const ids = [...new Set(seriesIds)];
   const count = new Map<string, number>();
   ids.forEach(id => count.set(seriesLabel(id), (count.get(seriesLabel(id)) ?? 0) + 1));
+  // labels that stay as they are come first, so that a generated label never takes one of them
+  const used = new Set(ids.map(seriesLabel).filter(label => count.get(label) === 1));
   return new Map(
     ids.map(id => {
-      const label = seriesLabel(id);
+      let label = seriesLabel(id);
       if (count.get(label) === 1) {
         return [id, label];
       }
-      const [name, ...groupValues] = JSON.parse(id);
-      return [id, `${name}.${groupValues.map((value: unknown) => JSON.stringify(value)).join('-')}`];
+      let [name, ...groupValues] = JSON.parse(id);
+      do {
+        // a series without group values has only its name to quote
+        if (groupValues.length) {
+          groupValues = groupValues.map((value: unknown) => JSON.stringify(value));
+          label = `${name}.${groupValues.join('-')}`;
+        } else {
+          label = name = JSON.stringify(name);
+        }
+      } while (used.has(label));
+      used.add(label);
+      return [id, label];
     })
   );
 };

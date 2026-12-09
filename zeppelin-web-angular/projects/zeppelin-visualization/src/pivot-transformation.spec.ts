@@ -188,4 +188,53 @@ describe('PivotTransformation', () => {
       [20, 1]
     ]);
   });
+
+  it('keeps a generated label off a label that another series already has', () => {
+    const tableData = new TableData();
+    tableData.columns = ['store', 'region', 'month', 'sales'];
+    tableData.rows = [
+      { store: 'A', region: '1-2', month: '3', sales: '10' },
+      { store: 'A', region: '1', month: '2-3', sales: '20' },
+      { store: 'A', region: '"1-2"', month: '"3"', sales: '30' }
+    ];
+    const config = {
+      mode: 'multiBarChart',
+      keys: [column('store', 0)],
+      groups: [column('region', 1), column('month', 2)],
+      values: [column('sales', 3)]
+    } as unknown as GraphConfig;
+
+    const view = new PivotTransformation(config).transform(tableData);
+    const labels = seriesLabels(view.rows.map((row: { __key__: string }) => row.__key__));
+
+    expect(view.rows.map((row: { __key__: string }) => labels.get(row.__key__))).toEqual([
+      'sales(sum)."\\"1-2\\""-"\\"3\\""',
+      'sales(sum)."1"-"2-3"',
+      'sales(sum)."1-2"-"3"'
+    ]);
+  });
+
+  it.each([
+    [
+      'an empty, a missing and a "null" group value',
+      [
+        ['sales(sum)', ''],
+        ['sales(sum)', null],
+        ['sales(sum)', 'null']
+      ]
+    ],
+    ['a name that reads like another name and its group', [['a.b'], ['a', 'b'], ['"a.b"']]],
+    [
+      'three series with one label',
+      [
+        ['v', '1-2', '3'],
+        ['v', '1', '2-3'],
+        ['v', '1-2-3']
+      ]
+    ]
+  ])('gives every series its own label for %s', (_case, series) => {
+    const labels = seriesLabels(series.map(parts => JSON.stringify(parts)));
+
+    expect(new Set(labels.values()).size).toBe(series.length);
+  });
 });
