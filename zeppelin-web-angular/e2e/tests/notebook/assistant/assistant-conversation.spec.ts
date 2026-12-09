@@ -286,7 +286,7 @@ test.describe('Notebook AI Assistant conversations over REST and WebSocket', () 
     await expect(page.getByRole('button', { name: 'Jump to latest', exact: true })).not.toBeVisible();
   });
 
-  test('keeps the reading position when wheeling up during streaming', async ({ page }) => {
+  test('keeps the reading position when wheeling up during streaming', async ({ page }, testInfo) => {
     await streamRevenue();
     const messages = assistant.messages;
     const scrollTop = () => messages.evaluate(element => element.scrollTop);
@@ -294,26 +294,69 @@ test.describe('Notebook AI Assistant conversations over REST and WebSocket', () 
     const duringWheel = 'Europe: new revenue figures arrived during the wheel gesture.';
     await page.exposeFunction('streamRevenueOnWheel', () => wire.appendRunDelta(0, `\n\n${duringWheel}`));
     await messages.hover();
-    await messages.evaluate(element => {
+    const timeline = await messages.evaluateHandle((element, marker) => {
+      const events: Array<Record<string, unknown>> = [];
+      const start = performance.now();
+      const record = (event: string, details?: Record<string, unknown>) => {
+        if (events.length >= 100) return;
+        events.push({
+          event,
+          ms: Math.round(performance.now() - start),
+          top: element.scrollTop,
+          bottom: element.scrollHeight - element.clientHeight,
+          ...details
+        });
+      };
+      const scrollTop = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!;
+      Object.defineProperty(element, 'scrollTop', {
+        configurable: true,
+        get: scrollTop.get,
+        set(value: number) {
+          record('scrollTop write', { value, stack: new Error().stack });
+          scrollTop.set!.call(this, value);
+        }
+      });
+      record('before wheel');
       element.addEventListener(
         'wheel',
-        () => void (window as Window & { streamRevenueOnWheel(): Promise<void> }).streamRevenueOnWheel(),
+        event => {
+          record('wheel', { deltaY: event.deltaY, deltaMode: event.deltaMode, trusted: event.isTrusted });
+          void (window as Window & { streamRevenueOnWheel(): Promise<void> }).streamRevenueOnWheel();
+        },
         { once: true }
       );
-    });
-    await page.mouse.wheel(0, -480);
-    await expect(messages.getByText(duringWheel, { exact: true })).toBeAttached();
-    await expect.poll(scrollTop).toBeLessThan(bottom - 80);
+      element.addEventListener('scroll', () => record('scroll'), { passive: true });
+      const observer = new MutationObserver(() => {
+        if (!element.textContent?.includes(marker)) return;
+        record('first delta rendered');
+        observer.disconnect();
+      });
+      observer.observe(element, { childList: true, subtree: true, characterData: true });
+      return events;
+    }, duringWheel);
 
-    const readingTop = await scrollTop();
-    const later = 'Americas: another update arrived while reading above the latest answer.';
-    wire.appendRunDelta(0, `\n\n${later}`);
-    const update = messages.getByText(later, { exact: true });
-    await expect(update).toBeAttached();
-    await expect(update).not.toBeInViewport();
-    await expect(page.getByRole('button', { name: 'Jump to latest', exact: true })).toBeVisible();
-    // Native wheel scrolling may still be moving up, but the stream must not move the view down.
-    await expect.poll(scrollTop).toBeLessThanOrEqual(readingTop + 1);
+    try {
+      await page.mouse.wheel(0, -480);
+      await expect(messages.getByText(duringWheel, { exact: true })).toBeAttached();
+      await expect.poll(scrollTop).toBeLessThan(bottom - 80);
+
+      const readingTop = await scrollTop();
+      const later = 'Americas: another update arrived while reading above the latest answer.';
+      wire.appendRunDelta(0, `\n\n${later}`);
+      const update = messages.getByText(later, { exact: true });
+      await expect(update).toBeAttached();
+      await expect(update).not.toBeInViewport();
+      await expect(page.getByRole('button', { name: 'Jump to latest', exact: true })).toBeVisible();
+      // Native wheel scrolling may still be moving up, but the stream must not move the view down.
+      await expect.poll(scrollTop).toBeLessThanOrEqual(readingTop + 1);
+    } finally {
+      const events = await timeline.jsonValue();
+      await testInfo.attach('assistant-wheel-timeline', {
+        body: JSON.stringify(events, null, 2),
+        contentType: 'application/json'
+      });
+      await timeline.dispose();
+    }
   });
 
   test('keeps the centered Jump action over the viewport and resumes following on Enter', async ({ page }) => {
