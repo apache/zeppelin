@@ -153,6 +153,27 @@ class LuceneSearchTest {
   }
 
   @Test
+  void canQueryByTitleOfParagraphWithoutText() throws IOException {
+    // given: the paragraph is indexed directly, so the test does not wait on the async indexer
+    String noteId = newNote("Notebook1");
+    String paragraphId = notebook.processNote(noteId,
+      note -> {
+        Paragraph p = note.addNewParagraph(AuthenticationInfo.ANONYMOUS);
+        p.setTitle("titleWithoutText");
+        return p.getId();
+      });
+    noteSearchService.updateParagraphIndex(noteId, paragraphId);
+
+    // when
+    List<Map<String, String>> results = noteSearchService.query("titleWithoutText", id -> true);
+
+    // then
+    assertEquals(1, results.size());
+    assertTrue(results.get(0).get("header").contains("titleWithoutText"));
+    assertEquals("", results.get(0).get("text"));
+  }
+
+  @Test
   void indexKeyContract() throws IOException, InterruptedException {
     // given
     String note1Id = newNoteWithParagraph("Notebook1", "test");
