@@ -20,6 +20,7 @@ package org.apache.zeppelin.notebook;
 import com.google.gson.JsonArray;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Date;
@@ -83,6 +84,11 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
   private InterpreterResult results;
   // Preserve legacy application metadata when a notebook is read and saved.
   private JsonArray apps;
+  // Preserve the exact explicit-session binding across note cache reloads. The group id alone is
+  // not globally unique across interpreter settings.
+  private String sessionInterpreterGroupId;
+  private String sessionInterpreterSettingName;
+  private String sessionInterpreterGroupLifecycleId;
 
   /************** Transient fields which are not serializabled  into note json **************/
   private transient String intpText;
@@ -252,6 +258,24 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
     return interpreter;
   }
 
+  public String getSessionInterpreterGroupId() {
+    return sessionInterpreterGroupId;
+  }
+
+  public String getSessionInterpreterSettingName() {
+    return sessionInterpreterSettingName;
+  }
+
+  public String getSessionInterpreterGroupLifecycleId() {
+    return sessionInterpreterGroupLifecycleId;
+  }
+
+  void copySessionInterpreterGroupBindingFrom(Paragraph source) {
+    this.sessionInterpreterGroupId = source.sessionInterpreterGroupId;
+    this.sessionInterpreterSettingName = source.sessionInterpreterSettingName;
+    this.sessionInterpreterGroupLifecycleId = source.sessionInterpreterGroupLifecycleId;
+  }
+
   public List<InterpreterCompletion> completion(String buffer, int cursor) {
     setText(buffer);
     try {
@@ -328,11 +352,22 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
    * @return
    */
   public boolean execute(String interpreterGroupId, boolean blocking) {
+    return execute(interpreterGroupId, blocking, null);
+  }
+
+  boolean execute(String interpreterGroupId, boolean blocking,
+                  Runnable beforeExecutionSubmission) {
     try {
       this.interpreterGroupId = interpreterGroupId;
       this.interpreter = getBindedInterpreter();
       InterpreterSetting interpreterSetting = ((ManagedInterpreterGroup)
               interpreter.getInterpreterGroup()).getInterpreterSetting();
+      if (StringUtils.isNotBlank(interpreterGroupId)) {
+        this.sessionInterpreterGroupId = interpreterGroupId;
+        this.sessionInterpreterSettingName = interpreterSetting.getName();
+        this.sessionInterpreterGroupLifecycleId =
+            ((ManagedInterpreterGroup) interpreter.getInterpreterGroup()).getLifecycleId();
+      }
       Map<String, Object> config
               = interpreterSetting.getConfig(interpreter.getClassName());
       mergeConfig(config);
@@ -347,15 +382,18 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
       if (shouldSkipRunParagraph()) {
         LOGGER.info("Skip to run blank paragraph. {}", getId());
         setStatus(Job.Status.FINISHED);
+        runBeforeExecutionSubmission(beforeExecutionSubmission);
         return true;
       }
 
       if (isEnabled()) {
         setAuthenticationInfo(getAuthenticationInfo());
+        runBeforeExecutionSubmission(beforeExecutionSubmission);
         interpreter.getScheduler().submit(this);
        } else {
         LOGGER.info("Skip disabled paragraph. {}", getId());
         setStatus(Job.Status.FINISHED);
+        runBeforeExecutionSubmission(beforeExecutionSubmission);
         return true;
       }
 
@@ -372,12 +410,20 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
       } else {
         return true;
       }
+    } catch (UncheckedIOException e) {
+      throw e;
     } catch (InterpreterNotFoundException e) {
       setInterpreterNotFound(e);
       return false;
     } catch (Throwable e) {
       setUnexpectedException(e);
       return false;
+    }
+  }
+
+  private void runBeforeExecutionSubmission(Runnable beforeExecutionSubmission) {
+    if (beforeExecutionSubmission != null) {
+      beforeExecutionSubmission.run();
     }
   }
 

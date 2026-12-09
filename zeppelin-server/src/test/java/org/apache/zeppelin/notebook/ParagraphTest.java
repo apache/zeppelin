@@ -37,6 +37,7 @@ import org.apache.zeppelin.interpreter.InterpreterSetting;
 import org.apache.zeppelin.interpreter.InterpreterSetting.Status;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.resource.ResourcePool;
+import org.apache.zeppelin.scheduler.Scheduler;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.apache.zeppelin.user.Credentials;
 import org.apache.zeppelin.user.UserCredentials;
@@ -45,8 +46,11 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,12 +65,45 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ParagraphTest extends AbstractInterpreterTest {
+
+  @Test
+  void explicitSessionPersistenceFailurePreventsSchedulerSubmission() throws Exception {
+    Note note = mock(Note.class);
+    Paragraph paragraph = spy(new Paragraph("paragraph-id", note, null));
+    paragraph.setText("%test.echo value");
+    Interpreter interpreter = mock(Interpreter.class);
+    ManagedInterpreterGroup interpreterGroup = mock(ManagedInterpreterGroup.class);
+    InterpreterSetting interpreterSetting = mock(InterpreterSetting.class);
+    Scheduler scheduler = mock(Scheduler.class);
+    doReturn(interpreter).when(paragraph).getBindedInterpreter();
+    when(interpreter.getInterpreterGroup()).thenReturn(interpreterGroup);
+    when(interpreter.getClassName()).thenReturn("test.echo");
+    when(interpreter.getScheduler()).thenReturn(scheduler);
+    when(interpreterGroup.getId()).thenReturn("session-id");
+    when(interpreterGroup.getLifecycleId()).thenReturn("lifecycle-id");
+    when(interpreterGroup.getInterpreterSetting()).thenReturn(interpreterSetting);
+    when(interpreterSetting.getName()).thenReturn("test");
+    when(interpreterSetting.getConfig("test.echo")).thenReturn(Collections.emptyMap());
+    UncheckedIOException failure =
+        new UncheckedIOException(new IOException("binding save failure"));
+
+    assertThrows(UncheckedIOException.class,
+        () -> paragraph.execute("session-id", false, () -> {
+          throw failure;
+        }));
+
+    verify(interpreter, never()).getScheduler();
+    assertEquals("session-id", paragraph.getSessionInterpreterGroupId());
+    assertEquals("test", paragraph.getSessionInterpreterSettingName());
+    assertEquals("lifecycle-id", paragraph.getSessionInterpreterGroupLifecycleId());
+  }
 
   @Test
   void scriptBodyWithReplName() {

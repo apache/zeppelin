@@ -24,6 +24,12 @@ import org.apache.zeppelin.user.AuthenticationInfo;
  */
 public interface NoteEventListener {
   void onNoteRemove(Note note, AuthenticationInfo subject);
+
+  default void onNoteRemove(Note note, AuthenticationInfo subject,
+                            String interpreterGroupId) {
+    onNoteRemove(note, subject);
+  }
+
   void onNoteCreate(Note note, AuthenticationInfo subject);
   void onNoteUpdate(Note note, AuthenticationInfo subject);
 
