@@ -294,8 +294,9 @@ const createScrollSession = (
       endScrollInput();
     } else if (reason === 'wheel-idle') {
       endScrollInput();
-      // A wheel that never moved the viewport did not interrupt following.
-      if (position.follow) resumeFollowing();
+      // No observed movement yet. Let the next content update resume following without
+      // writing over a native wheel scroll that may still be pending.
+      return;
     }
 
     if (position.follow) {
@@ -305,6 +306,7 @@ const createScrollSession = (
       } else {
         writeTop(bottom);
         if (interaction) unread.sync(latest.current, 'baseline');
+        else unread.clear();
       }
       setJumpAvailable(false);
     } else {

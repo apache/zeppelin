@@ -205,11 +205,13 @@ describe('AssistantConversationPanel', () => {
   });
 
   it.each([
-    [0, false],
-    [0, true],
-    [1, false],
-    [1, true]
-  ])('preserves upward wheel input after %i deltas (native scroll already applied: %s)', async (priorDeltas, moved) => {
+    [0, 'before delta'],
+    [0, 'after delta'],
+    [0, 'after idle'],
+    [1, 'before delta'],
+    [1, 'after delta'],
+    [1, 'after idle']
+  ])('preserves upward wheel input after %i deltas (native scroll: %s)', async (priorDeltas, timing) => {
     const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(100);
     const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(300);
     const scrollHeight = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(800);
@@ -235,12 +237,15 @@ describe('AssistantConversationPanel', () => {
         () => new DOMRect(0, 600 - viewport.scrollTop, 300, 100)
       );
 
+      vi.useFakeTimers();
+      const moved = timing === 'before delta';
       fireEvent.wheel(viewport, { deltaY: -100 });
       if (moved) viewport.scrollTop = 600;
       scrollHeight.mockReturnValue(900);
       await act(async () => (priorDeltas ? harness.secondDelta : harness.firstDelta).resolve());
       const answer = priorDeltas ? 'Only revenue A continues' : 'Only revenue A';
       expect(within(viewport).getByText(answer)).toBeTruthy();
+      if (timing === 'after idle') await act(async () => vi.runOnlyPendingTimersAsync());
       expect(viewport.scrollTop).toBe(moved ? 600 : 700);
       if (!moved) {
         viewport.scrollTop = 600;
@@ -249,6 +254,7 @@ describe('AssistantConversationPanel', () => {
       expect(screen.getByRole('button', { name: 'Jump to latest' }).dataset.available).toBe('true');
       expect(viewport.scrollTop).toBe(600);
     } finally {
+      vi.useRealTimers();
       await act(async () => {
         harness.firstDelta.resolve();
         harness.secondDelta.resolve();
@@ -281,7 +287,7 @@ describe('AssistantConversationPanel', () => {
       expect(viewport.scrollTop).toBe(700);
 
       await act(async () => vi.runOnlyPendingTimersAsync());
-      expect(viewport.scrollTop).toBe(800);
+      expect(viewport.scrollTop).toBe(700);
       scrollHeight.mockReturnValue(1000);
       await act(async () => harness.secondDelta.resolve());
       expect(viewport.scrollTop).toBe(900);
