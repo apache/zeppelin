@@ -23,6 +23,7 @@ import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.IOException;
@@ -38,6 +39,20 @@ class ResourceTest {
   void testSerializeDeserialize() throws IOException, ClassNotFoundException {
     ByteBuffer buffer = Resource.serializeObject("hello");
     assertEquals("hello", Resource.deserializeObject(buffer));
+  }
+
+  @Test
+  void testLegacySerializerKeepsNullAbi() throws IOException {
+    assertNull(Resource.serializeObject(null));
+  }
+
+  @Test
+  void testSerializeDeserializeKeepsCustomSerializableAbi()
+      throws IOException, ClassNotFoundException {
+    CustomSerializable value = new CustomSerializable("value");
+    CustomSerializable result =
+        (CustomSerializable) Resource.deserializeObject(Resource.serializeObject(value));
+    assertEquals("value", result.value);
   }
 
   @Test
@@ -103,6 +118,16 @@ class ResourceTest {
 
     private void writeObject(ObjectOutputStream oos) throws IOException {
       throw new IOException("Serialization failed");
+    }
+  }
+
+  private static class CustomSerializable implements Serializable {
+    private static final long serialVersionUID = 1L;
+
+    private final String value;
+
+    private CustomSerializable(String value) {
+      this.value = value;
     }
   }
 
