@@ -130,6 +130,13 @@ public class NotebookService {
                       ServiceContext context,
                       ServiceCallback<Note> callback,
                       NoteProcessor<T> noteProcessor) throws IOException {
+    // A forced reload can replace the live Java incarnation before the processor runs. Reject
+    // callers that cannot read the note before allowing repository I/O or lifecycle mutation.
+    // The check inside the processor remains the final-use authorization check.
+    if (reload && !checkPermission(noteId, Permission.READER, Message.OP.GET_NOTE, context,
+        callback)) {
+      return null;
+    }
     return notebook.processNote(noteId, reload,
       note -> {
         if (note == null) {
@@ -199,15 +206,17 @@ public class NotebookService {
     }
 
     try {
-      String noteId = notebook.createNote(normalizeNotePath(notePath), defaultInterpreterGroup,
-          context.getAutheInfo(), false);
-      // it's an empty note. so add one paragraph
+      String noteId = notebook.createNoteWithInitializer(
+          normalizeNotePath(notePath), defaultInterpreterGroup,
+          context.getAutheInfo(),
+          note -> {
+            if (addingEmptyParagraph) {
+              note.addNewParagraph(context.getAutheInfo());
+            }
+            return null;
+          });
       notebook.processNote(noteId,
         note -> {
-          if (addingEmptyParagraph) {
-            note.addNewParagraph(context.getAutheInfo());
-          }
-          notebook.saveNote(note, context.getAutheInfo());
           callback.onSuccess(note, context);
           return null;
         });
@@ -284,7 +293,7 @@ public class NotebookService {
       throws IOException {
     if (needsReload) {
       try {
-        notebook.reloadAllNotes(context.getAutheInfo());
+        reloadAllNotes(context);
       } catch (IOException e) {
         LOGGER.error("Fail to reload notes from repository", e);
       }
@@ -293,6 +302,23 @@ public class NotebookService {
             noteId -> authorizationService.isReader(noteId, context.getUserAndRoles()));
     callback.onSuccess(notesInfo, context);
     return notesInfo;
+  }
+
+  /**
+   * Reloads global notebook metadata only for a configured notebook administrator.
+   *
+   * <p>Repository-wide reload uses the same administrator boundary as repository management
+   * paths. Authorization completes before repository enumeration because a reload changes live
+   * note registrations.
+   */
+  public void reloadAllNotes(ServiceContext context) throws IOException {
+    Set<String> userAndRoles = context.getUserAndRoles();
+    Set<String> authenticatedRoles = context.getAutheInfo().getRoles();
+    if ((authenticatedRoles == null || !authenticatedRoles.contains("admin"))
+        && !authorizationService.isAdmin(userAndRoles)) {
+      throw new ForbiddenException("Insufficient privileges to reload notebook repositories");
+    }
+    notebook.reloadAllNotes(context.getAutheInfo());
   }
 
   public void renameNote(String noteId,

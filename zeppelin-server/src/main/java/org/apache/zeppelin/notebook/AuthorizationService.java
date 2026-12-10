@@ -49,6 +49,19 @@ public class AuthorizationService {
   // cached note permission info. (noteId --> NoteAuth)
   private Map<String, NoteAuth> notesAuth = new ConcurrentHashMap<>();
 
+  /** Exact in-process authorization registration used by create rollback. */
+  static final class NoteAuthRegistration {
+    private final String noteId;
+    private final NoteAuth noteAuth;
+    private final NoteAuth previousNoteAuth;
+
+    private NoteAuthRegistration(String noteId, NoteAuth noteAuth, NoteAuth previousNoteAuth) {
+      this.noteId = noteId;
+      this.noteAuth = noteAuth;
+      this.previousNoteAuth = previousNoteAuth;
+    }
+  }
+
   @Inject
   public AuthorizationService(NoteManager noteManager, ZeppelinConfiguration zConf,
       ConfigStorage storage) {
@@ -84,9 +97,29 @@ public class AuthorizationService {
    * @param subject
    * @throws IOException
    */
-  public void createNoteAuth(String noteId, AuthenticationInfo subject) {
+  public synchronized void createNoteAuth(String noteId, AuthenticationInfo subject) {
     NoteAuth noteAuth = new NoteAuth(noteId, subject, zConf);
     this.notesAuth.put(noteId, noteAuth);
+  }
+
+  /** Creates and persists one exact authorization registration for a new note. */
+  synchronized NoteAuthRegistration createNoteAuthAndSave(
+      String noteId, AuthenticationInfo subject) throws IOException {
+    NoteAuth previous = notesAuth.get(noteId);
+    NoteAuth noteAuth = new NoteAuth(noteId, subject, zConf);
+    notesAuth.put(noteId, noteAuth);
+    try {
+      saveNoteAuth();
+      return new NoteAuthRegistration(noteId, noteAuth, previous);
+    } catch (IOException | RuntimeException e) {
+      restoreNoteAuth(noteId, noteAuth, previous);
+      try {
+        saveNoteAuth();
+      } catch (IOException | RuntimeException restoreFailure) {
+        e.addSuppressed(restoreFailure);
+      }
+      throw e;
+    }
   }
 
   /**
@@ -98,8 +131,49 @@ public class AuthorizationService {
     configStorage.save(new NotebookAuthorizationInfoSaving(this.notesAuth));
   }
 
-  public void removeNoteAuth(String noteId) {
+  public synchronized void removeNoteAuth(String noteId) {
     this.notesAuth.remove(noteId);
+  }
+
+  /**
+   * Removes and persists an authorization entry only if the exact creation is still current.
+   *
+   * <p>A competing successful create can replace the same note id while an earlier repository
+   * operation is failing. Identity comparison prevents the losing rollback from deleting the
+   * winner's authorization.
+   */
+  synchronized boolean removeNoteAuthAndSaveIfCurrent(NoteAuthRegistration registration)
+      throws IOException {
+    if (notesAuth.get(registration.noteId) != registration.noteAuth) {
+      return false;
+    }
+    restoreNoteAuth(
+        registration.noteId, registration.noteAuth, registration.previousNoteAuth);
+    try {
+      saveNoteAuth();
+      return true;
+    } catch (IOException | RuntimeException e) {
+      if (registration.previousNoteAuth == null) {
+        notesAuth.putIfAbsent(registration.noteId, registration.noteAuth);
+      } else {
+        notesAuth.replace(
+            registration.noteId, registration.previousNoteAuth, registration.noteAuth);
+      }
+      try {
+        saveNoteAuth();
+      } catch (IOException | RuntimeException restoreFailure) {
+        e.addSuppressed(restoreFailure);
+      }
+      throw e;
+    }
+  }
+
+  private void restoreNoteAuth(String noteId, NoteAuth attempted, NoteAuth previous) {
+    if (previous == null) {
+      notesAuth.remove(noteId, attempted);
+    } else {
+      notesAuth.replace(noteId, attempted, previous);
+    }
   }
 
   // skip empty user and remove the white space around user name.
@@ -259,7 +333,7 @@ public class AuthorizationService {
             isAdmin(entities);
   }
 
-  private boolean isAdmin(Set<String> entities) {
+  public boolean isAdmin(Set<String> entities) {
     String adminRole = zConf.getString(ZeppelinConfiguration.ConfVars.ZEPPELIN_OWNER_ROLE);
     if (StringUtils.isBlank(adminRole)) {
       return false;
