@@ -530,7 +530,19 @@ public class NoteManager {
     Lock lock = reload ? incarnationLock.writeLock() : incarnationLock.readLock();
     ReentrantReadWriteLock.ReadLock treeLifecycleLock = null;
     ReentrantReadWriteLock.ReadLock lifecycleLock = null;
-    lock.lock();
+    if (!reload && incarnationLock.getReadLockCount() > 0
+        && !incarnationLock.isWriteLocked()) {
+      // ReadLock.tryLock deliberately ignores the fair queue. A blocking paragraph run already
+      // holds this incarnation stable, so its scheduler/status callback must be able to join that
+      // read generation even when a reload writer is queued behind the run. Otherwise the runner
+      // waits for the callback, the callback waits for the writer, and the writer waits for the
+      // runner. If the generation is not already read-locked, preserve normal fair ordering.
+      if (!lock.tryLock()) {
+        lock.lock();
+      }
+    } else {
+      lock.lock();
+    }
     if (reload) {
       treeLifecycleLock = noteTreeLifecycleLock.readLock();
       treeLifecycleLock.lock();

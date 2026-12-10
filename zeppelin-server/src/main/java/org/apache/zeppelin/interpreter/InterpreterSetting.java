@@ -64,6 +64,8 @@ import java.util.Map.Entry;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
 
@@ -129,6 +131,8 @@ public class InterpreterSetting {
 
   private final transient ReentrantReadWriteLock.ReadLock interpreterGroupReadLock;
   private final transient ReentrantReadWriteLock.WriteLock interpreterGroupWriteLock;
+  private final transient Condition interpreterSettingCloseCompleted;
+  private transient boolean closingInterpreterGroups;
 
   private transient AngularObjectRegistryListener angularObjectRegistryListener;
   private transient RemoteInterpreterProcessListener remoteInterpreterProcessListener;
@@ -258,6 +262,7 @@ public class InterpreterSetting {
     this.id = generateId();
     interpreterGroupReadLock = lock.readLock();
     interpreterGroupWriteLock = lock.writeLock();
+    interpreterSettingCloseCompleted = interpreterGroupWriteLock.newCondition();
   }
 
   void postProcessing() {
@@ -443,6 +448,9 @@ public class InterpreterSetting {
     String groupId = getInterpreterGroupId(executionContext);
     try {
       interpreterGroupWriteLock.lock();
+      while (closingInterpreterGroups) {
+        interpreterSettingCloseCompleted.awaitUninterruptibly();
+      }
       if (!interpreterGroups.containsKey(groupId)) {
         LOGGER.info("Create InterpreterGroup with groupId: {} for {}",
             groupId, executionContext);
@@ -459,6 +467,19 @@ public class InterpreterSetting {
     try {
       interpreterGroupWriteLock.lock();
       this.interpreterGroups.remove(groupId);
+    } finally {
+      interpreterGroupWriteLock.unlock();
+    }
+  }
+
+  void removeInterpreterGroup(String groupId, ManagedInterpreterGroup expectedGroup) {
+    try {
+      interpreterGroupWriteLock.lock();
+      // ManagedInterpreterGroup equality is not an incarnation boundary. Compare by identity so
+      // a delayed retire cannot remove a replacement group that reused the deterministic id.
+      if (this.interpreterGroups.get(groupId) == expectedGroup) {
+        this.interpreterGroups.remove(groupId);
+      }
     } finally {
       interpreterGroupWriteLock.unlock();
     }
@@ -495,8 +516,7 @@ public class InterpreterSetting {
       if (currentGroup == null || currentGroup != expectedGroup) {
         return false;
       }
-      operation.run(currentGroup);
-      return true;
+      return currentGroup.runIfActive(operation);
     } finally {
       interpreterGroupReadLock.unlock();
     }
@@ -541,19 +561,18 @@ public class InterpreterSetting {
   }
 
   public void closeInterpreters(ExecutionContext executionContext) {
-    interpreterGroupWriteLock.lock();
+    ManagedInterpreterGroup interpreterGroup;
+    interpreterGroupReadLock.lock();
     try {
-      ManagedInterpreterGroup interpreterGroup =
-          interpreterGroups.get(getInterpreterGroupId(executionContext));
-      if (interpreterGroup != null) {
-        String sessionId = getInterpreterSessionId(executionContext);
-        interpreterGroup.close(sessionId);
-        if (interpreterGroup.isEmpty()) {
-          interpreterGroups.remove(interpreterGroup.getId());
-        }
-      }
+      interpreterGroup = interpreterGroups.get(getInterpreterGroupId(executionContext));
     } finally {
-      interpreterGroupWriteLock.unlock();
+      interpreterGroupReadLock.unlock();
+    }
+    if (interpreterGroup != null) {
+      // ManagedInterpreterGroup.close takes the group monitor while retiring the group from this
+      // setting. Never hold the setting lock across that call: idle cleanup takes the same two
+      // locks in the opposite order.
+      interpreterGroup.close(getInterpreterSessionId(executionContext));
     }
   }
 
@@ -561,26 +580,48 @@ public class InterpreterSetting {
     List<ManagedInterpreterGroup> groupsToClose;
     interpreterGroupWriteLock.lock();
     try {
+      while (closingInterpreterGroups) {
+        interpreterSettingCloseCompleted.awaitUninterruptibly();
+      }
+      closingInterpreterGroups = true;
       LOGGER.info("Close InterpreterSetting: {}", name);
       groupsToClose = new ArrayList<>(interpreterGroups.values());
-      interpreterGroups.clear();
     } finally {
       interpreterGroupWriteLock.unlock();
     }
+    AtomicReference<Throwable> closeFailure = new AtomicReference<>();
     List<Thread> closeThreads = groupsToClose.stream()
               .map(g -> new Thread(g::close, name + "-close"))
               .peek(t -> t.setUncaughtExceptionHandler((th, e) ->
-                      LOGGER.error("InterpreterSetting close error", e)))
+                  closeFailure.compareAndSet(null, e)))
               .peek(Thread::start)
               .collect(Collectors.toList());
-    for (Thread t : closeThreads) {
-      try {
-        t.join();
-      } catch (InterruptedException e) {
-        LOGGER.error("Can't wait InterpreterSetting close threads", e);
-        Thread.currentThread().interrupt();
-        break;
+    boolean interrupted = false;
+    try {
+      for (Thread t : closeThreads) {
+        while (t.isAlive()) {
+          try {
+            t.join();
+          } catch (InterruptedException e) {
+            interrupted = true;
+          }
+        }
       }
+    } finally {
+      interpreterGroupWriteLock.lock();
+      try {
+        closingInterpreterGroups = false;
+        interpreterSettingCloseCompleted.signalAll();
+      } finally {
+        interpreterGroupWriteLock.unlock();
+      }
+    }
+    if (interrupted) {
+      Thread.currentThread().interrupt();
+    }
+    if (closeFailure.get() != null) {
+      throw new IllegalStateException("Failed to close interpreter setting: " + name,
+          closeFailure.get());
     }
   }
 
@@ -904,10 +945,19 @@ public class InterpreterSetting {
   }
 
   List<Interpreter> getOrCreateSession(ExecutionContext executionContext) {
-    ManagedInterpreterGroup interpreterGroup = getOrCreateInterpreterGroup(executionContext);
-    Preconditions.checkNotNull(interpreterGroup, "No InterpreterGroup existed for {}", executionContext);
     String sessionId = getInterpreterSessionId(executionContext);
-    return interpreterGroup.getOrCreateSession(executionContext.getUser(), sessionId);
+    while (true) {
+      ManagedInterpreterGroup interpreterGroup = getOrCreateInterpreterGroup(executionContext);
+      Preconditions.checkNotNull(interpreterGroup,
+          "No InterpreterGroup existed for {}", executionContext);
+      try {
+        return interpreterGroup.getOrCreateSession(executionContext.getUser(), sessionId);
+      } catch (ManagedInterpreterGroup.RetiredInterpreterGroupException e) {
+        // Keep the deterministic group id tombstoned until the old process and callbacks have
+        // stopped. Only then may a fresh incarnation reuse it.
+        interpreterGroup.awaitRetirement();
+      }
+    }
   }
 
   public Interpreter getDefaultInterpreter(String user, String noteId) {

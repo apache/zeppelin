@@ -54,6 +54,8 @@ import org.apache.zeppelin.common.Message.OP;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.display.AngularObject;
 import org.apache.zeppelin.display.AngularObjectRegistryListener;
+import org.apache.zeppelin.interpreter.Interpreter;
+import org.apache.zeppelin.interpreter.InterpreterFactory;
 import org.apache.zeppelin.interpreter.InterpreterSetting;
 import org.apache.zeppelin.interpreter.InterpreterSettingManager;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
@@ -134,6 +136,8 @@ class NotebookServerAngularObjectTest {
     paragraph = mock(Paragraph.class, RETURNS_DEEP_STUBS);
     when(note.getParagraph(PARAGRAPH)).thenReturn(paragraph);
     when(paragraph.getBindedInterpreter().getInterpreterGroup()).thenReturn(group);
+    when(paragraph.getBindedInterpreterForUser(WRITER).getInterpreterGroup()).thenReturn(group);
+    when(paragraph.getBindedInterpreterForUser(READER).getInterpreterGroup()).thenReturn(group);
     notebook = mock(Notebook.class);
     when(notebook.processNote(eq(NOTE), any())).thenAnswer(
         call -> call.getArgument(1, NoteProcessor.class).process(currentNote));
@@ -457,16 +461,58 @@ class NotebookServerAngularObjectTest {
 
   @Test
   void personalizedBindUsesTheAuthenticatedUsersParagraph() throws Exception {
-    Paragraph userParagraph = mock(Paragraph.class, RETURNS_DEEP_STUBS);
+    InterpreterFactory interpreterFactory = mock(InterpreterFactory.class);
+    Interpreter callerInterpreter = mock(Interpreter.class);
+    when(note.getInterpreterFactory()).thenReturn(interpreterFactory);
+    when(note.getExecutionContext()).thenAnswer(call ->
+        new org.apache.zeppelin.interpreter.ExecutionContext(null, NOTE, "test"));
+    when(interpreterFactory.getInterpreter(eq("test"), any())).thenReturn(callerInterpreter);
+    when(callerInterpreter.getInterpreterGroup()).thenReturn(group);
+    Paragraph masterParagraph = new Paragraph(PARAGRAPH, note, null);
+    masterParagraph.setText("%test explicit interpreter");
     when(note.isPersonalizedMode()).thenReturn(true);
-    when(paragraph.getUserParagraph(WRITER)).thenReturn(userParagraph);
-    when(userParagraph.getBindedInterpreter().getInterpreterGroup()).thenReturn(group);
+    when(note.getParagraph(PARAGRAPH)).thenReturn(masterParagraph);
 
     send(OP.ANGULAR_OBJECT_CLIENT_BIND, WRITER, PARAGRAPH, "personalized");
 
-    verify(paragraph).getUserParagraph(WRITER);
+    ArgumentCaptor<org.apache.zeppelin.interpreter.ExecutionContext> context =
+        ArgumentCaptor.forClass(org.apache.zeppelin.interpreter.ExecutionContext.class);
+    verify(interpreterFactory).getInterpreter(eq("test"), context.capture());
+    assertEquals(WRITER, context.getValue().getUser());
+    assertNull(context.getValue().getInterpreterGroupId());
     assertEquals("personalized", registry.get(NAME, NOTE, PARAGRAPH).get());
     verify(socket, never()).send(anyString());
+  }
+
+  @Test
+  void bindAndUnbindUseTheAuthenticatedUsersInterpreterGroup() throws Exception {
+    ManagedInterpreterGroup callerGroup = mock(ManagedInterpreterGroup.class);
+    RemoteAngularObjectRegistry callerRegistry =
+        new RemoteAngularObjectRegistry("caller-group", null, callerGroup);
+    when(callerGroup.getId()).thenReturn("caller-group");
+    when(callerGroup.getInterpreterSetting()).thenReturn(setting);
+    when(callerGroup.getAngularObjectRegistry()).thenReturn(callerRegistry);
+    when(callerGroup.getRemoteInterpreterProcess()).thenReturn(process);
+    when(paragraph.getBindedInterpreterForUser(WRITER).getInterpreterGroup())
+        .thenReturn(callerGroup);
+    when(setting.runIfUserAuthorized(any(), eq(callerGroup), any())).thenAnswer(call -> {
+      InterpreterSetting.AuthorizedInterpreterGroupOperation operation = call.getArgument(2);
+      operation.run(callerGroup);
+      return true;
+    });
+    clearInvocations(paragraph);
+
+    send(OP.ANGULAR_OBJECT_CLIENT_BIND, WRITER, PARAGRAPH, "caller-value");
+
+    assertEquals("caller-value", callerRegistry.get(NAME, NOTE, PARAGRAPH).get());
+    assertNull(registry.get(NAME, NOTE, PARAGRAPH));
+    verify(paragraph).getBindedInterpreterForUser(WRITER);
+    verify(paragraph, never()).getBindedInterpreter();
+
+    send(OP.ANGULAR_OBJECT_CLIENT_UNBIND, WRITER, PARAGRAPH, null);
+
+    assertNull(callerRegistry.get(NAME, NOTE, PARAGRAPH));
+    verify(paragraph, times(2)).getBindedInterpreterForUser(WRITER);
   }
 
   @Test
