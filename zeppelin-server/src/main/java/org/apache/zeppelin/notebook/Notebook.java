@@ -738,6 +738,9 @@ public class Notebook {
    */
   public void reloadAllNotes(AuthenticationInfo subject) throws IOException {
     this.noteManager.reloadNotes();
+    for (String noteId : this.noteManager.getNotesInfo().keySet()) {
+      authorizationService.createNoteAuthIfAbsent(noteId);
+    }
 
     if (notebookRepo instanceof NotebookRepoSync) {
       NotebookRepoSync mainRepo = (NotebookRepoSync) notebookRepo;

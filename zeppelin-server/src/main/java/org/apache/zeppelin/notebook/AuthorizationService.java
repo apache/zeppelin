@@ -92,9 +92,7 @@ public class AuthorizationService {
 
       // initialize NoteAuth for the notes without permission set explicitly.
       for (String noteId : noteManager.getNotesInfo().keySet()) {
-        if (!notesAuth.containsKey(noteId)) {
-          notesAuth.put(noteId, new NoteAuth(noteId, zConf));
-        }
+        createNoteAuthIfAbsent(noteId);
       }
     } catch (IOException e) {
       throw new RuntimeException("Fail to create ConfigStorage", e);
@@ -114,6 +112,20 @@ public class AuthorizationService {
     try {
       NoteAuth noteAuth = new NoteAuth(noteId, subject, zConf);
       this.notesAuth.put(noteId, noteAuth);
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /**
+   * Initialize the default authorization record for a note discovered in the repository.
+   * Existing records are preserved.
+   */
+  public void createNoteAuthIfAbsent(String noteId) {
+    Lock lock = noteAuthorizationLock(noteId).writeLock();
+    lock.lock();
+    try {
+      notesAuth.computeIfAbsent(noteId, id -> new NoteAuth(id, zConf));
     } finally {
       lock.unlock();
     }
@@ -379,20 +391,18 @@ public class AuthorizationService {
   }
 
   /**
-   * Run a note read while its authorization record cannot be changed or removed. A missing
-   * authorization record is denied when authentication is enabled; an explicit record with empty
-   * ACLs retains Zeppelin's public-note semantics.
+   * Run a note read while its authorization record cannot be changed or removed. This uses the
+   * same reader check as regular WebSocket note reads. A missing authorization record is denied;
+   * an explicit record with empty ACLs retains Zeppelin's public-note semantics.
    */
   public boolean runIfReadPermission(Set<String> userAndRoles, String noteId,
       AuthorizedReadOperation operation) throws IOException {
     Lock lock = noteAuthorizationLock(noteId).readLock();
     lock.lock();
     try {
-      if (!zConf.isAnonymousAllowed()) {
-        NoteAuth noteAuth = notesAuth.get(noteId);
-        if (noteAuth == null || userAndRoles == null || !isReader(noteAuth, userAndRoles)) {
-          return false;
-        }
+      NoteAuth noteAuth = notesAuth.get(noteId);
+      if (noteAuth == null || userAndRoles == null || !isReader(noteAuth, userAndRoles)) {
+        return false;
       }
       operation.run();
       return true;

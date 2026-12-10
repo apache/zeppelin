@@ -17,6 +17,7 @@
 package org.apache.zeppelin.socket;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -61,7 +62,7 @@ class NotebookServerAnonymousConvertTest {
   }
 
   @Test
-  void anonymousModePreservesTheExistingReadPolicy() throws Exception {
+  void anonymousModeUsesTheRegularWebSocketReadPolicy() throws Exception {
     Notebook notebook = zepServer.getService(Notebook.class);
     AuthorizationService authorization = zepServer.getService(AuthorizationService.class);
     NotebookServer server = zepServer.getService(NotebookServer.class);
@@ -93,7 +94,18 @@ class NotebookServerAnonymousConvertTest {
 
       ArgumentCaptor<String> response = ArgumentCaptor.forClass(String.class);
       verify(socket, times(1)).send(response.capture());
-      Message converted = server.deserializeMessage(response.getValue());
+      Message denied = server.deserializeMessage(response.getValue());
+      assertEquals(OP.AUTH_INFO, denied.op);
+      assertFalse(response.getValue().contains(SOURCE_MARKER));
+
+      authorization.clearPermission(noteId);
+      NotebookSocket publicSocket = mock(NotebookSocket.class);
+      when(publicSocket.getUser()).thenReturn(REQUESTER);
+      server.onMessage(publicSocket, request.toJson());
+
+      ArgumentCaptor<String> publicResponse = ArgumentCaptor.forClass(String.class);
+      verify(publicSocket, times(1)).send(publicResponse.capture());
+      Message converted = server.deserializeMessage(publicResponse.getValue());
       assertEquals(OP.CONVERTED_NOTE_NBFORMAT, converted.op);
       assertEquals("anonymous-note", converted.get("noteName"));
       assertTrue(converted.get("nbformat").toString().contains(SOURCE_MARKER));
