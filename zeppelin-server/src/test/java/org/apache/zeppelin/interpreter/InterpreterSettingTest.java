@@ -20,6 +20,7 @@ package org.apache.zeppelin.interpreter;
 import com.google.common.collect.Lists;
 import org.apache.zeppelin.dep.Dependency;
 import org.apache.zeppelin.dep.DependencyResolver;
+import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterRunningProcess;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -617,6 +619,71 @@ class InterpreterSettingTest extends AbstractInterpreterTest{
 
     group.closeAfterInterpreterProcessUnregistered();
 
+    assertNull(interpreterSetting.getInterpreterGroup("user1", note1Id));
+    assertNull(group.getRemoteInterpreterProcess());
+    verify(process, never()).stop();
+    verify(process).close();
+  }
+
+  @Test
+  void finalRetirementWaitsForAsynchronousProcessTermination() throws Exception {
+    InterpreterSetting interpreterSetting = spy(createSharedEchoSetting());
+    RemoteInterpreterProcess process = mock(RemoteInterpreterProcess.class);
+    CountDownLatch terminationWaitEntered = new CountDownLatch(1);
+    CountDownLatch releaseTermination = new CountDownLatch(1);
+    when(process.waitForTermination(anyLong())).thenAnswer(invocation -> {
+      terminationWaitEntered.countDown();
+      assertTrue(releaseTermination.await(5, TimeUnit.SECONDS));
+      return true;
+    });
+    doReturn(process).when(interpreterSetting)
+        .createInterpreterProcess(anyString(), anyString(), any(Properties.class));
+    ManagedInterpreterGroup group = (ManagedInterpreterGroup) interpreterSetting
+        .getDefaultInterpreter("user1", note1Id).getInterpreterGroup();
+    assertSame(process, group.getOrCreateInterpreterProcess("user1", new Properties()));
+
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread closer = closeSession(
+        interpreterSetting, "user1", "async-process-closer", failure);
+    assertTrue(terminationWaitEntered.await(5, TimeUnit.SECONDS));
+    assertSame(group, interpreterSetting.getInterpreterGroup("user1", note1Id));
+    assertTrue(group.isRetired());
+
+    releaseTermination.countDown();
+    closer.join(TimeUnit.SECONDS.toMillis(5));
+    assertFalse(closer.isAlive());
+    assertNull(failure.get());
+    assertNull(interpreterSetting.getInterpreterGroup("user1", note1Id));
+    verify(process).stop();
+  }
+
+  @Test
+  void unregisterDuringExternalProcessRetirementPreventsReuse() throws Exception {
+    InterpreterSetting interpreterSetting = spy(createSharedEchoSetting());
+    RemoteInterpreterRunningProcess process = mock(RemoteInterpreterRunningProcess.class);
+    CountDownLatch reuseCheckEntered = new CountDownLatch(1);
+    CountDownLatch releaseReuseCheck = new CountDownLatch(1);
+    when(process.isStopManagedExternally()).thenAnswer(invocation -> {
+      reuseCheckEntered.countDown();
+      assertTrue(releaseReuseCheck.await(5, TimeUnit.SECONDS));
+      return true;
+    });
+    doReturn(process).when(interpreterSetting)
+        .createInterpreterProcess(anyString(), anyString(), any(Properties.class));
+    ManagedInterpreterGroup group = (ManagedInterpreterGroup) interpreterSetting
+        .getDefaultInterpreter("user1", note1Id).getInterpreterGroup();
+    assertSame(process, group.getOrCreateInterpreterProcess("user1", new Properties()));
+
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread closer = closeSession(
+        interpreterSetting, "user1", "external-process-closer", failure);
+    assertTrue(reuseCheckEntered.await(5, TimeUnit.SECONDS));
+    group.closeAfterInterpreterProcessUnregistered();
+    releaseReuseCheck.countDown();
+
+    closer.join(TimeUnit.SECONDS.toMillis(5));
+    assertFalse(closer.isAlive());
+    assertNull(failure.get());
     assertNull(interpreterSetting.getInterpreterGroup("user1", note1Id));
     assertNull(group.getRemoteInterpreterProcess());
     verify(process, never()).stop();

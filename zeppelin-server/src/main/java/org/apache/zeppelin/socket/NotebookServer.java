@@ -2211,32 +2211,51 @@ public class NotebookServer implements AngularObjectRegistryListener,
           LOGGER.info("Job {} starts to RUNNING", p.getId());
         }
 
-        try {
-          String noteId = p.getNote().getId();
-          getNotebook().processNote(noteId,
-              note -> {
-                if (note == null) {
-                  LOGGER.warn("Note {} doesn't existed.", noteId);
-                  return null;
-                } else {
-                  getNotebook().saveNote(p.getNote(), p.getAuthenticationInfo());
-                }
-                return null;
-              });
-        } catch (IOException e) {
-          LOGGER.error(e.toString(), e);
-        }
       }
 
-      p.setStatusToUserParagraph(p.getStatus());
-      broadcastParagraph(p.getNote(), p, MSG_ID_NOT_DEFINED);
       try {
-        broadcastUpdateNoteJobInfo(p.getNote(), System.currentTimeMillis() - 5000);
+        Note jobNote = p.getNote();
+        String noteId = jobNote.getId();
+        boolean accepted = getNotebook().processNoteFromJobCallback(noteId, jobNote, note -> {
+          Paragraph currentParagraph = note == null ? null : note.getParagraph(p.getId());
+          boolean currentPersonalizedParagraph = currentParagraph != null
+              && currentParagraph.getUserParagraphMap().values().stream()
+                  .anyMatch(userParagraph -> userParagraph == p);
+          if (currentParagraph != p && !currentPersonalizedParagraph) {
+            LOGGER.warn("Ignore status callback for stale note or paragraph: {}/{}", noteId,
+                p.getId());
+            return false;
+          }
+          if (p.isTerminated() || after == Status.RUNNING) {
+            getNotebook().saveNote(note, p.getAuthenticationInfo());
+          }
+          p.setStatusToUserParagraph(p.getStatus());
+          // NotebookSocket.send only enqueues an asynchronous frame. Keep that bounded enqueue
+          // inside the exact note generation so a replacement cannot receive this paragraph.
+          broadcastParagraph(note, p, MSG_ID_NOT_DEFINED);
+          return true;
+        });
+        if (accepted) {
+          // A status listener can run while the paragraph runner still holds this note generation.
+          // Dispatch the all-note job-manager scan without joining it, so a scan blocked on another
+          // note cannot keep this callback or its runner in a cross-note lifecycle cycle.
+          broadcastUpdateNoteJobInfoAsync(jobNote);
+        }
       } catch (IOException e) {
-        LOGGER.error("can not broadcast for job manager", e);
+        LOGGER.error(e.toString(), e);
       }
     }
 
+  }
+
+  void broadcastUpdateNoteJobInfoAsync(Note note) {
+    executorService.submit(() -> {
+      try {
+        broadcastUpdateNoteJobInfo(note, System.currentTimeMillis() - 5000);
+      } catch (IOException e) {
+        LOGGER.error("can not broadcast for job manager", e);
+      }
+    });
   }
 
   @Override

@@ -39,6 +39,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -303,6 +304,67 @@ class NoteManagerTest {
       reload.get(5, TimeUnit.SECONDS);
     } finally {
       releaseMutation.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void onlyJobCallbacksCanJoinAReadGenerationAheadOfQueuedReload() throws Exception {
+    Note note = createNote("/prod/callback-fairness");
+    noteManager.saveNote(note);
+    CountDownLatch initialReadEntered = new CountDownLatch(1);
+    CountDownLatch releaseInitialRead = new CountDownLatch(1);
+    AtomicReference<Thread> reloadThread = new AtomicReference<>();
+    List<String> completionOrder = Collections.synchronizedList(new ArrayList<>());
+    ExecutorService executor = Executors.newFixedThreadPool(4);
+    try {
+      Future<?> initialRead = executor.submit(() -> noteManager.processNote(note.getId(), n -> {
+        initialReadEntered.countDown();
+        try {
+          assertTrue(releaseInitialRead.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException(e);
+        }
+        return null;
+      }));
+      assertTrue(initialReadEntered.await(5, TimeUnit.SECONDS));
+
+      Future<?> reload = executor.submit(() -> {
+        reloadThread.set(Thread.currentThread());
+        noteManager.processNote(note.getId(), true, reloaded -> {
+          completionOrder.add("reload");
+          return null;
+        });
+        return null;
+      });
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while ((reloadThread.get() == null
+          || reloadThread.get().getState() != Thread.State.WAITING)
+          && System.nanoTime() < deadline) {
+        Thread.onSpinWait();
+      }
+      assertNotNull(reloadThread.get());
+      assertEquals(Thread.State.WAITING, reloadThread.get().getState());
+
+      Future<?> ordinaryRead = executor.submit(() -> noteManager.processNote(note.getId(), n -> {
+        completionOrder.add("ordinary");
+        return null;
+      }));
+      Future<?> callback = executor.submit(
+          () -> noteManager.processNoteFromJobCallback(note.getId(), note, n -> null));
+
+      callback.get(5, TimeUnit.SECONDS);
+      assertThrows(TimeoutException.class,
+          () -> ordinaryRead.get(100, TimeUnit.MILLISECONDS));
+
+      releaseInitialRead.countDown();
+      initialRead.get(5, TimeUnit.SECONDS);
+      reload.get(5, TimeUnit.SECONDS);
+      ordinaryRead.get(5, TimeUnit.SECONDS);
+      assertEquals(List.of("reload", "ordinary"), completionOrder);
+    } finally {
+      releaseInitialRead.countDown();
       executor.shutdownNow();
     }
   }

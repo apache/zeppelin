@@ -224,7 +224,7 @@ class NotebookServiceTest {
     CountDownLatch statusRead = new CountDownLatch(1);
     Thread statusReader = new Thread(() -> {
       try {
-        notebook.processNote(noteId, currentNote -> {
+        notebook.processNoteFromJobCallback(noteId, note, currentNote -> {
           statusRead.countDown();
           return null;
         });

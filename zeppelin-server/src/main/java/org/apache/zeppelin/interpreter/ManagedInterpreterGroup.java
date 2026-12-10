@@ -22,6 +22,7 @@ import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.interpreter.lifecycle.IdleInterpreterReclaimer;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterRunningProcess;
+import org.apache.zeppelin.interpreter.remote.RemoteInterpreterServer;
 import org.apache.zeppelin.scheduler.Job;
 import org.apache.zeppelin.scheduler.Scheduler;
 import org.apache.zeppelin.scheduler.SchedulerFactory;
@@ -271,23 +272,21 @@ public class ManagedInterpreterGroup extends InterpreterGroup {
       }
       if (processToStop != null) {
         if (processToStop instanceof RemoteInterpreterRunningProcess
-            && ((RemoteInterpreterRunningProcess) processToStop).isStopManagedExternally()
-            && reuseExternallyManagedProcess()) {
-          // Ordinary existing-process mode deliberately leaves the process alive. Reuse this exact
-          // group/process incarnation after every old session close has drained; endpoint
-          // reachability is not proof of process identity or termination.
-          synchronized (interpreterProcessCreationLock) {
-            remoteInterpreterProcess = processToStop;
-          }
-          synchronized (this) {
-            retired = false;
-            retirementComplete = true;
-            notifyAll();
-          }
-          return;
-        }
-        if (processToStop instanceof RemoteInterpreterRunningProcess
             && ((RemoteInterpreterRunningProcess) processToStop).isStopManagedExternally()) {
+          // Make the reuse decision and active transition atomic with unregister. If unregister
+          // wins, it sets detachExternallyManagedProcess while holding this monitor and this exact
+          // process wrapper is retired instead of being made active again.
+          synchronized (interpreterProcessCreationLock) {
+            synchronized (this) {
+              if (!detachExternallyManagedProcess) {
+                remoteInterpreterProcess = processToStop;
+                retired = false;
+                retirementComplete = true;
+                notifyAll();
+                return;
+              }
+            }
+          }
           // The process either initiated unregister or a full setting close deliberately detached
           // from it. Close the server-side client and retire this exact wrapper; the process is
           // externally owned and must not be reused after announcing unregister.
@@ -304,10 +303,11 @@ public class ManagedInterpreterGroup extends InterpreterGroup {
               }
             }
           }
-          if (processToStop.isRunning() || processToStop.isAlive()) {
+          if (!processToStop.waitForTermination(
+              RemoteInterpreterServer.DEFAULT_SHUTDOWN_TIMEOUT + 500L)) {
             throw new IllegalStateException(
                 "Interpreter process did not stop for group: " + id);
-            }
+          }
         }
         try {
           interpreterSetting.getRecoveryStorage().onInterpreterClientStop(processToStop);
@@ -342,7 +342,7 @@ public class ManagedInterpreterGroup extends InterpreterGroup {
     notifyAll();
   }
 
-  synchronized boolean isRetired() {
+  public synchronized boolean isRetired() {
     return retired;
   }
 
@@ -359,10 +359,6 @@ public class ManagedInterpreterGroup extends InterpreterGroup {
     if (closeActiveGroup) {
       close();
     }
-  }
-
-  private synchronized boolean reuseExternallyManagedProcess() {
-    return !detachExternallyManagedProcess;
   }
 
   synchronized void awaitRetirement() {
