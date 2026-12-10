@@ -51,4 +51,13 @@ export class NotebookService extends BaseRest {
   capabilities() {
     return this.http.get<NotebookCapabilities>(this.restUrl`/notebook/capabilities`);
   }
+
+  createTerminalAuthorizationProof(noteId: string, paragraphId: string, challenge: string) {
+    const encodedNoteId = encodeURIComponent(noteId);
+    const encodedParagraphId = encodeURIComponent(paragraphId);
+    return this.http.post<string>(
+      this.restUrl`/notebook/${encodedNoteId}/paragraph/${encodedParagraphId}/terminal-auth`,
+      { challenge }
+    );
+  }
 }

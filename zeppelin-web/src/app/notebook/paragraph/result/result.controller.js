@@ -159,6 +159,154 @@ function ResultCtrl($scope, $rootScope, $route, $window, $routeParams, $location
   const textResultQueueForAppend = [];
 
   const retryRenderElements = {};
+
+  let terminalAuthorizationStates = [];
+  let terminalAuthorizationDestroyed = false;
+
+  function parseTerminalAuthorizationRequest(data) {
+    if (!data || typeof data !== 'object' ||
+        data.type !== 'ZEPPELIN_TERMINAL_AUTH_REQUEST' ||
+        typeof data.noteId !== 'string' || data.noteId.length === 0 ||
+        typeof data.paragraphId !== 'string' || data.paragraphId.length === 0 ||
+        typeof data.challenge !== 'string' || data.challenge.length === 0) {
+      return null;
+    }
+    return data;
+  }
+
+  function getTerminalIframeUrl(iframe) {
+    try {
+      return new $window.URL(iframe.src);
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function requestMatchesUrl(request, iframeUrl) {
+    const fragment = new $window.URLSearchParams(iframeUrl.hash.replace(/^#/, ''));
+    return fragment.get('noteId') === request.noteId &&
+      fragment.get('paragraphId') === request.paragraphId &&
+      fragment.get('challenge') === request.challenge;
+  }
+
+  function findTerminalIframe(source) {
+    if (!paragraph || !$scope.id) {
+      return null;
+    }
+    const resultContainer = $window.document.getElementById(`p${$scope.id}_angular`);
+    if (!resultContainer) {
+      return null;
+    }
+    const iframes = resultContainer.querySelectorAll('iframe[data-zeppelin-terminal="true"]');
+    for (let i = 0; i < iframes.length; i++) {
+      if (iframes[i].contentWindow === source) {
+        return iframes[i];
+      }
+    }
+    return null;
+  }
+
+  function findTerminalAuthorizationState(source) {
+    for (let i = 0; i < terminalAuthorizationStates.length; i++) {
+      if (terminalAuthorizationStates[i].source === source) {
+        return terminalAuthorizationStates[i];
+      }
+    }
+    return null;
+  }
+
+  function isCurrentTerminalAuthorizationState(state) {
+    const currentNoteId = $route.current.pathParams.noteId;
+    if (terminalAuthorizationDestroyed || findTerminalAuthorizationState(state.source) !== state ||
+        state.iframe.contentWindow !== state.source || !paragraph ||
+        state.request.noteId !== currentNoteId ||
+        state.request.paragraphId !== paragraph.id) {
+      return false;
+    }
+    const resultContainer = $window.document.getElementById(`p${$scope.id}_angular`);
+    const iframeUrl = getTerminalIframeUrl(state.iframe);
+    return !!resultContainer && resultContainer.contains(state.iframe) && !!iframeUrl &&
+      iframeUrl.origin === state.origin && requestMatchesUrl(state.request, iframeUrl);
+  }
+
+  function postTerminalAuthorizationProof(state) {
+    if (!state.proof || !isCurrentTerminalAuthorizationState(state)) {
+      return;
+    }
+    state.source.postMessage({
+      type: 'ZEPPELIN_TERMINAL_AUTH_RESPONSE',
+      noteId: state.request.noteId,
+      paragraphId: state.request.paragraphId,
+      challenge: state.request.challenge,
+      proof: state.proof,
+    }, state.origin);
+  }
+
+  function handleTerminalAuthorizationRequest(event) {
+    if (terminalAuthorizationDestroyed || !event.source) {
+      return;
+    }
+    const request = parseTerminalAuthorizationRequest(event.data);
+    const currentNoteId = $route.current.pathParams.noteId;
+    if (!request || !paragraph || request.noteId !== currentNoteId ||
+        request.paragraphId !== paragraph.id) {
+      return;
+    }
+    const iframe = findTerminalIframe(event.source);
+    const iframeUrl = iframe && getTerminalIframeUrl(iframe);
+    if (!iframe || !iframeUrl || event.origin !== iframeUrl.origin ||
+        !requestMatchesUrl(request, iframeUrl) || event.source !== iframe.contentWindow) {
+      return;
+    }
+
+    const key = `${request.noteId}\u0000${request.paragraphId}\u0000${request.challenge}`;
+    const existingState = findTerminalAuthorizationState(event.source);
+    if (existingState && existingState.key === key) {
+      postTerminalAuthorizationProof(existingState);
+      return;
+    }
+
+    terminalAuthorizationStates = terminalAuthorizationStates.filter((state) => {
+      return state.source !== event.source;
+    });
+    const state = {
+      key: key,
+      iframe: iframe,
+      source: iframe.contentWindow,
+      origin: event.origin,
+      request: request,
+      proof: null,
+    };
+    terminalAuthorizationStates.push(state);
+
+    const noteId = encodeURIComponent(request.noteId);
+    const paragraphId = encodeURIComponent(request.paragraphId);
+    $http.post(baseUrlSrv.getRestApiBase() + '/notebook/' + noteId +
+      '/paragraph/' + paragraphId + '/terminal-auth', {challenge: request.challenge})
+      .then(function(response) {
+        const proof = response && response.data && response.data.body;
+        if (typeof proof !== 'string' || proof.length === 0 ||
+            !isCurrentTerminalAuthorizationState(state)) {
+          return;
+        }
+        state.proof = proof;
+        postTerminalAuthorizationProof(state);
+      }, function() {
+        if (findTerminalAuthorizationState(state.source) === state) {
+          terminalAuthorizationStates = terminalAuthorizationStates.filter((candidate) => {
+            return candidate !== state;
+          });
+        }
+      });
+  }
+
+  $window.addEventListener('message', handleTerminalAuthorizationRequest);
+  $scope.$on('$destroy', function() {
+    terminalAuthorizationDestroyed = true;
+    terminalAuthorizationStates = [];
+    $window.removeEventListener('message', handleTerminalAuthorizationRequest);
+  });
+
   // prevent body area scrollbar from blocking due to scroll in paragraph results
   $scope.mouseOver = false;
   $scope.onMouseOver = function() {

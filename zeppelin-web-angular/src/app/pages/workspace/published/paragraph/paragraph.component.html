@@ -29,6 +29,7 @@
       @for (result of results; track trackByIndexFn(i); let i = $index) {
         <zeppelin-notebook-paragraph-result
           [id]="paragraph.id"
+          [noteId]="noteId"
           [published]="true"
           [currentCol]="paragraph.config.colWidth"
           [config]="configs[i]"

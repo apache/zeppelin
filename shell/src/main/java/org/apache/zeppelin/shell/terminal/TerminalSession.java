@@ -66,7 +66,6 @@ public class TerminalSession implements AutoCloseable {
     this.process = process;
     this.webSocketSession = webSocketSession;
     try {
-      webSocketSession.setMaxIdleTimeout(60 * 60 * 1000);
       inputReader = new BufferedReader(new InputStreamReader(process.getInputStream()));
       errorReader = new BufferedReader(new InputStreamReader(process.getErrorStream()));
       outputWriter = new BufferedWriter(new OutputStreamWriter(process.getOutputStream()));
