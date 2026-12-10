@@ -10,7 +10,7 @@
  * limitations under the License.
  */
 
-import { Locator, Page } from '@playwright/test';
+import { expect, Locator, Page } from '@playwright/test';
 import { BasePage } from './base-page';
 
 export interface RepositoryProxyCredentials {
@@ -69,8 +69,13 @@ export class InterpreterRepositoryModal extends BasePage {
 
   async openCreateModal(): Promise<void> {
     await this.repositoryTrigger.click();
+    // The collapse panel clips its content while expanding; clicking "+" mid-transition scrolls the
+    // panel and the button then moves with the growing height, so the click can miss it.
+    await expect(this.page.getByTestId('interpreter-repositories')).toHaveCSS('opacity', '1');
     await this.createRepositoryTag.click();
     await this.idInput.waitFor({ state: 'visible' });
+    // The dialog takes focus one frame after it opens. Typing before that can lose the text.
+    await expect(this.dialog).toBeFocused();
   }
 
   async selectUrlProtocol(protocol: 'http://' | 'https://' | 'file://'): Promise<void> {

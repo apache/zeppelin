@@ -66,6 +66,7 @@
             [nzRotate]="dropdown.nzVisible ? 180 : 0"
             class="ant-table-filter-icon filter-icon"
             [class.ant-table-filter-open]="dropdown.nzVisible"
+            (click)="$event.stopPropagation()"
             nz-dropdown
           ></i>
           <nz-dropdown-menu #filterMenu="nzDropdownMenu">

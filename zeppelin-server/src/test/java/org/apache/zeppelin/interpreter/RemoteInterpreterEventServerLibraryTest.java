@@ -117,11 +117,18 @@ class RemoteInterpreterEventServerLibraryTest {
 
   @Test
   void rejectsTraversalAbsoluteAndMultiSegmentLibraryPaths() throws Exception {
+    byte[] outsideBytes = {9};
     Path outsideLibrary = Files.write(
-        temporaryDirectory.resolve("outside.jar"), new byte[] {9});
+        dependencyRepository.resolve("outside.jar"), outsideBytes);
+    Path vulnerableTarget = dependencyRepository.resolve(INTERPRETER)
+        .resolve("../outside.jar")
+        .normalize();
+
+    assertEquals(outsideLibrary, vulnerableTarget);
+    assertArrayEquals(outsideBytes, Files.readAllBytes(vulnerableTarget));
+    assertNull(server.getLibrary(INTERPRETER, "../outside.jar"));
 
     List<String> invalidLibraries = List.of(
-        "../outside.jar",
         outsideLibrary.toString(),
         "nested/library.jar",
         "nested\\library.jar",

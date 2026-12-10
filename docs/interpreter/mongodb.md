@@ -34,7 +34,7 @@ If you use mac with brew, follow this instructions.
 brew tap mongodb/brew
 brew install mongodb/brew/mongodb-community-shell
 ```
-Or you can follow this [mongo shell](https://docs.mongodb.com/manual/mongo/)
+Or you can follow this [mongo shell](https://www.mongodb.com/docs/mongodb-shell/)
 Second, create mongodb interpreter in Zeppelin.
 ![MongoDB interpreter install]({{BASE_PATH}}/assets/themes/zeppelin/img/docs-img/mongo-interpreter-install.png)
 <table class="table-configuration">
