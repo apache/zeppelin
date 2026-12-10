@@ -124,6 +124,15 @@ class SessionRestApiTest extends AbstractTestRestApi {
     runMarkdownInSession(notebook, info, user, password);
     assertNotNull(interpreterSettingManager.getInterpreterGroupById(info.getSessionId()));
 
+    try (CloseableHttpResponse deniedDelete =
+             httpDelete("/session/" + info.getSessionId(), "user2", "password3")) {
+      assertEquals(Status.FORBIDDEN.getStatusCode(),
+          deniedDelete.getStatusLine().getStatusCode());
+    }
+    assertTrue(hasNote(info.getNoteId()));
+    assertTrue(storage.loadNotebookAuthorization().getAuthInfo().containsKey(info.getNoteId()));
+    assertNotNull(interpreterSettingManager.getInterpreterGroupById(info.getSessionId()));
+
     try (CloseableHttpResponse delete =
              httpDelete("/session/" + info.getSessionId(), user, password)) {
       assertEquals(Status.OK.getStatusCode(), delete.getStatusLine().getStatusCode());
@@ -147,6 +156,8 @@ class SessionRestApiTest extends AbstractTestRestApi {
 
     Method legacyCreate = SessionManagerService.class.getMethod("createSession", String.class);
     assertEquals(SessionInfo.class, legacyCreate.getReturnType());
+    Method legacyStop = SessionManagerService.class.getMethod("stopSession", String.class);
+    assertEquals(void.class, legacyStop.getReturnType());
   }
 
   private void runMarkdownInSession(

@@ -19,10 +19,11 @@ package org.apache.zeppelin.rest;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.zeppelin.annotation.ZeppelinApi;
-import org.apache.zeppelin.interpreter.InterpreterSettingManager;
-import org.apache.zeppelin.notebook.Notebook;
 import org.apache.zeppelin.common.SessionInfo;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
+import org.apache.zeppelin.interpreter.InterpreterSettingManager;
+import org.apache.zeppelin.notebook.Notebook;
+import org.apache.zeppelin.rest.exception.ForbiddenException;
 import org.apache.zeppelin.rest.exception.SessionNoteFoundException;
 import org.apache.zeppelin.server.JsonResponse;
 import org.apache.zeppelin.service.AuthenticationService;
@@ -119,8 +120,10 @@ public class SessionRestApi extends AbstractRestApi {
   public Response stopSession(@PathParam("sessionId") String sessionId) {
     LOGGER.info("Stop session: {}", sessionId);
     try {
-      sessionManagerService.stopSession(sessionId);
+      sessionManagerService.stopSession(sessionId, getServiceContext().getAutheInfo());
       return new JsonResponse<>(Response.Status.OK, sessionId).build();
+    } catch (ForbiddenException e) {
+      throw e;
     } catch (Exception e) {
       return new JsonResponse<>(Response.Status.INTERNAL_SERVER_ERROR, e.getMessage()).build();
     }

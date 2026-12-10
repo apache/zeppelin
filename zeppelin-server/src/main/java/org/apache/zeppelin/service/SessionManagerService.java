@@ -18,12 +18,14 @@
 
 package org.apache.zeppelin.service;
 
+import org.apache.commons.lang3.StringUtils;
+import org.apache.zeppelin.common.SessionInfo;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.interpreter.InterpreterSettingManager;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
 import org.apache.zeppelin.notebook.Notebook;
-import org.apache.zeppelin.common.SessionInfo;
+import org.apache.zeppelin.rest.exception.ForbiddenException;
 import org.apache.zeppelin.scheduler.ExecutorFactory;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.slf4j.Logger;
@@ -77,6 +79,10 @@ public class SessionManagerService {
     LOGGER.info("Start session check task");
     for (Map.Entry<String, Session> entry : sessions.entrySet()) {
       try {
+        if (entry.getValue().cleanupPending.get()) {
+          cleanupSession(entry.getKey(), entry.getValue());
+          continue;
+        }
         SessionInfo sessionInfo = getSessionInfo(entry.getKey());
         if (sessionInfo != null
             && SessionState.STOPPED.name().equalsIgnoreCase(sessionInfo.getState())) {
@@ -165,16 +171,41 @@ public class SessionManagerService {
    * @param sessionId
    */
   public void stopSession(String sessionId) throws Exception {
+    stopSession(sessionId, AuthenticationInfo.ANONYMOUS);
+  }
+
+  /**
+   * Remove and stop a session after authorizing the request caller.
+   *
+   * @param sessionId session to stop
+   * @param caller authenticated request caller
+   */
+  public void stopSession(String sessionId, AuthenticationInfo caller) throws Exception {
     Session session = this.sessions.get(sessionId);
     if (session == null) {
       throw new Exception("No such session: " + sessionId);
     }
+    if (!canStopSession(session, caller)) {
+      throw new ForbiddenException("Insufficient privileges to stop session: " + sessionId);
+    }
+    session.cleanupPending.set(true);
     if (!cleanupSession(sessionId, session) && sessions.get(sessionId) == session) {
       throw new Exception("Session is already stopping: " + sessionId);
     }
   }
 
+  private boolean canStopSession(Session session, AuthenticationInfo caller) {
+    if (session.creator.equals(snapshotCreator(caller))) {
+      return true;
+    }
+    String ownerRole = zConf.getString(ZeppelinConfiguration.ConfVars.ZEPPELIN_OWNER_ROLE);
+    return StringUtils.isNotBlank(ownerRole)
+        && caller != null
+        && caller.getUsersAndRoles().contains(ownerRole);
+  }
+
   private boolean cleanupSession(String sessionId, Session session) throws Exception {
+    session.cleanupPending.set(true);
     if (!session.cleanupInProgress.compareAndSet(false, true)) {
       return false;
     }
@@ -295,6 +326,7 @@ public class SessionManagerService {
     private final SessionInfo info;
     private final String noteId;
     private final String creator;
+    private final AtomicBoolean cleanupPending = new AtomicBoolean();
     private final AtomicBoolean cleanupInProgress = new AtomicBoolean();
 
     private Session(SessionInfo info, String noteId, String creator) {

@@ -45,6 +45,7 @@ import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
 import org.apache.zeppelin.notebook.NoteAuth;
 import org.apache.zeppelin.notebook.Notebook;
+import org.apache.zeppelin.rest.exception.ForbiddenException;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.apache.zeppelin.user.UserCredentials;
 import org.junit.jupiter.api.BeforeEach;
@@ -90,9 +91,10 @@ class SessionManagerServiceTest {
     caller.setTicket("mutated-ticket");
     info.setNoteId("mutated-note");
 
-    assertThrows(IOException.class, () -> service.stopSession(info.getSessionId()));
+    AuthenticationInfo creator = new AuthenticationInfo("USER1");
+    assertThrows(IOException.class, () -> service.stopSession(info.getSessionId(), creator));
     assertNotNull(service.getSessionInfo(info.getSessionId()));
-    service.stopSession(info.getSessionId());
+    service.stopSession(info.getSessionId(), creator);
     assertNull(service.getSessionInfo(info.getSessionId()));
 
     ArgumentCaptor<AuthenticationInfo> createSubject =
@@ -112,6 +114,76 @@ class SessionManagerServiceTest {
     assertFalse(serialized.contains("creator"));
     assertFalse(serialized.contains("ticket"));
     assertFalse(serialized.contains("roles"));
+  }
+
+  @Test
+  void explicitStopRejectsAnotherUserBeforeChangingSessionState() throws Exception {
+    when(notebook.createNote(any(String.class), any(AuthenticationInfo.class)))
+        .thenReturn("note-denied");
+    SessionInfo info = service.createSession("md", new AuthenticationInfo("user1"));
+
+    assertThrows(ForbiddenException.class,
+        () -> service.stopSession(info.getSessionId(), new AuthenticationInfo("user2")));
+
+    verify(notebook, org.mockito.Mockito.never())
+        .removeNote(eq("note-denied"), any(AuthenticationInfo.class));
+    verify(interpreterSettingManager, org.mockito.Mockito.never())
+        .getInterpreterGroupById(info.getSessionId());
+    assertNotNull(service.getSessionInfo(info.getSessionId()));
+
+    service.stopSession(info.getSessionId(), new AuthenticationInfo("user1"));
+    verify(notebook).removeNote(eq("note-denied"), any(AuthenticationInfo.class));
+  }
+
+  @Test
+  void configuredAdminRoleCanStopAnotherUsersSession() throws Exception {
+    when(zConf.getString(ZeppelinConfiguration.ConfVars.ZEPPELIN_OWNER_ROLE))
+        .thenReturn("admin-role");
+    when(notebook.createNote(any(String.class), any(AuthenticationInfo.class)))
+        .thenReturn("note-admin");
+    SessionInfo info = service.createSession("md", new AuthenticationInfo("user1"));
+    AuthenticationInfo admin =
+        new AuthenticationInfo("administrator", Set.of("admin-role"), null);
+
+    service.stopSession(info.getSessionId(), admin);
+
+    assertNull(service.getSessionInfo(info.getSessionId()));
+    verify(notebook).removeNote(eq("note-admin"), any(AuthenticationInfo.class));
+  }
+
+  @Test
+  void configuredAdminUsernameCanStopAnotherUsersSession() throws Exception {
+    when(zConf.getString(ZeppelinConfiguration.ConfVars.ZEPPELIN_OWNER_ROLE))
+        .thenReturn("administrator");
+    when(notebook.createNote(any(String.class), any(AuthenticationInfo.class)))
+        .thenReturn("note-admin-user");
+    SessionInfo info = service.createSession("md", new AuthenticationInfo("user1"));
+
+    service.stopSession(info.getSessionId(), new AuthenticationInfo("administrator"));
+
+    assertNull(service.getSessionInfo(info.getSessionId()));
+    verify(notebook).removeNote(eq("note-admin-user"), any(AuthenticationInfo.class));
+  }
+
+  @Test
+  void checkerCompletesPendingCleanupAfterExplicitStopFailureBeforeSessionRuns()
+      throws Exception {
+    when(notebook.createNote(any(String.class), any(AuthenticationInfo.class)))
+        .thenReturn("note-pending");
+    doThrow(new IOException("repository failure"))
+        .doNothing()
+        .when(notebook).removeNote(eq("note-pending"), any(AuthenticationInfo.class));
+    AuthenticationInfo creator = new AuthenticationInfo("user1");
+    SessionInfo info = service.createSession("md", creator);
+
+    assertThrows(IOException.class, () -> service.stopSession(info.getSessionId(), creator));
+    assertNotNull(service.getSessionInfo(info.getSessionId()));
+
+    service.checkSessions();
+
+    assertNull(service.getSessionInfo(info.getSessionId()));
+    verify(notebook, org.mockito.Mockito.times(2))
+        .removeNote(eq("note-pending"), any(AuthenticationInfo.class));
   }
 
   @Test
@@ -194,7 +266,7 @@ class SessionManagerServiceTest {
     assertEquals(grants, noteAuth.getWriters());
     assertEquals(grants, noteAuth.getRunners());
 
-    service.stopSession(info.getSessionId());
+    service.stopSession(info.getSessionId(), caller);
   }
 
   private void assertMinimalSubject(AuthenticationInfo subject, String expectedUser) {

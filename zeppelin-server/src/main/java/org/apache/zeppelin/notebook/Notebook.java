@@ -444,8 +444,6 @@ public class Notebook {
       note.setRemoved(false);
       throw e;
     }
-    authorizationService.removeNoteAuth(note.getId());
-
     fireNoteRemoveEvent(note, subject);
     if (zConf.isEventBusEnabled()) {
       eventBus.post(new NoteRemovedEvent(note, subject));
@@ -474,8 +472,7 @@ public class Notebook {
     });
     // Persist the authorization removal even when a previous attempt removed the note before
     // ConfigStorage failed. This keeps a subsequent cleanup attempt able to finish the delete.
-    authorizationService.removeNoteAuth(noteId);
-    authorizationService.saveNoteAuth();
+    authorizationService.removeNoteAuthAndSave(noteId);
   }
 
   /**

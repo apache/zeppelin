@@ -442,9 +442,12 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
         () -> retryNotebook.removeNote(noteId, new AuthenticationInfo("user1")));
     assertFalse(retryNotebook.getNotesInfo().stream()
         .anyMatch(noteInfo -> noteId.equals(noteInfo.getId())));
+    assertTrue(flakyAuthorization.hasNoteAuth(noteId));
+    assertTrue(flakyAuthorization.getOwners(noteId).contains("user1"));
     assertTrue(storage.loadNotebookAuthorization().getAuthInfo().containsKey(noteId));
 
     retryNotebook.removeNote(noteId, new AuthenticationInfo("user1"));
+    assertFalse(flakyAuthorization.hasNoteAuth(noteId));
     assertFalse(storage.loadNotebookAuthorization().getAuthInfo().containsKey(noteId));
   }
 

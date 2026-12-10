@@ -28,9 +28,11 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -64,6 +66,7 @@ import org.apache.zeppelin.notebook.GsonNoteParser;
 import org.apache.zeppelin.notebook.Note;
 import org.apache.zeppelin.notebook.NoteInfo;
 import org.apache.zeppelin.notebook.NoteManager;
+import org.apache.zeppelin.notebook.NotebookAuthorizationInfoSaving;
 import org.apache.zeppelin.notebook.NoteParser;
 import org.apache.zeppelin.notebook.Notebook;
 import org.apache.zeppelin.notebook.Paragraph;
@@ -95,6 +98,7 @@ class NotebookServiceTest {
   private SearchService searchService;
   private Notebook notebook;
   private AuthorizationService authorizationService;
+  private ConfigStorage storage;
   private ZeppelinConfiguration zConf;
   private ServiceContext context =
       new ServiceContext(AuthenticationInfo.ANONYMOUS, new HashSet<>());
@@ -124,7 +128,7 @@ class NotebookServiceTest {
       context.getUserAndRoles().add("test");
     }
     noteParser = new GsonNoteParser(zConf);
-    ConfigStorage storage = ConfigStorage.createConfigStorage(zConf);
+    storage = spy(ConfigStorage.createConfigStorage(zConf));
     NotebookRepo notebookRepo = new VFSNotebookRepo();
     notebookRepo.init(zConf, noteParser);
 
@@ -419,6 +423,28 @@ class NotebookServiceTest {
 
     notesInfo = notebookService.listNotesInfo(false, context, callback);
     assertEquals(0, notesInfo.size());
+  }
+
+  @Test
+  void testRemoveNoteRetriesPendingAuthorizationCleanupAfterNoteIsGone() throws Exception {
+    String noteId = notebookService.createNote(
+        "/pending-authorization-cleanup", "test", true, context, callback);
+    reset(callback);
+    doThrow(new IOException("authorization persistence failure"))
+        .doCallRealMethod()
+        .when(storage).save(any(NotebookAuthorizationInfoSaving.class));
+
+    assertThrows(IOException.class,
+        () -> notebookService.removeNote(noteId, context, callback));
+    assertFalse(notebook.containsNoteById(noteId));
+    assertTrue(authorizationService.hasNoteAuth(noteId));
+    assertTrue(storage.loadNotebookAuthorization().getAuthInfo().containsKey(noteId));
+
+    notebookService.removeNote(noteId, context, callback);
+
+    assertFalse(authorizationService.hasNoteAuth(noteId));
+    assertFalse(storage.loadNotebookAuthorization().getAuthInfo().containsKey(noteId));
+    verify(callback).onSuccess("Delete note successfully", context);
   }
 
   @Test
