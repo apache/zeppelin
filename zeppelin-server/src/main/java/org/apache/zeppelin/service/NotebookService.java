@@ -620,7 +620,6 @@ public class NotebookService {
 
         return true;
       });
-
   }
 
   public void cancelParagraph(String noteId,
@@ -1657,7 +1656,8 @@ public class NotebookService {
                 // Group creation requires the setting write lock. Do not resolve it from inside
                 // runIfUserAuthorized; the final authorization and identity check below still
                 // holds the setting read lock through the mutation.
-                interpreterGroup = paragraph.getBindedInterpreter().getInterpreterGroup();
+                interpreterGroup = paragraph.getBindedInterpreterForUser(user)
+                    .getInterpreterGroup();
               } catch (Exception e) {
                 mutation.set(AngularObjectWriteResult.failure(
                     new ForbiddenException("Insufficient privileges")));

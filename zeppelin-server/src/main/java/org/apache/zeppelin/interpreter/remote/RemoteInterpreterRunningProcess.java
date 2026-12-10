@@ -97,6 +97,14 @@ public class RemoteInterpreterRunningProcess extends RemoteInterpreterProcess {
     }
   }
 
+  public boolean isStopManagedExternally() {
+    return System.getenv("ZEPPELIN_FORCE_STOP") == null && !isRecovery;
+  }
+
+  public boolean isRecoveryProcess() {
+    return isRecovery;
+  }
+
   @Override
   public boolean isAlive() {
     //TODO(ZEPPELIN-5876): Implement it more accurately

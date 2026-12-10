@@ -124,6 +124,10 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
     this.setAuthenticationInfo(p2.getAuthenticationInfo());
     this.title = p2.title;
     this.text = p2.text;
+    // Personalized paragraphs are resolved independently from their master paragraph. Parse the
+    // copied text so interpreter selection and local properties cannot silently fall back to the
+    // note default before the clone is first executed.
+    parseText();
     this.results = p2.results;
     setStatus(p2.getStatus());
   }
@@ -241,6 +245,17 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
     ExecutionContext executionContext = note.getExecutionContext();
     executionContext.setUser(user);
     executionContext.setInterpreterGroupId(interpreterGroupId);
+    return this.note.getInterpreterFactory().getInterpreter(intpText, executionContext);
+  }
+
+  public Interpreter getBindedInterpreterForUser(String executionUser)
+      throws InterpreterNotFoundException {
+    ExecutionContext executionContext = note.getExecutionContext();
+    executionContext.setUser(executionUser);
+    // The paragraph's transient group id belongs to the execution that last touched it. Browser
+    // bind/unbind must derive the group from the authenticated caller instead of inheriting that
+    // potentially different per-user execution group.
+    executionContext.setInterpreterGroupId(null);
     return this.note.getInterpreterFactory().getInterpreter(intpText, executionContext);
   }
 
