@@ -485,6 +485,29 @@ public class Notebook {
   }
 
   /**
+   * Process a note from a paragraph job callback that is part of the running job's completion
+   * path. This is intentionally separate from ordinary note reads so queued reloads retain fair
+   * admission against unrelated traffic.
+   */
+  public <T> T processNoteFromJobCallback(String noteId, Note expectedNote,
+                                          NoteProcessor<T> noteProcessor) throws IOException {
+    return noteManager.processNoteFromJobCallback(noteId, expectedNote, note -> {
+      if (note == null) {
+        return noteProcessor.process(null);
+      }
+      note.setInterpreterFactory(replFactory);
+      note.setInterpreterSettingManager(interpreterSettingManager);
+      note.setParagraphJobListener(paragraphJobListener);
+      note.setNoteEventListeners(noteEventListeners);
+      note.setCredentials(credentials);
+      for (final Paragraph p : note.getParagraphs()) {
+        p.setNote(note);
+      }
+      return noteProcessor.process(note);
+    });
+  }
+
+  /**
    * Process the current note incarnation under its exclusive lifecycle and content boundary.
    */
   public <T> T processNoteExclusive(String noteId, NoteProcessor<T> noteProcessor)

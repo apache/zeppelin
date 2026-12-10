@@ -167,7 +167,9 @@ public class SessionManagerService {
       RemoteInterpreterProcess remoteInterpreterProcess =
               interpreterGroup.getRemoteInterpreterProcess();
       if (remoteInterpreterProcess == null) {
-        sessionInfo.setState(SessionState.READY.name());
+        if (!interpreterGroup.isRetired()) {
+          sessionInfo.setState(SessionState.READY.name());
+        }
       } else {
         sessionInfo.setStartTime(remoteInterpreterProcess.getStartTime());
         sessionInfo.setWeburl(interpreterGroup.getWebUrl());

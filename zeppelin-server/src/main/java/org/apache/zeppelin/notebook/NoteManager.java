@@ -522,6 +522,29 @@ public class NoteManager {
    */
   public <T> T processNote(String noteId, boolean reload, NoteProcessor<T> noteProcessor)
       throws IOException {
+    return processNote(noteId, reload, false, noteProcessor);
+  }
+
+  /**
+   * Process a note from a callback made while a paragraph job is changing state.
+   *
+   * <p>The callback is part of the running job's completion path. It may therefore join the
+   * current read generation even if a reload is already queued behind that job. Ordinary readers
+   * must continue through {@link #processNote(String, boolean, NoteProcessor)} so a queued reload
+   * cannot be starved by unrelated traffic.
+   */
+  <T> T processNoteFromJobCallback(String noteId, Note expectedNote,
+                                   NoteProcessor<T> noteProcessor) throws IOException {
+    if (expectedNote == null || !expectedNote.getId().equals(noteId)
+        || !noteCache.isCurrentIncarnation(expectedNote)) {
+      return noteProcessor.process(null);
+    }
+    return processNote(noteId, false, true,
+        note -> noteProcessor.process(note == expectedNote ? note : null));
+  }
+
+  private <T> T processNote(String noteId, boolean reload, boolean jobCallback,
+                            NoteProcessor<T> noteProcessor) throws IOException {
     NoteTree initialTree = this.noteTree;
     if (initialTree == null || noteId == null || !initialTree.notesInfo.containsKey(noteId)) {
       return noteProcessor.process(null);
@@ -530,13 +553,14 @@ public class NoteManager {
     Lock lock = reload ? incarnationLock.writeLock() : incarnationLock.readLock();
     ReentrantReadWriteLock.ReadLock treeLifecycleLock = null;
     ReentrantReadWriteLock.ReadLock lifecycleLock = null;
-    if (!reload && incarnationLock.getReadLockCount() > 0
+    if (jobCallback && incarnationLock.getReadLockCount() > 0
         && !incarnationLock.isWriteLocked()) {
       // ReadLock.tryLock deliberately ignores the fair queue. A blocking paragraph run already
       // holds this incarnation stable, so its scheduler/status callback must be able to join that
-      // read generation even when a reload writer is queued behind the run. Otherwise the runner
-      // waits for the callback, the callback waits for the writer, and the writer waits for the
-      // runner. If the generation is not already read-locked, preserve normal fair ordering.
+      // read generation even when a reload writer is queued behind the run. This exception is
+      // deliberately available only to the explicit job-callback entry point; unrelated readers
+      // retain the fair lock ordering. If the generation is not already read-locked, preserve
+      // normal fair ordering.
       if (!lock.tryLock()) {
         lock.lock();
       }

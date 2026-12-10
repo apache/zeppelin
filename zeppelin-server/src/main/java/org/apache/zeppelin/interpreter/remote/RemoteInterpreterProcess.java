@@ -157,4 +157,29 @@ public abstract class RemoteInterpreterProcess implements InterpreterClient, Aut
   public abstract void processStarted(int port, String host);
 
   public abstract String getErrorMessage();
+
+  /**
+   * Wait until an asynchronously shutting down interpreter process is no longer running or alive.
+   *
+   * @param timeoutMillis maximum time to wait
+   * @return {@code true} when termination is observed before the timeout
+   */
+  public boolean waitForTermination(long timeoutMillis) {
+    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS
+        .toNanos(timeoutMillis);
+    while (isRunning() || isAlive()) {
+      long remainingNanos = deadline - System.nanoTime();
+      if (remainingNanos <= 0) {
+        return false;
+      }
+      try {
+        Thread.sleep(Math.min(50,
+            Math.max(1, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(remainingNanos))));
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return false;
+      }
+    }
+    return true;
+  }
 }
