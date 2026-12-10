@@ -1759,10 +1759,12 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
     final AtomicInteger maxCacheSize = new AtomicInteger(0);
     final AtomicReference<String> cachedNoteId = new AtomicReference<>();
     final AtomicReference<Note> listenerIdentity = new AtomicReference<>();
+    final Map<String, String> listenerPaths = new HashMap<>();
     boundedNotebook.addNotebookEventListener(new NoteEventListener() {
       @Override
       public void onNoteRemove(Note note, AuthenticationInfo subject) {
         lifecycleEvents.add("listener:" + note.getId());
+        listenerPaths.put(note.getId(), note.getPath());
         onNoteRemove.incrementAndGet();
         maxCacheSize.accumulateAndGet(boundedManager.getCacheSize(), Math::max);
         if (note.getId().equals(cachedNoteId.get())) {
@@ -1796,9 +1798,13 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
     });
 
     try {
-      boundedNotebook.createNote("/folder1/note1", anonymous);
-      boundedNotebook.createNote("/folder1/note2", anonymous);
-      boundedNotebook.createNote("/folder1/note3", anonymous);
+      Map<String, String> expectedPaths = new HashMap<>();
+      expectedPaths.put(
+          boundedNotebook.createNote("/folder1/note1", anonymous), "/folder1/note1");
+      expectedPaths.put(
+          boundedNotebook.createNote("/folder1/note2", anonymous), "/folder1/note2");
+      expectedPaths.put(
+          boundedNotebook.createNote("/folder1/note3", anonymous), "/folder1/note3");
       cachedNoteId.set(
           boundedManager.prepareFolderRemoval("/folder1", -1).get(0).getId());
       AtomicReference<Note> cachedIdentity = new AtomicReference<>();
@@ -1812,6 +1818,7 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
       boundedNotebook.removeFolder("/folder1", anonymous);
 
       assertEquals(3, onNoteRemove.get());
+      assertEquals(expectedPaths, listenerPaths);
       assertSame(cachedIdentity.get(), listenerIdentity.get());
       assertTrue(maxCacheSize.get() <= 1);
       assertEquals(0, boundedManager.getCacheSize());

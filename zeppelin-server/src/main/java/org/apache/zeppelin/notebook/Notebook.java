@@ -670,7 +670,9 @@ public class Notebook {
         throw new IOException("Missing removal snapshot for note " + noteInfo.getId());
       }
       String json = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
-      return new GsonNoteParser(zConf).fromJson(noteInfo.getId(), json);
+      Note note = new GsonNoteParser(zConf).fromJson(noteInfo.getId(), json);
+      note.setPath(noteInfo.getPath());
+      return note;
     }
 
     @Override
