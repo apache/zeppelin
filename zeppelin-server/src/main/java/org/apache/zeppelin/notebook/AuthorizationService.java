@@ -121,7 +121,7 @@ public class AuthorizationService {
    * Initialize the default authorization record for a note discovered in the repository.
    * Existing records are preserved.
    */
-  public void createNoteAuthIfAbsent(String noteId) {
+  void createNoteAuthIfAbsent(String noteId) {
     Lock lock = noteAuthorizationLock(noteId).writeLock();
     lock.lock();
     try {

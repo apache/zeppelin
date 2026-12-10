@@ -80,6 +80,7 @@ class NotebookServerAnonymousConvertTest {
       authorization.setReaders(noteId, Collections.singleton("somebody-else"));
       authorization.setWriters(noteId, Collections.singleton("somebody-else"));
       authorization.setRunners(noteId, Collections.singleton("somebody-else"));
+      assertFalse(authorization.isReader(noteId, Collections.singleton(REQUESTER)));
       TicketContainer.Entry ticket =
           TicketContainer.instance.getTicketEntry(REQUESTER, new HashSet<>());
       NotebookSocket socket = mock(NotebookSocket.class);
@@ -99,6 +100,7 @@ class NotebookServerAnonymousConvertTest {
       assertFalse(response.getValue().contains(SOURCE_MARKER));
 
       authorization.clearPermission(noteId);
+      assertTrue(authorization.isReader(noteId, Collections.singleton(REQUESTER)));
       NotebookSocket publicSocket = mock(NotebookSocket.class);
       when(publicSocket.getUser()).thenReturn(REQUESTER);
       server.onMessage(publicSocket, request.toJson());
