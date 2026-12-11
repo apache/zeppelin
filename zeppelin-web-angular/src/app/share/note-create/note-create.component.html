@@ -20,7 +20,7 @@
       }
     </nz-form-label>
     <nz-form-control>
-      <input nz-input [(ngModel)]="noteName" autofocus placeholder="Insert Note Name" name="noteName" />
+      <input nz-input [(ngModel)]="noteName" cdkFocusInitial placeholder="Insert Note Name" name="noteName" />
     </nz-form-control>
   </nz-form-item>
   @if (!cloneNote) {

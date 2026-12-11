@@ -64,6 +64,7 @@ export class FolderRenamePage extends BasePage {
     await renameIcon.click({ force: true }); // JUSTIFIED: icon is only actionable after CSS-:hover; force bypasses the actionability check that fails before hover state propagates
 
     await this.renameModal.waitFor({ state: 'visible', timeout: 3000 });
+    await this.waitForDialogFocus(this.renameInput);
   }
 
   async enterNewName(name: string): Promise<void> {
