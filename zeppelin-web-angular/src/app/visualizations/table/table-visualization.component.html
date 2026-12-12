@@ -51,9 +51,9 @@
 >
   <thead>
     <tr>
-      @for (col of columns; track col) {
-        <th nzWidth="200px" nzShowSort nzCustomFilter (nzSortOrderChange)="onSortChange(col, $event)">
-          {{ col }}
+      @for (col of columnDefs; track col.key) {
+        <th nzWidth="200px" nzShowSort nzCustomFilter (nzSortOrderChange)="onSortChange(col.key, $event)">
+          {{ col.name }}
           <i
             #dropdown="nzDropdown"
             nz-icon
@@ -79,8 +79,8 @@
                     placeholder="Search..."
                     (blur)="onSearch()"
                     (keydown.enter)="onSearch()"
-                    [ngModel]="getColOptionOrThrow(col).term"
-                    (ngModelChange)="onTermChange(col, $event)"
+                    [ngModel]="getColOptionOrThrow(col.key).term"
+                    (ngModelChange)="onTermChange(col.key, $event)"
                   />
                 </nz-input-group>
                 <ng-template #suffixIconButton>
@@ -96,8 +96,8 @@
                   @for (type of types; track type) {
                     <li
                       nz-menu-item
-                      [nzSelected]="getColOptionOrThrow(col).type === type"
-                      (click)="onChangeType(type, col)"
+                      [nzSelected]="getColOptionOrThrow(col.key).type === type"
+                      (click)="onChangeType(type, col.key)"
                     >
                       {{ type | titlecase }}
                     </li>
@@ -111,8 +111,8 @@
                   @for (aggregation of aggregations; track aggregation) {
                     <li
                       nz-menu-item
-                      [nzSelected]="getColOptionOrThrow(col).aggregation === aggregation"
-                      (click)="onChangeAggregation(aggregation, col)"
+                      [nzSelected]="getColOptionOrThrow(col.key).aggregation === aggregation"
+                      (click)="onChangeAggregation(aggregation, col.key)"
                     >
                       {{ aggregation | titlecase }}
                     </li>
@@ -128,8 +128,8 @@
   <tbody>
     @for (data of table.data; track data) {
       <tr>
-        @for (col of columns; track col) {
-          <td>{{ data[col] }}</td>
+        @for (col of columnDefs; track col.key) {
+          <td>{{ data[col.key] }}</td>
         }
       </tr>
     }
@@ -154,14 +154,14 @@
 </div>
 <ng-template #aggregatesFooter>
   <div class="aggregation-wrap">
-    @for (col of columns; track col) {
+    @for (col of columnDefs; track col.key) {
       <span>
-        @if (getColOptionOrThrow(col).aggregation; as aggregation) {
+        @if (getColOptionOrThrow(col.key).aggregation; as aggregation) {
           <span class="aggregation-item">
             {{ aggregation }}(
-            <strong>{{ col }}</strong>
+            <strong>{{ col.name }}</strong>
             ):
-            <span>{{ getColOptionOrThrow(col).aggregationValue }}</span>
+            <span>{{ getColOptionOrThrow(col.key).aggregationValue }}</span>
           </span>
         }
       </span>

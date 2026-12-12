@@ -46,7 +46,7 @@ import {
 } from '@zeppelin/sdk';
 
 import { DynamicTemplate, NgZService, RuntimeCompilerService } from '@zeppelin/services';
-import { TableData, Visualization, VisualizationConstructor } from '@zeppelin/visualization';
+import { getTableColumnKeys, TableData, Visualization, VisualizationConstructor } from '@zeppelin/visualization';
 import {
   AreaChartVisualization,
   BarChartVisualization,
@@ -166,7 +166,12 @@ export class NotebookParagraphResultComponent implements OnInit, AfterViewInit, 
   exportFile(type: 'csv' | 'tsv'): void {
     if (this.tableData && this.tableData.rows) {
       const wb = utils.book_new();
-      const ws = utils.json_to_sheet(this.tableData.rows);
+      const { columns, rows } = this.tableData;
+      const columnKeys = getTableColumnKeys(this.tableData);
+      const ws =
+        rows.length > 0
+          ? utils.aoa_to_sheet([columns, ...rows.map(row => columnKeys.map(key => row[key]))])
+          : utils.aoa_to_sheet([]);
       utils.book_append_sheet(wb, ws, 'Sheet1');
       writeFile(wb, `export.${type}`, {
         bookType: 'csv',
@@ -181,13 +186,14 @@ export class NotebookParagraphResultComponent implements OnInit, AfterViewInit, 
     }
     const delimiter = type === 'tsv' ? '\t' : ',';
     const { columns, rows } = this.tableData;
+    const columnKeys = getTableColumnKeys(this.tableData);
     const escape = (value: unknown): string => {
       const str = String(value ?? '');
       return str.includes(delimiter) || str.includes('"') || str.includes('\n') ? `"${str.replace(/"/g, '""')}"` : str;
     };
     const lines = [
       columns.map(escape).join(delimiter),
-      ...rows.map(row => columns.map(col => escape(row[col])).join(delimiter))
+      ...rows.map(row => columnKeys.map(key => escape(row[key])).join(delimiter))
     ];
     const text = lines.join('\n');
     // TODO: Refactor the duplicated copy-to-clipboard logics

@@ -16,11 +16,16 @@ import { filter, maxBy, minBy, orderBy, sumBy } from 'lodash';
 import { NzTableComponent, NzTableSortOrder } from 'ng-zorro-antd/table';
 import { utils, writeFile, WorkSheet } from 'xlsx';
 
-import { TableData, Visualization, VISUALIZATION } from '@zeppelin/visualization';
+import { getTableColumnKeys, TableData, Visualization, VISUALIZATION } from '@zeppelin/visualization';
 
 import { AggregationType } from '../common/util/aggregation-type';
 
 type ColType = 'string' | 'date' | 'number';
+
+interface TableColumnDef {
+  key: string;
+  name: string;
+}
 
 class FilterOption {
   sort: 'desc' | 'asc' | '' = '';
@@ -58,6 +63,7 @@ export class TableVisualizationComponent implements OnInit {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   rows: any[] = [];
   columns: string[] = [];
+  columnDefs: TableColumnDef[] = [];
   pageIndex = 1;
   pageSize = 10;
   colOptions = new Map<string, FilterOption>();
@@ -68,12 +74,14 @@ export class TableVisualizationComponent implements OnInit {
 
   exportFile(type: 'csv' | 'xlsx', all = true) {
     const wb = utils.book_new();
-    let ws: WorkSheet;
-    if (all) {
-      ws = utils.json_to_sheet(this.rows);
-    } else {
-      ws = utils.json_to_sheet([...this.nzTable.data]);
-    }
+    const sourceRows = all ? this.rows : [...this.nzTable.data];
+    const ws: WorkSheet =
+      sourceRows.length > 0
+        ? utils.aoa_to_sheet([
+            this.columnDefs.map(col => col.name),
+            ...sourceRows.map(row => this.columnDefs.map(col => row[col.key]))
+          ])
+        : utils.aoa_to_sheet([]);
     utils.book_append_sheet(wb, ws, 'Sheet1');
     writeFile(wb, `export.${type}`);
   }
@@ -86,8 +94,8 @@ export class TableVisualizationComponent implements OnInit {
       return str.includes(delimiter) || str.includes('"') || str.includes('\n') ? `"${str.replace(/"/g, '""')}"` : str;
     };
     const lines = [
-      this.columns.map(escape).join(delimiter),
-      ...sourceRows.map(row => this.columns.map(col => escape(row[col])).join(delimiter))
+      this.columnDefs.map(col => escape(col.name)).join(delimiter),
+      ...sourceRows.map(row => this.columnDefs.map(col => escape(row[col.key])).join(delimiter))
     ];
     const text = lines.join('\n');
     // TODO: Refactor the duplicated copy-to-clipboard logics
@@ -232,9 +240,15 @@ export class TableVisualizationComponent implements OnInit {
   render() {
     this.tableData = this.visualization.transformed;
     this.columns = this.tableData!.columns;
+    const keys = getTableColumnKeys(this.tableData!);
+    this.columnDefs = this.columns.map((name, index) => ({
+      key: keys[index],
+      name
+    }));
     this.rows = [...this.tableData!.rows];
-    this.columns.forEach(col => {
-      this.colOptions.set(col, new FilterOption());
+    this.colOptions.clear();
+    this.columnDefs.forEach(col => {
+      this.colOptions.set(col.key, new FilterOption());
     });
     this.filterRows();
   }
