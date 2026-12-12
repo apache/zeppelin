@@ -208,14 +208,26 @@ public class NotebookRepoSync implements NotebookRepoWithVersionControl {
 
   @Override
   public void remove(String noteId, String notePath, AuthenticationInfo subject) throws IOException {
-    getRepo(0).remove(noteId, notePath, subject);
-    if (getRepoCount() > 1) {
+    for (NotebookRepo repo : repos) {
+      removeOrConfirmAbsent(repo, noteId, notePath, subject);
+    }
+  }
+
+  private void removeOrConfirmAbsent(NotebookRepo repo, String noteId, String notePath,
+                                     AuthenticationInfo subject) throws IOException {
+    try {
+      repo.remove(noteId, notePath, subject);
+    } catch (IOException removeFailure) {
       try {
-        getRepo(1).remove(noteId, notePath, subject);
+        if (!repo.list(subject).containsKey(noteId)) {
+          LOGGER.info("Notebook {} is already absent from {}; continuing deletion retry",
+              noteId, repo.getClass().getSimpleName());
+          return;
+        }
+      } catch (IOException listFailure) {
+        removeFailure.addSuppressed(listFailure);
       }
-      catch (IOException e) {
-        LOGGER.info("{}: Failed to remove from secondary storage", e.getMessage());
-      }
+      throw removeFailure;
     }
   }
 

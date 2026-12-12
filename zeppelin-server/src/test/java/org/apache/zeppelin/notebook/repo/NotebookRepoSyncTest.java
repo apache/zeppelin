@@ -18,9 +18,11 @@
 package org.apache.zeppelin.notebook.repo;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -447,18 +449,72 @@ class NotebookRepoSyncTest {
   }
 
   @Test
-  void testRemoveSucceedsWhenSecondaryRepoFails() throws IOException {
+  void testRemoveFailureInSecondaryRepoIsRetryable() throws IOException {
     NotebookRepo primaryRepo = mock(NotebookRepo.class);
     NotebookRepo secondaryRepo = mock(NotebookRepo.class);
+    doNothing()
+        .doThrow(new IOException("primary note is already absent"))
+        .when(primaryRepo).remove("noteId", "notePath", anonymous);
     doThrow(new IOException("secondary remove failed"))
+        .doNothing()
         .when(secondaryRepo).remove("noteId", "notePath", anonymous);
 
     try (NotebookRepoSync repoSync = newSyncWithRepos(primaryRepo, secondaryRepo)) {
-      // secondary storage failure must not fail the whole operation
+      Map<String, NoteInfo> secondaryNotes = new HashMap<>();
+      secondaryNotes.put("noteId", mock(NoteInfo.class));
+      when(secondaryRepo.list(any())).thenReturn(secondaryNotes);
+      assertThrows(IOException.class,
+          () -> repoSync.remove("noteId", "notePath", anonymous));
+
+      // The primary reports an already-absent error on retry. NotebookRepoSync confirms
+      // absence and still reaches the unfinished secondary repository.
       repoSync.remove("noteId", "notePath", anonymous);
 
-      verify(primaryRepo, times(1)).remove("noteId", "notePath", anonymous);
-      verify(secondaryRepo, times(1)).remove("noteId", "notePath", anonymous);
+      verify(primaryRepo, times(2)).remove("noteId", "notePath", anonymous);
+      verify(secondaryRepo, times(2)).remove("noteId", "notePath", anonymous);
+    }
+  }
+
+  @Test
+  void testSecondaryRemoveFailureRetainsNoteAndAuthorizationForRetry() throws Exception {
+    NotebookRepo primaryRepo = mock(NotebookRepo.class);
+    NotebookRepo secondaryRepo = mock(NotebookRepo.class);
+
+    try (NotebookRepoSync repoSync = newSyncWithRepos(primaryRepo, secondaryRepo)) {
+      NoteManager retryNoteManager = new NoteManager(repoSync, zConf);
+      AuthorizationService retryAuthorization =
+          new AuthorizationService(retryNoteManager, zConf, storage);
+      Notebook retryNotebook = new Notebook(
+          zConf, retryAuthorization, repoSync, retryNoteManager, factory,
+          interpreterSettingManager, credentials, new ZeppelinEventBus());
+      AuthenticationInfo creator = new AuthenticationInfo("user1");
+      String noteId = retryNotebook.createNote("secondary-remove-retry", "", creator);
+      Note note = retryNotebook.processNote(noteId, current -> current);
+      doNothing()
+          .doThrow(new IOException("primary note is already absent"))
+          .when(primaryRepo).remove(noteId, note.getPath(), creator);
+      doThrow(new IOException("secondary remove failed"))
+          .doNothing()
+          .when(secondaryRepo).remove(noteId, note.getPath(), creator);
+      Map<String, NoteInfo> secondaryNotes = new HashMap<>();
+      secondaryNotes.put(noteId, mock(NoteInfo.class));
+      when(secondaryRepo.list(any())).thenReturn(secondaryNotes);
+
+      assertThrows(IOException.class, () -> retryNotebook.removeNote(noteId, creator));
+
+      assertFalse(note.isRemoved());
+      assertTrue(retryNoteManager.getNotesInfo().containsKey(noteId));
+      assertTrue(retryAuthorization.hasNoteAuth(noteId));
+      assertTrue(retryAuthorization.getOwners(noteId).contains("user1"));
+      assertTrue(storage.loadNotebookAuthorization().getAuthInfo().containsKey(noteId));
+
+      retryNotebook.removeNote(noteId, creator);
+
+      assertFalse(retryNoteManager.getNotesInfo().containsKey(noteId));
+      assertFalse(retryAuthorization.hasNoteAuth(noteId));
+      assertFalse(storage.loadNotebookAuthorization().getAuthInfo().containsKey(noteId));
+      verify(primaryRepo, times(2)).remove(noteId, note.getPath(), creator);
+      verify(secondaryRepo, times(2)).remove(noteId, note.getPath(), creator);
     }
   }
 
@@ -470,6 +526,9 @@ class NotebookRepoSyncTest {
         .when(primaryRepo).remove("noteId", "notePath", anonymous);
 
     try (NotebookRepoSync repoSync = newSyncWithRepos(primaryRepo, secondaryRepo)) {
+      Map<String, NoteInfo> primaryNotes = new HashMap<>();
+      primaryNotes.put("noteId", mock(NoteInfo.class));
+      when(primaryRepo.list(any())).thenReturn(primaryNotes);
       // primary storage failure must stop the operation and propagate the exception
       assertThrows(IOException.class,
           () -> repoSync.remove("noteId", "notePath", anonymous));
