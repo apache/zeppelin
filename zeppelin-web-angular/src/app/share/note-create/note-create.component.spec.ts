@@ -12,10 +12,10 @@
 
 import { ChangeDetectorRef } from '@angular/core';
 import { NzModalRef } from 'ng-zorro-antd/modal';
-import { EMPTY } from 'rxjs';
+import { EMPTY, Subject } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { InterpreterItem, Note } from '@zeppelin/sdk';
+import { InterpreterItem, Note, NotesInfo, OP } from '@zeppelin/sdk';
 import { MessageService, NoteListService } from '@zeppelin/services';
 
 import { NoteCreateComponent } from './note-create.component';
@@ -38,10 +38,10 @@ const interpreter = (name: string): InterpreterItem => ({
   }
 });
 
-const sourceNote = (name: string): NonNullable<Note['note']> => ({
+const sourceNote = (path: string): NonNullable<Note['note']> => ({
   id: 'source-note',
-  name,
-  path: `/${name}`,
+  name: path.slice(path.lastIndexOf('/') + 1),
+  path,
   paragraphs: [],
   defaultInterpreterGroup: 'spark',
   noteParams: {},
@@ -58,10 +58,16 @@ const sourceNote = (name: string): NonNullable<Note['note']> => ({
 
 const createComponent = (notePaths: string[] = [], data: ConstructorParameters<typeof NoteCreateComponent>[4] = {}) => {
   const markForCheck = vi.fn();
+  const notes = notePaths.map((path, index) => ({ path, id: String(index) }));
+  const notesInfo = new Subject<NotesInfo>();
   const component = new NoteCreateComponent(
-    { receive: () => EMPTY, getInterpreterSettings: vi.fn() } as unknown as MessageService,
+    {
+      receive: (op: OP) => (op === OP.NOTES_INFO ? notesInfo : EMPTY),
+      listNodes: () => notesInfo.next({ notes }),
+      getInterpreterSettings: vi.fn()
+    } as unknown as MessageService,
     { markForCheck } as unknown as ChangeDetectorRef,
-    { notes: { flatList: notePaths.map(path => ({ path })) } } as unknown as NoteListService,
+    { notes: { flatList: data.cloneNote ? [] : notes } } as unknown as NoteListService,
     {} as NzModalRef,
     data
   );
@@ -130,26 +136,46 @@ describe('NoteCreateComponent', () => {
 
   describe('clone note naming', () => {
     it('adds a copy number to an unnumbered source name', () => {
-      ({ component } = createComponent(['Sales Report', 'Other 1'], { cloneNote: sourceNote('Sales Report') }));
+      ({ component } = createComponent(['/Sales Report', '/Other 1'], { cloneNote: sourceNote('/Sales Report') }));
 
       component.ngOnInit();
 
       expect(component.noteName).toBe('Sales Report 1');
     });
 
+    it('counts only numbered copies in the source folder', () => {
+      ({ component } = createComponent(
+        ['/team/Sales Report', '/team/Sales Report 10', '/team/Sales Report 20 draft', '/other/Sales Report 30'],
+        { cloneNote: sourceNote('/team/Sales Report') }
+      ));
+
+      component.ngOnInit();
+
+      expect(component.noteName).toBe('/team/Sales Report 11');
+    });
+
+    it('preserves a name typed before the note list arrives', () => {
+      ({ component } = createComponent([], { cloneNote: sourceNote('/team/Report') }));
+      component.noteName = '/team/Custom';
+
+      component.getNotes({ notes: [{ id: 'copy', path: '/team/Report 1' }] });
+
+      expect(component.noteName).toBe('/team/Custom');
+    });
+
     it('increments past existing copies without appending a second number', () => {
-      ({ component } = createComponent(['Sales Report 7', 'Sales Report 2', 'Sales Report 4', 'Other 99'], {
-        cloneNote: sourceNote('Sales Report 2')
+      ({ component } = createComponent(['/Sales Report 17', '/Sales Report 12', '/Sales Report 4', '/Other 99'], {
+        cloneNote: sourceNote('/Sales Report 12')
       }));
 
       component.ngOnInit();
 
-      expect(component.noteName).toBe('Sales Report 8');
+      expect(component.noteName).toBe('Sales Report 18');
     });
 
     it('matches regex metacharacters in source names literally', () => {
-      ({ component } = createComponent(['Revenue (USD) 2', 'Revenue (USD) 4', 'Revenue USD 9'], {
-        cloneNote: sourceNote('Revenue (USD) 2')
+      ({ component } = createComponent(['/Revenue (USD) 2', '/Revenue (USD) 4', '/Revenue USD 9'], {
+        cloneNote: sourceNote('/Revenue (USD) 2')
       }));
 
       component.ngOnInit();

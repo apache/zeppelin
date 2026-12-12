@@ -46,10 +46,9 @@ function NoteCreateCtrl($scope, noteListFactory, $routeParams, websocketMsgSrv) 
     vm.createNote();
   };
 
-  vm.preVisible = function(clone, sourceNoteName, path) {
+  vm.preVisible = function(clone, path) {
     vm.clone = clone;
-    vm.sourceNoteName = sourceNoteName;
-    $scope.note.notename = vm.clone ? vm.cloneNoteName() : vm.newNoteName(path);
+    $scope.note.notename = vm.clone ? vm.cloneNoteName(path) : vm.newNoteName(path);
     $scope.$apply();
   };
 
@@ -67,30 +66,21 @@ function NoteCreateCtrl($scope, noteListFactory, $routeParams, websocketMsgSrv) 
     return (path ? path + '/' : '') + 'Untitled Note ' + newCount;
   };
 
-  vm.cloneNoteName = function() {
-    let copyCount = 1;
-    let newCloneName = '';
-    let lastIndex = vm.sourceNoteName.lastIndexOf(' ');
-    let endsWithNumber = !!vm.sourceNoteName.match('^.+?\\s\\d$');
-    let noteNamePrefix = endsWithNumber ? vm.sourceNoteName.substr(0, lastIndex) : vm.sourceNoteName;
-    let regexp = new RegExp('^' + noteNamePrefix + ' .+');
+  vm.cloneNoteName = function(path) {
+    const numberedPath = /^(.+) (\d+)$/;
+    const source = path.match(numberedPath);
+    const prefix = source ? source[1] : path;
+    let highest = source ? Number(source[2]) : 0;
 
-    angular.forEach(vm.notes.flatList, function(noteName) {
-      noteName = noteName.path;
-      if (noteName.match(regexp)) {
-        let lastCopyCount = noteName.substr(lastIndex).trim();
-        newCloneName = noteNamePrefix;
-        lastCopyCount = parseInt(lastCopyCount);
-        if (copyCount <= lastCopyCount) {
-          copyCount = lastCopyCount + 1;
-        }
+    angular.forEach(vm.notes.flatList, function(note) {
+      const copy = note.path && note.path.match(numberedPath);
+      if (copy && copy[1] === prefix) {
+        highest = Math.max(highest, Number(copy[2]));
       }
     });
 
-    if (!newCloneName) {
-      newCloneName = vm.sourceNoteName;
-    }
-    return newCloneName + ' ' + copyCount;
+    const name = prefix.lastIndexOf('/') === 0 ? prefix.slice(1) : prefix;
+    return `${name} ${highest + 1}`;
   };
 
   vm.getInterpreterSettings = function() {
