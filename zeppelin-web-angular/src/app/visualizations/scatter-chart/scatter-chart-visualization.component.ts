@@ -25,7 +25,13 @@ import { GraphConfig } from '@zeppelin/sdk';
 
 import { get } from 'lodash';
 
-import { G2VisualizationComponentBase, Visualization, VISUALIZATION } from '@zeppelin/visualization';
+import {
+  G2VisualizationComponentBase,
+  resolveTableColumnKey,
+  TableData,
+  Visualization,
+  VISUALIZATION
+} from '@zeppelin/visualization';
 
 import { VisualizationScatterSettingComponent } from '../common/scatter-setting/scatter-setting.component';
 import { calcTickCount } from '../common/util/calc-tick-count';
@@ -65,7 +71,9 @@ export class ScatterChartVisualizationComponent extends G2VisualizationComponent
 
   renderBefore(config: GraphConfig, chart: G2.Chart) {
     const key = this.getKey();
-    const size = get(config.setting, 'scatterChart.size.name');
+    const sizeItem = get(config.setting, 'scatterChart.size');
+    const tableData = this.visualization.getTransformation?.().dataset as TableData | null | undefined;
+    const size = sizeItem ? (tableData ? resolveTableColumnKey(tableData, sizeItem) : sizeItem.name) : undefined;
     this.setScale(chart);
     chart.tooltip({
       crosshairs: {
