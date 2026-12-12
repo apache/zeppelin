@@ -73,6 +73,22 @@ public class RemoteInterpreterEventServerTest {
   }
 
   @Test
+  void processUnregisterUsesTheProcessInitiatedClosePath() throws Exception {
+    ZeppelinConfiguration zConf = mock(ZeppelinConfiguration.class);
+    InterpreterSettingManager manager = mock(InterpreterSettingManager.class);
+    ManagedInterpreterGroup group = mock(ManagedInterpreterGroup.class);
+    when(manager.getInterpreterGroupById("group-id")).thenReturn(group);
+    RemoteInterpreterEventServer server = new RemoteInterpreterEventServer(zConf, manager);
+    try {
+      server.unRegisterInterpreterProcess("group-id");
+
+      verify(group).closeAfterInterpreterProcessUnregistered();
+    } finally {
+      server.stop();
+    }
+  }
+
+  @Test
   void checkpointDrainsPendingOutputBeforeSaving() throws Exception {
     RemoteInterpreterProcessListener listener = mock(RemoteInterpreterProcessListener.class);
     RemoteInterpreterEventServer server =

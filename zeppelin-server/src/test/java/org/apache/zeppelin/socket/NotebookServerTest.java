@@ -23,12 +23,14 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -47,6 +49,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import com.google.gson.JsonParser;
@@ -357,8 +360,7 @@ class NotebookServerTest extends AbstractTestRestApi {
 
     int sock1SendCount = 0;
     int sock2SendCount = 0;
-    reset(sock1);
-    reset(sock2);
+    clearInvocations(sock1, sock2);
     patchParagraph(sock1, paragraphId, patches[0]);
     assertEquals("ABC", paragraph.getText());
     verify(sock1, times(sock1SendCount)).send(anyString());
@@ -446,8 +448,7 @@ class NotebookServerTest extends AbstractTestRestApi {
       notebookServer.onMessage(sock1, new Message(OP.GET_NOTE).put("id", note1Id).toJson());
       notebookServer.onMessage(sock2, new Message(OP.GET_NOTE).put("id", note1Id).toJson());
 
-      reset(sock1);
-      reset(sock2);
+      clearInvocations(sock1, sock2);
 
       // update object from sock1
       notebookServer.onMessage(sock1,
@@ -516,7 +517,7 @@ class NotebookServerTest extends AbstractTestRestApi {
       // open the same notebook from sockets
       notebookServer.onMessage(sock1, new Message(OP.GET_NOTE).put("id", note1Id).toJson());
 
-      reset(sock1);
+      clearInvocations(sock1);
 
       // bind object from sock1
       notebookServer.onMessage(sock1,
@@ -731,59 +732,58 @@ class NotebookServerTest extends AbstractTestRestApi {
     //Given
     final String varName = "name";
     final String value = "DuyHai DOAN";
+    final String noteId = notebook.createNote("bind-angular-remote", anonymous);
     final Message messageReceived = new Message(OP.ANGULAR_OBJECT_CLIENT_BIND)
-            .put("noteId", "noteId")
+            .put("noteId", noteId)
             .put("name", varName)
             .put("value", value)
             .put("paragraphId", "paragraphId");
 
     try {
-      final Notebook notebook = mock(Notebook.class);
-      notebookServer.setNotebook(() -> notebook);
-      notebookServer.setNotebookService(() -> notebookService);
-      final Note note = mock(Note.class, RETURNS_DEEP_STUBS);
+      NotebookService service = mock(NotebookService.class);
+      notebookServer.setNotebookService(() -> service);
+      when(service.checkAngularObjectWritePermission(eq(noteId), any(), any()))
+          .thenReturn(true);
 
-      when(notebook.processNote(eq("noteId"), Mockito.any())).then(e -> e.getArgument(1, NoteProcessor.class).process(note));
-      final Paragraph paragraph = mock(Paragraph.class, RETURNS_DEEP_STUBS);
-      when(note.getParagraph("paragraphId")).thenReturn(paragraph);
-
-      final RemoteAngularObjectRegistry mdRegistry = mock(RemoteAngularObjectRegistry.class);
-      final InterpreterGroup mdGroup = new InterpreterGroup("mdGroup");
-      mdGroup.setAngularObjectRegistry(mdRegistry);
-
-      when(paragraph.getBindedInterpreter().getInterpreterGroup()).thenReturn(mdGroup);
-
-      final AngularObject<String> ao1 = AngularObjectBuilder.build(varName, value, "noteId",
+      final AngularObject<String> ao1 = AngularObjectBuilder.build(varName, value, noteId,
               "paragraphId");
 
-      when(mdRegistry.addAndNotifyRemoteProcess(varName, value, "noteId", "paragraphId"))
-              .thenReturn(ao1);
+      doAnswer(invocation -> {
+        NotebookService.AngularObjectWriteCallback callback = invocation.getArgument(5);
+        callback.onSuccess("mdGroup", ao1, invocation.getArgument(4));
+        return null;
+      }).when(service).bindAngularObject(eq(noteId), eq("paragraphId"), eq(varName),
+          eq(value), any(), any());
 
-      NotebookSocket conn = mock(NotebookSocket.class);
-      NotebookSocket otherConn = mock(NotebookSocket.class);
+      NotebookSocket conn = createWebSocket();
+      NotebookSocket otherConn = createWebSocket();
+      conn.setUser("anonymous");
+      otherConn.setUser("anonymous");
 
       final String mdMsg1 = notebookServer.serializeMessage(new Message(OP.ANGULAR_OBJECT_UPDATE)
               .put("angularObject", ao1)
               .put("interpreterGroupId", "mdGroup")
-              .put("noteId", "noteId")
+              .put("noteId", noteId)
               .put("paragraphId", "paragraphId"));
 
       Set<NotebookSocket> sockets = new HashSet<>();
       sockets.add(otherConn);
       sockets.add(conn);
-      notebookServer.getConnectionManager().noteSocketMap.put("noteId", sockets);
+      notebookServer.getConnectionManager().noteSocketMap.put(noteId, sockets);
 
       // When
-      notebookServer.angularObjectClientBind(conn, messageReceived);
+      notebookServer.angularObjectClientBind(conn, serviceContext("anonymous"), messageReceived);
 
       // Then
-      verify(mdRegistry, never()).addAndNotifyRemoteProcess(varName, value, "noteId", null);
-
-      verify(otherConn).send(mdMsg1);
+      ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
+      verify(otherConn).send(sent.capture());
+      assertEquals(JsonParser.parseString(mdMsg1), JsonParser.parseString(sent.getValue()));
     } finally {
       // reset these so that it won't affect other tests
+      notebookServer.getConnectionManager().noteSocketMap.remove(noteId);
       notebookServer.setNotebook(() -> NotebookServerTest.notebook);
       notebookServer.setNotebookService(() -> NotebookServerTest.notebookService);
+      notebook.removeNote(noteId, anonymous);
     }
   }
 
@@ -792,54 +792,55 @@ class NotebookServerTest extends AbstractTestRestApi {
     //Given
     final String varName = "name";
     final String value = "val";
+    final String noteId = notebook.createNote("unbind-angular-remote", anonymous);
     final Message messageReceived = new Message(OP.ANGULAR_OBJECT_CLIENT_UNBIND)
-            .put("noteId", "noteId")
+            .put("noteId", noteId)
             .put("name", varName)
             .put("paragraphId", "paragraphId");
 
     try {
-      final Notebook notebook = mock(Notebook.class);
-      notebookServer.setNotebook(() -> notebook);
-      notebookServer.setNotebookService(() -> notebookService);
-      final Note note = mock(Note.class, RETURNS_DEEP_STUBS);
-      when(notebook.processNote(eq("noteId"), Mockito.any())).then(e -> e.getArgument(1, NoteProcessor.class).process(note));
-      final Paragraph paragraph = mock(Paragraph.class, RETURNS_DEEP_STUBS);
-      when(note.getParagraph("paragraphId")).thenReturn(paragraph);
+      NotebookService service = mock(NotebookService.class);
+      notebookServer.setNotebookService(() -> service);
+      when(service.checkAngularObjectWritePermission(eq(noteId), any(), any()))
+          .thenReturn(true);
 
-      final RemoteAngularObjectRegistry mdRegistry = mock(RemoteAngularObjectRegistry.class);
-      final InterpreterGroup mdGroup = new InterpreterGroup("mdGroup");
-      mdGroup.setAngularObjectRegistry(mdRegistry);
-
-      when(paragraph.getBindedInterpreter().getInterpreterGroup()).thenReturn(mdGroup);
-
-      final AngularObject<String> ao1 = AngularObjectBuilder.build(varName, value, "noteId",
+      final AngularObject<String> ao1 = AngularObjectBuilder.build(varName, value, noteId,
               "paragraphId");
-      when(mdRegistry.removeAndNotifyRemoteProcess(varName, "noteId", "paragraphId")).thenReturn(ao1);
-      NotebookSocket conn = mock(NotebookSocket.class);
-      NotebookSocket otherConn = mock(NotebookSocket.class);
+      doAnswer(invocation -> {
+        NotebookService.AngularObjectWriteCallback callback = invocation.getArgument(4);
+        callback.onSuccess("mdGroup", ao1, invocation.getArgument(3));
+        return null;
+      }).when(service).unbindAngularObject(eq(noteId), eq("paragraphId"), eq(varName),
+          any(), any());
+      NotebookSocket conn = createWebSocket();
+      NotebookSocket otherConn = createWebSocket();
+      conn.setUser("anonymous");
+      otherConn.setUser("anonymous");
 
       final String mdMsg1 = notebookServer.serializeMessage(new Message(OP.ANGULAR_OBJECT_REMOVE)
-              .put("angularObject", ao1)
+              .put("name", varName)
               .put("interpreterGroupId", "mdGroup")
-              .put("noteId", "noteId")
+              .put("noteId", noteId)
               .put("paragraphId", "paragraphId"));
 
       Set<NotebookSocket> sockets = new HashSet<>();
       sockets.add(otherConn);
       sockets.add(conn);
-      notebookServer.getConnectionManager().noteSocketMap.put("noteId", sockets);
+      notebookServer.getConnectionManager().noteSocketMap.put(noteId, sockets);
 
       // When
-      notebookServer.angularObjectClientUnbind(conn, messageReceived);
+      notebookServer.angularObjectClientUnbind(conn, serviceContext("anonymous"), messageReceived);
 
       // Then
-      verify(mdRegistry, never()).removeAndNotifyRemoteProcess(varName, "noteId", null);
-
-      verify(otherConn).send(mdMsg1);
+      ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
+      verify(otherConn).send(sent.capture());
+      assertEquals(JsonParser.parseString(mdMsg1), JsonParser.parseString(sent.getValue()));
     } finally {
       // reset these so that it won't affect other tests
+      notebookServer.getConnectionManager().noteSocketMap.remove(noteId);
       notebookServer.setNotebook(() -> NotebookServerTest.notebook);
       notebookServer.setNotebookService(() -> NotebookServerTest.notebookService);
+      notebook.removeNote(noteId, anonymous);
     }
   }
 
@@ -876,7 +877,7 @@ class NotebookServerTest extends AbstractTestRestApi {
         verify(conn).send(notebookServer.serializeMessage(expected));
       }
       verify(otherConn, never()).send(anyString());
-      reset(conn);
+      clearInvocations(conn);
 
       AngularObject<String> globalObject = AngularObjectBuilder.build("value", "old", null, null);
       notebookServer.onRemoveAngularObject(groupId, globalObject);
@@ -1156,7 +1157,7 @@ class NotebookServerTest extends AbstractTestRestApi {
       Message responseMessage = notebookServer.deserializeMessage(response.getValue());
       assertEquals(OP.AUTH_INFO, responseMessage.op);
 
-      reset(socket);
+      clearInvocations(socket);
       setNotePermissions(noteId, "binding-owner", "binding-reader");
       notebookServer.getInterpreterBindings(socket, serviceContext("binding-reader"), message);
 
@@ -1191,7 +1192,7 @@ class NotebookServerTest extends AbstractTestRestApi {
       Message responseMessage = notebookServer.deserializeMessage(response.getValue());
       assertEquals(OP.AUTH_INFO, responseMessage.op);
 
-      reset(socket);
+      clearInvocations(socket);
       authorizationService.setWriters(noteId,
           new HashSet<>(Arrays.asList("binding-owner", "binding-writer")));
       notebookServer.saveInterpreterBindings(socket, serviceContext("binding-writer"), message);
@@ -1383,7 +1384,7 @@ class NotebookServerTest extends AbstractTestRestApi {
     String noteId = notebook.createNote("read-forbidden-msg-id", anonymous);
     try {
       setNotePermissions(noteId, "read-owner", "read-owner");
-      reset(socket);
+      clearInvocations(socket);
 
       notebookServer.onMessage(socket,
           new Message(op).withMsgId("read-forbidden").put("id", noteId).toJson());
@@ -1411,14 +1412,14 @@ class NotebookServerTest extends AbstractTestRestApi {
       assertEquals("revision-1", reply.msgId);
       assertEquals(revision.id, reply.data.get("revisionId"));
 
-      reset(socket);
+      clearInvocations(socket);
       notebookServer.onMessage(socket, new Message(OP.NOTE_REVISION).withMsgId("revision-missing")
           .put("noteId", "missing-note").put("revisionId", revision.id).toJson());
 
       assertEquals("revision-missing", onlySent(socket, OP.ERROR_INFO).msgId);
 
       setNotePermissions(noteId, "revision-owner", "revision-owner");
-      reset(socket);
+      clearInvocations(socket);
       notebookServer.onMessage(socket, new Message(OP.NOTE_REVISION).withMsgId("revision-forbidden")
           .put("noteId", noteId).put("revisionId", revision.id).toJson());
 
@@ -1438,13 +1439,13 @@ class NotebookServerTest extends AbstractTestRestApi {
 
     assertEquals("read-throws", onlySent(socket, OP.ERROR_INFO).msgId);
 
-    reset(socket);
+    clearInvocations(socket);
     notebookServer.onMessage(socket,
         new Message(OP.RELOAD_NOTE).withMsgId("reload-throws").put("id", 42).toJson());
 
     assertEquals("reload-throws", onlySent(socket, OP.ERROR_INFO).msgId);
 
-    reset(socket);
+    clearInvocations(socket);
     notebookServer.onMessage(socket, new Message(OP.NOTE_REVISION).withMsgId("revision-throws")
         .put("noteId", 42).put("revisionId", "some-revision").toJson());
 
@@ -1460,7 +1461,7 @@ class NotebookServerTest extends AbstractTestRestApi {
 
     assertNull(onlySent(socket, OP.ERROR_INFO).msgId);
 
-    reset(socket);
+    clearInvocations(socket);
     notebookServer.onMessage(socket,
         new Message(OP.PARAGRAPH_CLEAR_ALL_OUTPUT)
             .withMsgId("clear-throws").put("id", 42).toJson());
@@ -1475,7 +1476,7 @@ class NotebookServerTest extends AbstractTestRestApi {
           new Message(OP.GET_NOTE).withMsgId("reader-read").put("id", noteId).toJson());
       notebookServer.onMessage(writer,
           new Message(OP.GET_NOTE).withMsgId("writer-read").put("id", noteId).toJson());
-      reset(reader, writer);
+      clearInvocations(reader, writer);
 
       notebookServer.onMessage(writer, new Message(OP.PARAGRAPH_CLEAR_ALL_OUTPUT)
           .withMsgId("writer-clear").put("id", noteId).toJson());
@@ -1513,6 +1514,12 @@ class NotebookServerTest extends AbstractTestRestApi {
 
   private NotebookSocket createWebSocket() {
     NotebookSocket sock = mock(NotebookSocket.class);
+    AtomicReference<String> user = new AtomicReference<>();
+    when(sock.getUser()).thenAnswer(invocation -> user.get());
+    doAnswer(invocation -> {
+      user.set(invocation.getArgument(0));
+      return null;
+    }).when(sock).setUser(any());
     return sock;
   }
 

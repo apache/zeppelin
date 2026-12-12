@@ -56,9 +56,22 @@ public class RemoteAngularObjectRegistry extends AngularObjectRegistry {
                                                  final String noteId,
                                                  final String paragraphId) {
 
+    return addAndNotifyRemoteProcess(name, o, noteId, paragraphId, true, false);
+  }
+
+  public AngularObject addAndNotifyRemoteProcess(final String name,
+                                                 final Object o,
+                                                 final String noteId,
+                                                 final String paragraphId,
+                                                 final boolean emit,
+                                                 final boolean requireRunningProcess) {
+
     RemoteInterpreterProcess remoteInterpreterProcess = getRemoteInterpreterProcess();
     if (null == remoteInterpreterProcess || !remoteInterpreterProcess.isRunning()) {
-      return super.add(name, o, noteId, paragraphId, true);
+      if (requireRunningProcess) {
+        throw new IllegalStateException("Interpreter process is not running");
+      }
+      return super.add(name, o, noteId, paragraphId, emit);
     }
 
     remoteInterpreterProcess.callRemoteFunction(client -> {
@@ -66,7 +79,7 @@ public class RemoteAngularObjectRegistry extends AngularObjectRegistry {
       return null;
     });
 
-    return super.add(name, o, noteId, paragraphId, true);
+    return super.add(name, o, noteId, paragraphId, emit);
 
   }
 
@@ -81,16 +94,52 @@ public class RemoteAngularObjectRegistry extends AngularObjectRegistry {
   public AngularObject removeAndNotifyRemoteProcess(final String name,
                                                     final String noteId,
                                                     final String paragraphId) {
+    return removeAndNotifyRemoteProcess(name, noteId, paragraphId, true, false);
+  }
+
+  public AngularObject removeAndNotifyRemoteProcess(final String name,
+                                                    final String noteId,
+                                                    final String paragraphId,
+                                                    final boolean emit,
+                                                    final boolean requireRunningProcess) {
     RemoteInterpreterProcess remoteInterpreterProcess = getRemoteInterpreterProcess();
     if (remoteInterpreterProcess == null || !remoteInterpreterProcess.isRunning()) {
-      return super.remove(name, noteId, paragraphId);
+      if (requireRunningProcess) {
+        throw new IllegalStateException("Interpreter process is not running");
+      }
+      return super.remove(name, noteId, paragraphId, emit);
     }
     remoteInterpreterProcess.callRemoteFunction(client -> {
       client.angularObjectRemove(name, noteId, paragraphId);
       return null;
     });
 
-    return super.remove(name, noteId, paragraphId);
+    return super.remove(name, noteId, paragraphId, emit);
+  }
+
+  /**
+   * Update the remote value before changing the server mirror. A failed or stopped process cannot
+   * leave the local registry and note mirror claiming a value that was never sent.
+   */
+  public AngularObject updateAndNotifyRemoteProcess(AngularObject angularObject, Object value) {
+    if (!(angularObject instanceof RemoteAngularObject)) {
+      throw new IllegalArgumentException("Angular object is not owned by the remote registry");
+    }
+    RemoteInterpreterProcess remoteInterpreterProcess = getRemoteInterpreterProcess();
+    if (remoteInterpreterProcess == null || !remoteInterpreterProcess.isRunning()) {
+      throw new IllegalStateException("Interpreter process is not running");
+    }
+    remoteInterpreterProcess.updateRemoteAngularObject(
+        angularObject.getName(), angularObject.getNoteId(), angularObject.getParagraphId(), value);
+    if (!updateIfCurrent(angularObject, value, false)) {
+      throw new IllegalStateException("Angular object changed during remote update");
+    }
+    return angularObject;
+  }
+
+  @Override
+  protected void setLocalValue(AngularObject angularObject, Object value, boolean emit) {
+    ((RemoteAngularObject) angularObject).set(value, emit, false);
   }
 
   public void removeAllAndNotifyRemoteProcess(String noteId, String paragraphId) {

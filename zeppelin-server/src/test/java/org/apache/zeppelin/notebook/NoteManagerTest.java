@@ -36,12 +36,16 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -271,6 +275,384 @@ class NoteManagerTest {
   }
 
   @Test
+  void exclusiveProcessingHoldsTheNoteIncarnationAcrossReload() throws Exception {
+    Note note = createNote("/prod/exclusive");
+    noteManager.saveNote(note);
+    CountDownLatch mutationEntered = new CountDownLatch(1);
+    CountDownLatch releaseMutation = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> mutation = executor.submit(() -> noteManager.processNoteExclusive(note.getId(), n -> {
+        mutationEntered.countDown();
+        try {
+          assertTrue(releaseMutation.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException(e);
+        }
+        return null;
+      }));
+      assertTrue(mutationEntered.await(5, TimeUnit.SECONDS));
+      Future<?> reload = executor.submit(() -> {
+        noteManager.reloadNotes();
+        return null;
+      });
+
+      assertThrows(TimeoutException.class, () -> reload.get(100, TimeUnit.MILLISECONDS));
+      releaseMutation.countDown();
+      mutation.get(5, TimeUnit.SECONDS);
+      reload.get(5, TimeUnit.SECONDS);
+    } finally {
+      releaseMutation.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void onlyJobCallbacksCanJoinAReadGenerationAheadOfQueuedReload() throws Exception {
+    Note note = createNote("/prod/callback-fairness");
+    noteManager.saveNote(note);
+    CountDownLatch initialReadEntered = new CountDownLatch(1);
+    CountDownLatch releaseInitialRead = new CountDownLatch(1);
+    AtomicReference<Thread> reloadThread = new AtomicReference<>();
+    List<String> completionOrder = Collections.synchronizedList(new ArrayList<>());
+    ExecutorService executor = Executors.newFixedThreadPool(4);
+    try {
+      Future<?> initialRead = executor.submit(() -> noteManager.processNote(note.getId(), n -> {
+        initialReadEntered.countDown();
+        try {
+          assertTrue(releaseInitialRead.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException(e);
+        }
+        return null;
+      }));
+      assertTrue(initialReadEntered.await(5, TimeUnit.SECONDS));
+
+      Future<?> reload = executor.submit(() -> {
+        reloadThread.set(Thread.currentThread());
+        noteManager.processNote(note.getId(), true, reloaded -> {
+          completionOrder.add("reload");
+          return null;
+        });
+        return null;
+      });
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while ((reloadThread.get() == null
+          || reloadThread.get().getState() != Thread.State.WAITING)
+          && System.nanoTime() < deadline) {
+        Thread.onSpinWait();
+      }
+      assertNotNull(reloadThread.get());
+      assertEquals(Thread.State.WAITING, reloadThread.get().getState());
+
+      Future<?> ordinaryRead = executor.submit(() -> noteManager.processNote(note.getId(), n -> {
+        completionOrder.add("ordinary");
+        return null;
+      }));
+      Future<?> callback = executor.submit(
+          () -> noteManager.processNoteFromJobCallback(note.getId(), note, n -> null));
+
+      callback.get(5, TimeUnit.SECONDS);
+      assertThrows(TimeoutException.class,
+          () -> ordinaryRead.get(100, TimeUnit.MILLISECONDS));
+
+      releaseInitialRead.countDown();
+      initialRead.get(5, TimeUnit.SECONDS);
+      reload.get(5, TimeUnit.SECONDS);
+      ordinaryRead.get(5, TimeUnit.SECONDS);
+      assertEquals(List.of("reload", "ordinary"), completionOrder);
+    } finally {
+      releaseInitialRead.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void exclusiveProcessingHoldsTheNoteIncarnationAcrossRemoval() throws Exception {
+    Note note = createNote("/prod/exclusive-remove");
+    noteManager.saveNote(note);
+    CountDownLatch mutationEntered = new CountDownLatch(1);
+    CountDownLatch releaseMutation = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> mutation = executor.submit(() -> noteManager.processNoteExclusive(note.getId(), n -> {
+        mutationEntered.countDown();
+        try {
+          assertTrue(releaseMutation.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException(e);
+        }
+        return null;
+      }));
+      assertTrue(mutationEntered.await(5, TimeUnit.SECONDS));
+      Future<?> removal = executor.submit(() -> {
+        noteManager.removeNote(note.getId(), AuthenticationInfo.ANONYMOUS);
+        return null;
+      });
+
+      assertThrows(TimeoutException.class, () -> removal.get(100, TimeUnit.MILLISECONDS));
+      releaseMutation.countDown();
+      mutation.get(5, TimeUnit.SECONDS);
+      removal.get(5, TimeUnit.SECONDS);
+      assertFalse(noteManager.getNotesInfo().containsKey(note.getId()));
+    } finally {
+      releaseMutation.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void regularProcessingDoesNotBlockAnUnrelatedLifecycleMutation() throws Exception {
+    Note processing = createNote("/prod/processing");
+    processing.setId("Aa");
+    Note moving = createNote("/prod/moving");
+    moving.setId("BB");
+    // "Aa" and "BB" have the same Java hash, so they deliberately share a lifecycle stripe.
+    assertEquals(processing.getId().hashCode(), moving.getId().hashCode());
+    noteManager.saveNote(processing);
+    noteManager.saveNote(moving);
+
+    CountDownLatch processingEntered = new CountDownLatch(1);
+    CountDownLatch releaseProcessing = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> read = executor.submit(() -> noteManager.processNote(processing.getId(), note -> {
+        processingEntered.countDown();
+        try {
+          assertTrue(releaseProcessing.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException(e);
+        }
+        return null;
+      }));
+      assertTrue(processingEntered.await(5, TimeUnit.SECONDS));
+
+      Future<?> move = executor.submit(() -> {
+        noteManager.moveNote(moving.getId(), "/prod/moved", AuthenticationInfo.ANONYMOUS);
+        return null;
+      });
+      move.get(5, TimeUnit.SECONDS);
+      assertEquals("/prod/moved", noteManager.getNotesInfo().get(moving.getId()));
+
+      releaseProcessing.countDown();
+      read.get(5, TimeUnit.SECONDS);
+    } finally {
+      releaseProcessing.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void staleProcessingCannotRecreateADeletedReloadedNote() throws Exception {
+    ReloadingNotebookRepo repo = new ReloadingNotebookRepo();
+    NoteManager manager = new NoteManager(repo, zConf);
+    Note original = createNote("/prod/reloaded");
+    manager.saveNote(original);
+
+    Note replacement = createNote(original.getPath());
+    replacement.setId(original.getId());
+    repo.setReloadedNote(replacement);
+
+    CountDownLatch staleProcessingEntered = new CountDownLatch(1);
+    CountDownLatch releaseStaleProcessing = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> staleProcessing = executor.submit(() -> manager.processNote(original.getId(), note -> {
+        assertSame(original, note);
+        staleProcessingEntered.countDown();
+        try {
+          assertTrue(releaseStaleProcessing.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException(e);
+        }
+        return null;
+      }));
+      assertTrue(staleProcessingEntered.await(5, TimeUnit.SECONDS));
+
+      Future<Note> reload = executor.submit(
+          () -> manager.processNote(original.getId(), true, note -> note));
+      assertThrows(TimeoutException.class, () -> reload.get(100, TimeUnit.MILLISECONDS));
+
+      releaseStaleProcessing.countDown();
+      staleProcessing.get(5, TimeUnit.SECONDS);
+      assertSame(replacement, reload.get(5, TimeUnit.SECONDS));
+      manager.processNoteExclusive(original.getId(), note -> {
+        assertSame(replacement, note);
+        return null;
+      });
+      manager.saveNote(original);
+      assertSame(replacement, manager.processNote(original.getId(), note -> note));
+      manager.removeNote(original.getId(), AuthenticationInfo.ANONYMOUS);
+
+      manager.saveNote(original);
+
+      assertTrue(original.isRemoved());
+      assertTrue(replacement.isRemoved());
+      assertFalse(manager.getNotesInfo().containsKey(original.getId()));
+      assertNull(manager.processNote(original.getId(), note -> note));
+      assertFalse(repo.list(AuthenticationInfo.ANONYMOUS).containsKey(original.getId()));
+    } finally {
+      releaseStaleProcessing.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void evictedIncarnationCannotRecreateADeletedNote() throws Exception {
+    Note original = createNote("/prod/evicted");
+    noteManager.saveNote(original);
+    for (int i = 0; i < zConf.getNoteCacheThreshold(); i++) {
+      noteManager.saveNote(createNote("/prod/fill_" + i));
+    }
+    assertFalse(original.isRemoved());
+
+    noteManager.removeNote(original.getId(), AuthenticationInfo.ANONYMOUS);
+    assertTrue(original.isRemoved());
+    noteManager.saveNote(original);
+
+    assertFalse(noteManager.getNotesInfo().containsKey(original.getId()));
+    assertNull(noteManager.processNote(original.getId(), note -> note));
+  }
+
+  @Test
+  void explicitReplacementBecomesTheOnlySaveableIncarnation() throws Exception {
+    Note original = createNote("/prod/revision");
+    noteManager.saveNote(original);
+    Note replacement = createNote(original.getPath());
+    replacement.setId(original.getId());
+
+    noteManager.processNoteExclusive(original.getId(), current -> {
+      assertSame(original, current);
+      noteManager.replaceNote(replacement, AuthenticationInfo.ANONYMOUS);
+      return null;
+    });
+    noteManager.saveNote(original);
+
+    assertTrue(original.isRemoved());
+    assertSame(replacement, noteManager.processNote(original.getId(), note -> note));
+  }
+
+  @Test
+  void globalReloadRetiresADeletedCachedIncarnationBeforeLateSave() throws Exception {
+    ReloadingNotebookRepo repo = new ReloadingNotebookRepo();
+    NoteManager manager = new NoteManager(repo, zConf);
+    Note original = createNote("/prod/global-reload");
+    manager.saveNote(original);
+
+    CountDownLatch processingEntered = new CountDownLatch(1);
+    CountDownLatch releaseProcessing = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> processing = executor.submit(() -> manager.processNote(original.getId(), note -> {
+        processingEntered.countDown();
+        try {
+          assertTrue(releaseProcessing.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException(e);
+        }
+        manager.saveNote(note);
+        return null;
+      }));
+      assertTrue(processingEntered.await(5, TimeUnit.SECONDS));
+
+      repo.remove(original.getId(), original.getPath(), AuthenticationInfo.ANONYMOUS);
+      Future<?> reload = executor.submit(() -> {
+        manager.reloadNotes();
+        return null;
+      });
+      reload.get(5, TimeUnit.SECONDS);
+
+      releaseProcessing.countDown();
+      processing.get(5, TimeUnit.SECONDS);
+      assertTrue(original.isRemoved());
+      assertFalse(manager.getNotesInfo().containsKey(original.getId()));
+      assertFalse(repo.list(AuthenticationInfo.ANONYMOUS).containsKey(original.getId()));
+    } finally {
+      releaseProcessing.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void folderMoveUpdatesCachedPathBeforeLateSave() throws Exception {
+    ReloadingNotebookRepo repo = new ReloadingNotebookRepo();
+    NoteManager manager = new NoteManager(repo, zConf);
+    Note original = createNote("/source/note");
+    manager.saveNote(original);
+
+    CountDownLatch processingEntered = new CountDownLatch(1);
+    CountDownLatch releaseProcessing = new CountDownLatch(1);
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> processing = executor.submit(() -> manager.processNote(original.getId(), note -> {
+        processingEntered.countDown();
+        try {
+          assertTrue(releaseProcessing.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException(e);
+        }
+        manager.saveNote(note);
+        return null;
+      }));
+      assertTrue(processingEntered.await(5, TimeUnit.SECONDS));
+
+      manager.moveFolder("/source", "/destination", AuthenticationInfo.ANONYMOUS);
+      releaseProcessing.countDown();
+      processing.get(5, TimeUnit.SECONDS);
+
+      assertEquals("/destination/note", manager.getNotesInfo().get(original.getId()));
+      assertEquals("/destination/note",
+          repo.list(AuthenticationInfo.ANONYMOUS).get(original.getId()).getPath());
+    } finally {
+      releaseProcessing.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void moveInsideRegularProcessingDoesNotDeadlockWithExclusiveProcessing() throws Exception {
+    Note note = createNote("/source/lock-order");
+    noteManager.saveNote(note);
+    CountDownLatch processingEntered = new CountDownLatch(1);
+    CountDownLatch allowMove = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> processing = executor.submit(() -> noteManager.processNote(note.getId(), current -> {
+        processingEntered.countDown();
+        try {
+          assertTrue(allowMove.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException(e);
+        }
+        noteManager.moveNote(note.getId(), "/destination/renamed",
+            AuthenticationInfo.ANONYMOUS);
+        return null;
+      }));
+      assertTrue(processingEntered.await(5, TimeUnit.SECONDS));
+
+      Future<?> exclusive = executor.submit(
+          () -> noteManager.processNoteExclusive(note.getId(), current -> null));
+      assertThrows(TimeoutException.class, () -> exclusive.get(100, TimeUnit.MILLISECONDS));
+
+      allowMove.countDown();
+      processing.get(5, TimeUnit.SECONDS);
+      exclusive.get(5, TimeUnit.SECONDS);
+      assertEquals("/destination/renamed", noteManager.getNotesInfo().get(note.getId()));
+    } finally {
+      allowMove.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
   void testConcurrentAddNoteAndMoveNoteOnSamePath() throws Exception {
     int rounds = 100, adders = 4;
     for (int r = 0; r < rounds; r++) {
@@ -372,6 +754,19 @@ class NoteManagerTest {
       }
     } finally {
       pool.shutdownNow();
+    }
+  }
+
+  private static class ReloadingNotebookRepo extends InMemoryNotebookRepo {
+    private Note reloadedNote;
+
+    void setReloadedNote(Note reloadedNote) {
+      this.reloadedNote = reloadedNote;
+    }
+
+    @Override
+    public Note get(String noteId, String notePath, AuthenticationInfo subject) throws IOException {
+      return reloadedNote == null ? super.get(noteId, notePath, subject) : reloadedNote;
     }
   }
 

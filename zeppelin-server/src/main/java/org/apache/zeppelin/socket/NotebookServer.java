@@ -170,6 +170,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
   private Provider<NoteParser> noteParser;
   private Provider<NotebookService> notebookServiceProvider;
   private AuthorizationService authorizationService;
+  private final ThreadLocal<ServiceContext> angularObjectWriteContext = new ThreadLocal<>();
   private Provider<JobManagerService> jobManagerServiceProvider;
   private Provider<Assistant> assistantProvider;
   private CompositeDisposable subscriptions;
@@ -556,10 +557,10 @@ public class NotebookServer implements AngularObjectRegistryListener,
           angularObjectUpdated(conn, context, receivedMessage);
           break;
         case ANGULAR_OBJECT_CLIENT_BIND:
-          angularObjectClientBind(conn, receivedMessage);
+          angularObjectClientBind(conn, context, receivedMessage);
           break;
         case ANGULAR_OBJECT_CLIENT_UNBIND:
-          angularObjectClientUnbind(conn, receivedMessage);
+          angularObjectClientUnbind(conn, context, receivedMessage);
           break;
         case CHECKPOINT_NOTE:
           checkpointNote(conn, context, receivedMessage);
@@ -818,7 +819,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
 
   private void inlineBroadcastNote(Note note) {
     Message message = new Message(OP.NOTE).put("note", note);
-    connectionManager.broadcast(note.getId(), message);
+    connectionManager.broadcastToReadersExcept(note.getId(), message, null);
   }
 
   private void inlineBroadcastParagraph(Note note, Paragraph p, String msgId) {
@@ -1511,26 +1512,27 @@ public class NotebookServer implements AngularObjectRegistryListener,
     String interpreterGroupId = (String) fromMessage.get("interpreterGroupId");
     String varName = (String) fromMessage.get("name");
     Object varValue = fromMessage.get("value");
-    String user = fromMessage.principal;
 
     getNotebookService().updateAngularObject(noteId, paragraphId, interpreterGroupId,
         varName, varValue, context,
-        new WebSocketServiceCallback<AngularObject>(conn) {
+        new NotebookService.AngularObjectWriteCallback() {
           @Override
-          public void onSuccess(AngularObject ao, ServiceContext context) throws IOException {
-            super.onSuccess(ao, context);
-            connectionManager.broadcastExcept(noteId,
+          public void onSuccess(String groupId, AngularObject ao, ServiceContext context)
+              throws IOException {
+            connectionManager.broadcastToReadersExcept(noteId,
                 new Message(
                     OP.ANGULAR_OBJECT_UPDATE).put("angularObject", ao)
-                    .put("interpreterGroupId", interpreterGroupId)
+                    .put("interpreterGroupId", groupId)
                     .put("noteId", noteId)
                     .put("paragraphId", ao.getParagraphId()),
                 conn);
-            getNotebook().processNote(noteId,
-              note -> {
-                note.addOrUpdateAngularObject(interpreterGroupId, ao);
-                return null;
-              });
+          }
+
+          @Override
+          public void onFailure(Exception exception, ServiceContext callbackContext)
+              throws IOException {
+            new WebSocketServiceCallback<AngularObject>(conn)
+                .onFailure(exception, callbackContext);
           }
         });
   }
@@ -1540,68 +1542,93 @@ public class NotebookServer implements AngularObjectRegistryListener,
    * registry given a noteId and a paragraph id.
    * 2. Save AngularObject to note.
    */
-  protected void angularObjectClientBind(NotebookSocket conn, Message fromMessage) throws Exception {
+  protected void angularObjectClientBind(NotebookSocket conn, ServiceContext context,
+                                         Message fromMessage) throws Exception {
+    String noteId = fromMessage.getType("noteId");
+    if (!getNotebookService().checkAngularObjectWritePermission(
+        noteId, context, new WebSocketServiceCallback<>(conn))) {
+      return;
+    }
+    angularObjectWriteContext.set(context);
+    try {
+      angularObjectClientBind(conn, fromMessage);
+    } finally {
+      angularObjectWriteContext.remove();
+    }
+  }
+
+  protected void angularObjectClientBind(NotebookSocket conn, Message fromMessage)
+      throws Exception {
     String noteId = fromMessage.getType("noteId");
     String varName = fromMessage.getType("name");
     Object varValue = fromMessage.get("value");
     String paragraphId = fromMessage.getType("paragraphId");
-    if (paragraphId == null) {
-      throw new IllegalArgumentException(
-          "target paragraph not specified for " + "angular value bind");
+    ServiceContext context = angularObjectWriteContext.get();
+    if (context == null) {
+      throw new ForbiddenException("Insufficient privileges");
     }
-
-    getNotebook().processNote(noteId,
-      note -> {
-        if (note != null) {
-          InterpreterGroup interpreterGroup;
-          try {
-            interpreterGroup = findInterpreterGroupForParagraph(note, paragraphId);
-          } catch (Exception e) {
-            LOGGER.error("No interpreter group found for noteId {} and paragraphId {}", noteId, paragraphId, e);
-            return null;
-          }
-          final RemoteAngularObjectRegistry registry = (RemoteAngularObjectRegistry)
-              interpreterGroup.getAngularObjectRegistry();
-          AngularObject ao = pushAngularObjectToRemoteRegistry(noteId, paragraphId, varName, varValue,
-              registry, interpreterGroup.getId(), conn);
-          note.addOrUpdateAngularObject(interpreterGroup.getId(), ao);
-        }
-        return null;
-      });
+    getNotebookService().bindAngularObject(
+        noteId, paragraphId, varName, varValue, context,
+        angularObjectWriteCallback(conn, noteId, paragraphId, OP.ANGULAR_OBJECT_UPDATE));
   }
 
   /**
    * 1. Remove the given Angular variable to the target interpreter(s) angular
-   * registry given a noteId and an optional list of paragraph id(s).
+   * registry given a noteId and a paragraph id.
    * 2. Delete AngularObject from note.
    */
-  protected void angularObjectClientUnbind(NotebookSocket conn, Message fromMessage) throws Exception {
+  protected void angularObjectClientUnbind(NotebookSocket conn, ServiceContext context,
+                                           Message fromMessage) throws Exception {
+    String noteId = fromMessage.getType("noteId");
+    if (!getNotebookService().checkAngularObjectWritePermission(
+        noteId, context, new WebSocketServiceCallback<>(conn))) {
+      return;
+    }
+    angularObjectWriteContext.set(context);
+    try {
+      angularObjectClientUnbind(conn, fromMessage);
+    } finally {
+      angularObjectWriteContext.remove();
+    }
+  }
+
+  protected void angularObjectClientUnbind(NotebookSocket conn, Message fromMessage)
+      throws Exception {
     String noteId = fromMessage.getType("noteId");
     String varName = fromMessage.getType("name");
     String paragraphId = fromMessage.getType("paragraphId");
-    if (paragraphId == null) {
-      throw new IllegalArgumentException(
-          "target paragraph not specified for " + "angular value unBind");
+    ServiceContext context = angularObjectWriteContext.get();
+    if (context == null) {
+      throw new ForbiddenException("Insufficient privileges");
     }
+    getNotebookService().unbindAngularObject(
+        noteId, paragraphId, varName, context,
+        angularObjectWriteCallback(conn, noteId, paragraphId, OP.ANGULAR_OBJECT_REMOVE));
+  }
 
-    getNotebook().processNote(noteId,
-      note -> {
-        if (note != null) {
-          InterpreterGroup interpreterGroup;
-          try {
-            interpreterGroup = findInterpreterGroupForParagraph(note, paragraphId);
-          } catch (Exception e) {
-            LOGGER.error("No interpreter group found for noteId {} and paragraphId {}", noteId, paragraphId, e);
-            return null;
-          }
-          final RemoteAngularObjectRegistry registry =
-              (RemoteAngularObjectRegistry) interpreterGroup.getAngularObjectRegistry();
-          AngularObject ao =
-              removeAngularFromRemoteRegistry(noteId, paragraphId, varName, registry, interpreterGroup.getId(), conn);
-          note.deleteAngularObject(interpreterGroup.getId(), noteId, paragraphId, varName);
+  private NotebookService.AngularObjectWriteCallback angularObjectWriteCallback(
+      NotebookSocket conn, String noteId, String paragraphId, OP successOperation) {
+    return new NotebookService.AngularObjectWriteCallback() {
+      @Override
+      public void onSuccess(String interpreterGroupId, AngularObject angularObject,
+                            ServiceContext context) {
+        Message message = new Message(successOperation)
+            .put("interpreterGroupId", interpreterGroupId)
+            .put("noteId", noteId)
+            .put("paragraphId", paragraphId);
+        if (successOperation == OP.ANGULAR_OBJECT_REMOVE) {
+          message.put("name", angularObject.getName());
+        } else {
+          message.put("angularObject", angularObject);
         }
-        return null;
-      });
+        connectionManager.broadcastToReadersExcept(noteId, message, conn);
+      }
+
+      @Override
+      public void onFailure(Exception exception, ServiceContext context) throws IOException {
+        new WebSocketServiceCallback<AngularObject>(conn).onFailure(exception, context);
+      }
+    };
   }
 
   private InterpreterGroup findInterpreterGroupForParagraph(Note note, String paragraphId) throws Exception {
@@ -2184,32 +2211,51 @@ public class NotebookServer implements AngularObjectRegistryListener,
           LOGGER.info("Job {} starts to RUNNING", p.getId());
         }
 
-        try {
-          String noteId = p.getNote().getId();
-          getNotebook().processNote(noteId,
-              note -> {
-                if (note == null) {
-                  LOGGER.warn("Note {} doesn't existed.", noteId);
-                  return null;
-                } else {
-                  getNotebook().saveNote(p.getNote(), p.getAuthenticationInfo());
-                }
-                return null;
-              });
-        } catch (IOException e) {
-          LOGGER.error(e.toString(), e);
-        }
       }
 
-      p.setStatusToUserParagraph(p.getStatus());
-      broadcastParagraph(p.getNote(), p, MSG_ID_NOT_DEFINED);
       try {
-        broadcastUpdateNoteJobInfo(p.getNote(), System.currentTimeMillis() - 5000);
+        Note jobNote = p.getNote();
+        String noteId = jobNote.getId();
+        boolean accepted = getNotebook().processNoteFromJobCallback(noteId, jobNote, note -> {
+          Paragraph currentParagraph = note == null ? null : note.getParagraph(p.getId());
+          boolean currentPersonalizedParagraph = currentParagraph != null
+              && currentParagraph.getUserParagraphMap().values().stream()
+                  .anyMatch(userParagraph -> userParagraph == p);
+          if (currentParagraph != p && !currentPersonalizedParagraph) {
+            LOGGER.warn("Ignore status callback for stale note or paragraph: {}/{}", noteId,
+                p.getId());
+            return false;
+          }
+          if (p.isTerminated() || after == Status.RUNNING) {
+            getNotebook().saveNote(note, p.getAuthenticationInfo());
+          }
+          p.setStatusToUserParagraph(p.getStatus());
+          // NotebookSocket.send only enqueues an asynchronous frame. Keep that bounded enqueue
+          // inside the exact note generation so a replacement cannot receive this paragraph.
+          broadcastParagraph(note, p, MSG_ID_NOT_DEFINED);
+          return true;
+        });
+        if (accepted) {
+          // A status listener can run while the paragraph runner still holds this note generation.
+          // Dispatch the all-note job-manager scan without joining it, so a scan blocked on another
+          // note cannot keep this callback or its runner in a cross-note lifecycle cycle.
+          broadcastUpdateNoteJobInfoAsync(jobNote);
+        }
       } catch (IOException e) {
-        LOGGER.error("can not broadcast for job manager", e);
+        LOGGER.error(e.toString(), e);
       }
     }
 
+  }
+
+  void broadcastUpdateNoteJobInfoAsync(Note note) {
+    executorService.submit(() -> {
+      try {
+        broadcastUpdateNoteJobInfo(note, System.currentTimeMillis() - 5000);
+      } catch (IOException e) {
+        LOGGER.error("can not broadcast for job manager", e);
+      }
+    });
   }
 
   @Override
