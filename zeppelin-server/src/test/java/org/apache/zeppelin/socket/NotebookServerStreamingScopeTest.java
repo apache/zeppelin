@@ -85,7 +85,7 @@ class NotebookServerStreamingScopeTest {
         "note", "para", 0, null, InterpreterResult.Type.TEXT, "private update");
 
     verify(connections, never()).broadcast(eq("note"), any());
-    verify(connections, never()).multicastToUser(any(), any());
+    verify(connections, never()).multicastToUser(any(), eq("note"), any());
   }
 
   @Test
@@ -98,7 +98,7 @@ class NotebookServerStreamingScopeTest {
         "note", "para", 0, "owner", InterpreterResult.Type.TEXT, "mine too");
 
     verify(connections, never()).broadcast(eq("note"), any());
-    verify(connections, times(2)).multicastToUser(eq("owner"), any());
+    verify(connections, times(2)).multicastToUser(eq("owner"), eq("note"), any());
   }
 
   // The shared user field only tracks the note owner's runs, so reading it misaddressed
@@ -112,8 +112,8 @@ class NotebookServerStreamingScopeTest {
 
     server.onParagraphOutputAppend("note", "para", 0, "runner", "mine");
 
-    verify(connections).multicastToUser(eq("runner"), any());
-    verify(connections, never()).multicastToUser(eq("stale-owner"), any());
+    verify(connections).multicastToUser(eq("runner"), eq("note"), any());
+    verify(connections, never()).multicastToUser(eq("stale-owner"), eq("note"), any());
   }
 
   @Test
@@ -151,8 +151,8 @@ class NotebookServerStreamingScopeTest {
     assertNull(ownerParagraph.getReturn(), "the owner's output survived its own clear");
     assertNotNull(otherParagraph.getReturn(), "another user's output was cleared");
     assertEquals("untouched", otherParagraph.getReturn().message().get(0).getData());
-    verify(connections).multicastToUser(eq("owner"), any());
-    verify(connections, never()).multicastToUser(eq("other"), any());
+    verify(connections).multicastToUser(eq("owner"), eq("note"), any());
+    verify(connections, never()).multicastToUser(eq("other"), eq("note"), any());
   }
 
   // With paragraph status and progress events off, no streaming message is sent at all and the
@@ -174,7 +174,7 @@ class NotebookServerStreamingScopeTest {
     server.onParagraphOutputClear("note", "para", "owner");
 
     verify(connections, never()).broadcast(eq("note"), any());
-    verify(connections, never()).multicastToUser(any(), any());
+    verify(connections, never()).multicastToUser(any(), eq("note"), any());
     assertNotNull(ownerParagraph.getReturn(), "the terminal result was discarded");
     assertEquals("terminal", ownerParagraph.getReturn().message().get(0).getData());
   }
@@ -221,6 +221,6 @@ class NotebookServerStreamingScopeTest {
     assertEquals(1, checkpointedFutureUserResult.message().size());
     assertEquals("buffered result", checkpointedFutureUserResult.message().get(0).getData());
     verify(connections, never()).broadcast(eq("note"), any());
-    verify(connections, never()).multicastToUser(any(), any());
+    verify(connections, never()).multicastToUser(any(), eq("note"), any());
   }
 }

@@ -31,6 +31,7 @@ import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.Response;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.shiro.SecurityUtils;
 import org.apache.zeppelin.annotation.ZeppelinApi;
 import org.apache.zeppelin.server.JsonResponse;
 import org.apache.zeppelin.service.AuthenticationService;
@@ -71,7 +72,10 @@ public class SecurityRestApi extends AbstractRestApi {
     if ("anonymous".equals(principal)) {
       ticketEntry = TicketContainer.ANONYMOUS_ENTRY;
     } else {
-      ticketEntry = TicketContainer.instance.getTicketEntry(principal, roles);
+      ticketEntry = TicketContainer.instance.issue(SecurityUtils.getSubject(), principal, roles);
+      if (ticketEntry == null) {
+        return new JsonResponse<>(Response.Status.UNAUTHORIZED).build();
+      }
     }
 
     Map<String, String> data = new HashMap<>();

@@ -79,13 +79,15 @@ class SecurityRestApiTest extends AbstractTestRestApi {
         CoreMatchers.equalTo("admin"));
     assertThat("Paramater ticket", body.get("ticket"),
         CoreMatchers.not("anonymous"));
+    assertThat("Ticket remains valid after the REST request",
+        TicketContainer.instance.authenticate(body.get("principal"), body.get("ticket")),
+        CoreMatchers.notNullValue());
     get.close();
   }
 
   @Test
   void testLoginTicketIsNotLogged() throws IOException {
     String principal = "user1";
-    TicketContainer.instance.removeTicket(principal);
     TestAppender appender = new TestAppender();
     Logger logger = Logger.getLogger(LoginRestApi.class);
     Level previousLevel = logger.getLevel();
@@ -119,14 +121,12 @@ class SecurityRestApiTest extends AbstractTestRestApi {
       logger.setLevel(previousLevel);
       logger.setAdditivity(previousAdditivity);
       appender.close();
-      TicketContainer.instance.removeTicket(principal);
     }
   }
 
   @Test
   void testSecurityTicketIsNotLogged() throws IOException {
     String principal = "user2";
-    TicketContainer.instance.removeTicket(principal);
     TestAppender appender = new TestAppender();
     Logger logger = Logger.getLogger(SecurityRestApi.class);
     Level previousLevel = logger.getLevel();
@@ -152,7 +152,6 @@ class SecurityRestApiTest extends AbstractTestRestApi {
       logger.setLevel(previousLevel);
       logger.setAdditivity(previousAdditivity);
       appender.close();
-      TicketContainer.instance.removeTicket(principal);
     }
   }
 
