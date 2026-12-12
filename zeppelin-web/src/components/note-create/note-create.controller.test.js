@@ -14,26 +14,32 @@ describe('Controller: NoteCreateCtrl', function() {
     });
   }));
 
-  it('should create a new name from current name when cloneNoteName is called', function() {
-    let notesList = [
-      {path: 'dsds 1', id: '1'},
-      {path: 'dsds 2', id: '2'},
-      {path: 'test name', id: '3'},
-      {path: 'aa bb cc', id: '4'},
-      {path: 'Untitled Note 6', id: '4'},
-    ];
+  it('suggests the next copy number for the source path', function() {
+    noteList.setNotes([
+      {path: '/dsds 1', id: '1'},
+      {path: '/dsds 2', id: '2'},
+      {path: '/test name', id: '3'},
+      {path: '/aa bb cc', id: '4'},
+      {path: '/Untitled Note 6', id: '5'},
+    ]);
 
-    noteList.setNotes(notesList);
+    expect(ctrl.cloneNoteName('/test name')).toEqual('test name 1');
+    expect(ctrl.cloneNoteName('/aa bb cc')).toEqual('aa bb cc 1');
+    expect(ctrl.cloneNoteName('/Untitled Note 6')).toEqual('Untitled Note 7');
+    expect(ctrl.cloneNoteName('/My_note')).toEqual('My_note 1');
+    expect(ctrl.cloneNoteName('/dsds 2')).toEqual('dsds 3');
+  });
 
-    ctrl.sourceNoteName = 'test name';
-    expect(ctrl.cloneNoteName()).toEqual('test name 1');
-    ctrl.sourceNoteName = 'aa bb cc';
-    expect(ctrl.cloneNoteName()).toEqual('aa bb cc 1');
-    ctrl.sourceNoteName = 'Untitled Note 6';
-    expect(ctrl.cloneNoteName()).toEqual('Untitled Note 7');
-    ctrl.sourceNoteName = 'My_note';
-    expect(ctrl.cloneNoteName()).toEqual('My_note 1');
-    ctrl.sourceNoteName = 'dsds 2';
-    expect(ctrl.cloneNoteName()).toEqual('dsds 3');
+  it('counts only numbered copies in the source folder when opening the clone dialog', function() {
+    noteList.setNotes([
+      {path: '/team/Revenue (USD)', id: '1'},
+      {path: '/team/Revenue (USD) 10', id: '2'},
+      {path: '/team/Revenue (USD) 20 draft', id: '3'},
+      {path: '/other/Revenue (USD) 30', id: '4'},
+    ]);
+
+    ctrl.preVisible(true, '/team/Revenue (USD)');
+
+    expect(scope.note.notename).toEqual('/team/Revenue (USD) 11');
   });
 });

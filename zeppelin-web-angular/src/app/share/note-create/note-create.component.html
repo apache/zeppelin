@@ -47,7 +47,7 @@
   </nz-form-item>
 
   <div class="modal-footer ant-modal-footer">
-    <button nz-button nzType="primary" (click)="createNote()">
+    <button nz-button nzType="primary" [disabled]="noteName === undefined" (click)="createNote()">
       @if (cloneNote) {
         Clone
       } @else {
