@@ -15,6 +15,7 @@ import { Component, ElementRef, OnDestroy } from '@angular/core';
 import * as G2 from '@antv/g2';
 
 import { GraphConfig } from '@zeppelin/sdk';
+import { resolveTableColumnKey, TableData } from './table-data';
 import { Visualization } from './visualization';
 
 @Component({
@@ -49,9 +50,16 @@ export abstract class G2VisualizationComponentBase implements OnDestroy {
     if (!this.config) {
       throw new Error(`Can't find the config, Please make sure on correct assignment.`);
     }
+    const tableData = this.visualization.getTransformation?.().dataset as TableData | null | undefined;
+    if (this.config.mode === 'scatterChart') {
+      const xAxis = this.config.setting?.scatterChart?.xAxis;
+      if (xAxis) {
+        return tableData ? resolveTableColumnKey(tableData, xAxis) : xAxis.name;
+      }
+    }
     let key = '';
     if (this.config.keys && this.config.keys[0]) {
-      key = this.config.keys[0].name;
+      key = tableData ? resolveTableColumnKey(tableData, this.config.keys[0]) : this.config.keys[0].name;
     }
     return key;
   }

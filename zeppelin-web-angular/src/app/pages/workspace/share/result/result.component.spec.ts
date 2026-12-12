@@ -243,4 +243,29 @@ describe('built-in visualizations without external bundles', () => {
     expect(configChange).toHaveBeenLastCalledWith({ graph });
     expect(result.frontEndError).toBe('');
   });
+
+  it('preserves duplicate column names and values when copying table data', () => {
+    const result = component();
+    result.result = { type: DatasetType.TABLE, data: 'a\ta\n1\t2' };
+    result.tableData.loadParagraphResult(result.result);
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true
+    });
+    try {
+      result.copyToClipboard('tsv');
+      result.copyToClipboard('csv');
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        value: originalClipboard,
+        configurable: true
+      });
+    }
+
+    expect(writeText).toHaveBeenNthCalledWith(1, 'a\ta\n1\t2');
+    expect(writeText).toHaveBeenNthCalledWith(2, 'a,a\n1,2');
+  });
 });

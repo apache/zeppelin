@@ -12,11 +12,21 @@
  */
 
 import { ChangeDetectorRef } from '@angular/core';
+import { DatasetType } from '@zeppelin/sdk';
 import { describe, expect, it, vi } from 'vitest';
+import * as xlsx from 'xlsx';
 
-import { Visualization } from '@zeppelin/visualization';
+import { TableData, Visualization } from '@zeppelin/visualization';
 
 import { TableVisualizationComponent } from './table-visualization.component';
+
+vi.mock('xlsx', async importOriginal => {
+  const actual = await importOriginal<typeof import('xlsx')>();
+  return {
+    ...actual,
+    writeFile: vi.fn()
+  };
+});
 
 const createComponent = () => {
   const rows = Array.from({ length: 25 }, (_, index) => ({ id: String(index + 1) }));
@@ -83,5 +93,38 @@ describe('TableVisualizationComponent page range', () => {
 
     expect(component.pageIndex).toBe(2);
     expect(component.rows).toEqual(visualization.transformed.rows);
+  });
+
+  it('preserves duplicate column headers and values when exporting and copying', () => {
+    const tableData = new TableData();
+    tableData.loadParagraphResult({ type: DatasetType.TABLE, data: 'a\ta\n1\t2' });
+    const visualization = { transformed: tableData };
+    const cdr = { markForCheck: vi.fn() } as unknown as ChangeDetectorRef;
+    const component = new TableVisualizationComponent(visualization as unknown as Visualization, cdr);
+    component.render();
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    try {
+      component.copyToClipboard('tsv');
+      component.copyToClipboard('csv');
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', { value: originalClipboard, configurable: true });
+    }
+    expect(writeText).toHaveBeenNthCalledWith(1, 'a\ta\n1\t2');
+    expect(writeText).toHaveBeenNthCalledWith(2, 'a,a\n1,2');
+
+    const writeFileMock = vi.mocked(xlsx.writeFile);
+    writeFileMock.mockClear();
+    component.exportFile('csv');
+    const workbook = writeFileMock.mock.calls[0][0];
+    expect(xlsx.utils.sheet_to_csv(workbook.Sheets.Sheet1)).toBe('a,a\n1,2');
+
+    component.rows = [];
+    writeFileMock.mockClear();
+    component.exportFile('csv');
+    const emptyWorkbook = writeFileMock.mock.calls[0][0];
+    expect(xlsx.utils.sheet_to_csv(emptyWorkbook.Sheets.Sheet1)).toBe('');
   });
 });
