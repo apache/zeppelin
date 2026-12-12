@@ -379,6 +379,24 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
   }
 
   @Test
+  void testReloadInitializesAuthorizationForNewRepositoryNote() throws IOException {
+    Note repositoryNote = new Note();
+    repositoryNote.setPath("/externally-added-note");
+    repositoryNote.setNoteParser(noteParser);
+    notebookRepo.save(repositoryNote, anonymous);
+    Set<String> userAndRoles = new HashSet<>(Arrays.asList("reader"));
+
+    assertFalse(authorizationService.isReader(repositoryNote.getId(), userAndRoles));
+
+    notebook.reloadAllNotes(anonymous);
+
+    assertTrue(authorizationService.isReader(repositoryNote.getId(), userAndRoles));
+    assertTrue(notebook.getNotesInfo(
+        noteId -> authorizationService.isReader(noteId, userAndRoles)).stream()
+        .anyMatch(noteInfo -> repositoryNote.getId().equals(noteInfo.getId())));
+  }
+
+  @Test
   void testLoadAllNotes() {
     try {
       assertEquals(0, notebook.getNotesInfo().size());
