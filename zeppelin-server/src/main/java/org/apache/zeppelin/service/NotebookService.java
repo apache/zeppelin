@@ -466,31 +466,41 @@ public class NotebookService {
       callback.onFailure(new IOException("paragraph is disabled."), context);
       return false;
     }
+    boolean canWrite = authorizationService.isWriter(note.getId(), context.getUserAndRoles());
     // In personalized mode only the note owner may update the master paragraph, so that
     // new users inherit the owner's changes while a non-owner's changes stay in their copy.
     if (!note.isPersonalizedMode()
         || authorizationService.isOwner(note.getId(), context.getUserAndRoles())) {
-      p.setText(text);
-      p.setTitle(title);
+      if (canWrite) {
+        p.setText(text);
+        p.setTitle(title);
+        if (config != null && !config.isEmpty()) {
+          p.mergeConfig(config);
+        }
+      }
       p.setAuthenticationInfo(context.getAutheInfo());
       if (params != null && !params.isEmpty()) {
         p.settings.setParams(params);
-      }
-      if (config != null && !config.isEmpty()) {
-        p.mergeConfig(config);
       }
     }
 
     if (note.isPersonalizedMode()) {
+      Paragraph master = p;
       p = p.getUserParagraph(context.getAutheInfo().getUser());
-      p.setText(text);
-      p.setTitle(title);
+      if (canWrite) {
+        p.setText(text);
+        p.setTitle(title);
+        if (config != null && !config.isEmpty()) {
+          p.mergeConfig(config);
+        }
+      } else {
+        p.setText(master.getText());
+        p.setTitle(master.getTitle());
+        p.setConfig(master.getConfig());
+      }
       p.setAuthenticationInfo(context.getAutheInfo());
       if (params != null && !params.isEmpty()) {
         p.settings.setParams(params);
-      }
-      if (config != null && !config.isEmpty()) {
-        p.mergeConfig(config);
       }
     }
 

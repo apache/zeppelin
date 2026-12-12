@@ -114,7 +114,13 @@ class NotebookServiceTest {
     // Zeppelin does not treat the caller as an anonymous deployment.
     if ("testNoteUpdate()".equals(testInfo.getDisplayName())
         || "testCronRefreshedOnlyWhenTheExpressionChanges()".equals(testInfo.getDisplayName())
-        || "testCloneNoteForbiddenWhenShiroIsConfigured()".equals(testInfo.getDisplayName())) {
+        || "testCloneNoteForbiddenWhenShiroIsConfigured()".equals(testInfo.getDisplayName())
+        || "testRunParagraphHonorsRunnerAndWriterPermissions()".equals(
+            testInfo.getDisplayName())
+        || "testPersonalizedRunnerExecutesCurrentStoredContent()".equals(
+            testInfo.getDisplayName())
+        || "testPersonalizedRunnerDoesNotExecuteStaleCodeForNullMasterText()".equals(
+            testInfo.getDisplayName())) {
       confDir = Files.createTempDirectory("confDir").toAbsolutePath().toFile();
       zConf.setProperty(ZeppelinConfiguration.ConfVars.ZEPPELIN_CONF_DIR.getVarName(),
             confDir.getAbsolutePath());
@@ -678,6 +684,153 @@ class NotebookServiceTest {
     notebookService.clearParagraphOutput(note1Id, p.getId(), context, callback);
     assertNull(p.getReturn());
     verify(callback).onSuccess(p, context);
+  }
+
+  @Test
+  void testRunParagraphHonorsRunnerAndWriterPermissions() throws IOException {
+    String noteId = notebookService.createNote("/run_acl", "test", true, context, callback);
+    authorizationService.setOwners(noteId, Collections.singleton("owner"));
+    authorizationService.setWriters(noteId, Collections.singleton("writer"));
+    authorizationService.setRunners(noteId, Collections.singleton("runner"));
+    Paragraph paragraph = notebook.processNote(noteId,
+      note -> {
+        Paragraph stored = note.getParagraph(0);
+        stored.setText("1+1");
+        stored.setTitle("Stored title");
+        stored.mergeConfig(Collections.singletonMap("colWidth", 6));
+        return stored;
+      });
+    ServiceContext runner = new ServiceContext(new AuthenticationInfo("runner"),
+        Collections.singleton("runner"));
+    Map<String, Object> runnerParams = Collections.singletonMap("name", "runner value");
+
+    paragraph.completion("invalid_code", "invalid_code".length());
+    assertEquals("1+1", paragraph.getText());
+
+    reset(callback);
+    Boolean runnerRunStatus = notebook.processNote(noteId,
+      note -> notebookService.runParagraph(note, paragraph.getId(), "Injected title",
+          "invalid_code", runnerParams, Collections.singletonMap("colWidth", 12), null,
+          false, true, runner, callback));
+    assertEquals(Boolean.TRUE, runnerRunStatus);
+
+    assertEquals("1+1", paragraph.getText());
+    assertEquals("Stored title", paragraph.getTitle());
+    assertEquals(6, paragraph.getConfig().get("colWidth"));
+    assertEquals(runnerParams, paragraph.settings.getParams());
+    assertEquals(Code.SUCCESS, paragraph.getReturn().code());
+    assertEquals("succeed", paragraph.getReturn().message().get(0).getData());
+    verify(callback).onSuccess(paragraph, runner);
+
+    ServiceContext writer = new ServiceContext(new AuthenticationInfo("writer"),
+        Collections.singleton("writer"));
+    reset(callback);
+    Boolean writerRunStatus = notebook.processNote(noteId,
+      note -> notebookService.runParagraph(note, paragraph.getId(), "Writer title",
+          "invalid_code", Collections.emptyMap(), Collections.singletonMap("colWidth", 12), null,
+          false, true, writer, callback));
+    assertEquals(Boolean.TRUE, writerRunStatus);
+
+    assertEquals("invalid_code", paragraph.getText());
+    assertEquals("Writer title", paragraph.getTitle());
+    assertEquals(12, paragraph.getConfig().get("colWidth"));
+    assertEquals(Code.ERROR, paragraph.getReturn().code());
+    verify(callback).onSuccess(paragraph, writer);
+  }
+
+  @Test
+  void testPersonalizedRunnerExecutesCurrentStoredContent() throws IOException {
+    String noteId = notebookService.createNote(
+        "/personalized_runner_stored", "test", true, context, callback);
+    authorizationService.setOwners(noteId, Collections.singleton("owner"));
+    authorizationService.setWriters(noteId, Collections.singleton("writer"));
+    authorizationService.setRunners(noteId, Collections.singleton("runner"));
+    String paragraphId = notebook.processNote(noteId,
+      note -> {
+        note.setPersonalizedMode(true);
+        Paragraph master = note.getParagraph(0);
+        master.setText("1+1");
+        master.setTitle("Stored title");
+        master.setConfig(Collections.singletonMap("colWidth", 6));
+        Paragraph stalePersonal = master.getUserParagraph("runner");
+        stalePersonal.setText("invalid_code");
+        stalePersonal.setTitle("Stale title");
+        stalePersonal.setConfig(Collections.singletonMap("colWidth", 3));
+        return master.getId();
+      });
+    ServiceContext runner = new ServiceContext(new AuthenticationInfo("runner"),
+        Collections.singleton("runner"));
+    Map<String, Object> runtimeParams = Collections.singletonMap("name", "runner value");
+
+    reset(callback);
+    Boolean runStatus = notebook.processNote(noteId,
+      note -> notebookService.runParagraph(note, paragraphId, "Injected title",
+          "injected_code", runtimeParams, Collections.singletonMap("colWidth", 12), null,
+          false, true, runner, callback));
+
+    assertEquals(Boolean.TRUE, runStatus);
+    notebook.processNote(noteId,
+      note -> {
+        Paragraph master = note.getParagraph(paragraphId);
+        assertEquals("1+1", master.getText());
+        assertEquals("Stored title", master.getTitle());
+        assertEquals(6, master.getConfig().get("colWidth"));
+        assertNull(master.getReturn());
+        Paragraph personal = master.getUserParagraphMap().get("runner");
+        assertNotNull(personal);
+        assertEquals("1+1", personal.getText());
+        assertEquals("Stored title", personal.getTitle());
+        assertEquals(6, personal.getConfig().get("colWidth"));
+        assertEquals(runtimeParams, personal.settings.getParams());
+        assertEquals(Code.SUCCESS, personal.getReturn().code());
+        assertEquals("succeed", personal.getReturn().message().get(0).getData());
+        return null;
+      });
+    verify(callback).onSuccess(any(Paragraph.class), eq(runner));
+  }
+
+  @Test
+  void testPersonalizedRunnerDoesNotExecuteStaleCodeForNullMasterText() throws IOException {
+    String noteId = notebookService.createNote(
+        "/personalized_runner_null", "test", true, context, callback);
+    authorizationService.setOwners(noteId, Collections.singleton("owner"));
+    authorizationService.setWriters(noteId, Collections.singleton("writer"));
+    authorizationService.setRunners(noteId, Collections.singleton("runner"));
+    String paragraphId = notebook.processNote(noteId,
+      note -> {
+        note.setPersonalizedMode(true);
+        Paragraph master = note.getParagraph(0);
+        master.setText(null);
+        Paragraph stalePersonal = master.getUserParagraph("runner");
+        stalePersonal.setText("invalid_code");
+        return master.getId();
+      });
+    ServiceContext runner = new ServiceContext(new AuthenticationInfo("runner"),
+        Collections.singleton("runner"));
+
+    reset(callback);
+    Boolean runStatus = notebook.processNote(noteId,
+      note -> notebookService.runParagraph(note, paragraphId, "Injected title",
+          "injected_code", Collections.emptyMap(), Collections.emptyMap(), null,
+          false, true, runner, callback));
+
+    assertEquals(Boolean.TRUE, runStatus);
+    notebook.processNote(noteId,
+      note -> {
+        Paragraph master = note.getParagraph(paragraphId);
+        assertNull(master.getText());
+        assertNull(master.getReturn());
+        Paragraph personal = master.getUserParagraphMap().get("runner");
+        assertNotNull(personal);
+        assertNull(personal.getText());
+        assertNull(personal.getIntpText());
+        assertNull(personal.getScriptText());
+        assertTrue(personal.getLocalProperties().isEmpty());
+        assertNull(personal.getReturn());
+        assertEquals(Status.FINISHED, personal.getStatus());
+        return null;
+      });
+    verify(callback).onSuccess(any(Paragraph.class), eq(runner));
   }
 
   @Test

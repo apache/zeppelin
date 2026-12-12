@@ -80,6 +80,7 @@ import org.apache.zeppelin.scheduler.Job.Status;
 import org.apache.zeppelin.service.JobManagerService;
 import org.apache.zeppelin.service.NotebookService;
 import org.apache.zeppelin.service.ServiceContext;
+import org.apache.zeppelin.ticket.TicketContainer;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -103,6 +104,10 @@ class NotebookServerTest extends AbstractTestRestApi {
   private AuthenticationInfo anonymous;
 
   private static MiniZeppelinServer zepServer;
+  private static MiniZeppelinServer authenticatedZepServer;
+  private static Notebook authenticatedNotebook;
+  private static NotebookServer authenticatedNotebookServer;
+  private static AuthorizationService authenticatedAuthorizationService;
 
   @BeforeAll
   public static void init() throws Exception {
@@ -116,10 +121,24 @@ class NotebookServerTest extends AbstractTestRestApi {
     authorizationService = zepServer.getService(AuthorizationService.class);
     notebookServer = zepServer.getService(NotebookServer.class);
     notebookService = zepServer.getService(NotebookService.class);
+
+    authenticatedZepServer =
+        new MiniZeppelinServer("NotebookServerRunnerPermissionTest");
+    authenticatedZepServer.addConfigFile("shiro.ini",
+        "[users]\nowner = password, owner\nwriter = password, writer\n"
+            + "runner = password, runner\n");
+    authenticatedZepServer.addInterpreter("md");
+    authenticatedZepServer.copyBinDir();
+    authenticatedZepServer.start(false, "NotebookServerRunnerPermissionTestLocator");
+    authenticatedNotebook = authenticatedZepServer.getService(Notebook.class);
+    authenticatedNotebookServer = authenticatedZepServer.getService(NotebookServer.class);
+    authenticatedAuthorizationService =
+        authenticatedZepServer.getService(AuthorizationService.class);
   }
 
   @AfterAll
   public static void destroy() throws Exception {
+    authenticatedZepServer.destroy();
     zepServer.destroy();
   }
 
@@ -1077,6 +1096,119 @@ class NotebookServerTest extends AbstractTestRestApi {
   }
 
   @Test
+  void runnerDoesNotCreateParagraphWhenRunningLastParagraph() throws Exception {
+    TicketContainer.Entry runnerTicket =
+        TicketContainer.instance.getTicketEntry("runner", Collections.singleton("runner"));
+    AuthenticationInfo owner = new AuthenticationInfo("owner");
+    String noteId = authenticatedNotebook.createNote("/runner-no-create", owner);
+    try {
+      authenticatedAuthorizationService.setOwners(noteId, Collections.singleton("owner"));
+      authenticatedAuthorizationService.setWriters(noteId, Collections.singleton("writer"));
+      authenticatedAuthorizationService.setRunners(noteId, Collections.singleton("runner"));
+      String paragraphId = authenticatedNotebook.processNote(noteId,
+        note -> {
+          Paragraph paragraph = note.addNewParagraph(owner);
+          paragraph.setText("%md stored");
+          paragraph.setConfig(Collections.singletonMap("colWidth", 6));
+          paragraph.setAuthenticationInfo(owner);
+          authenticatedNotebook.saveNote(note, owner);
+          return paragraph.getId();
+        });
+      NotebookSocket socket = createWebSocket();
+      authenticatedNotebookServer.onMessage(socket,
+          authenticatedMessage(OP.GET_NOTE, runnerTicket).put("id", noteId).toJson());
+
+      authenticatedNotebookServer.onMessage(socket,
+          authenticatedMessage(OP.RUN_PARAGRAPH, runnerTicket)
+              .put("id", paragraphId)
+              .put("paragraph", "%md injected")
+              .put("title", "Injected title")
+              .put("params", Collections.emptyMap())
+              .put("config", Collections.singletonMap("colWidth", 12))
+              .toJson());
+
+      await().atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofMillis(100))
+          .until(() -> Status.FINISHED.equals(authenticatedNotebook.processNote(noteId,
+              note -> note.getParagraph(paragraphId).getStatus())));
+      authenticatedNotebook.processNote(noteId,
+        note -> {
+          assertEquals(1, note.getParagraphCount());
+          assertEquals("%md stored", note.getParagraph(paragraphId).getText());
+          assertNull(note.getParagraph(paragraphId).getTitle());
+          assertEquals(6, note.getParagraph(paragraphId).getConfig().get("colWidth"));
+          return null;
+        });
+    } finally {
+      authenticatedNotebook.removeNote(noteId, owner);
+      TicketContainer.instance.removeTicket("runner");
+    }
+  }
+
+  @Test
+  void personalizedRunnerUsesCurrentStoredContentAndRuntimeParams() throws Exception {
+    TicketContainer.Entry runnerTicket =
+        TicketContainer.instance.getTicketEntry("runner", Collections.singleton("runner"));
+    AuthenticationInfo owner = new AuthenticationInfo("owner");
+    String noteId = authenticatedNotebook.createNote("/personalized-runner-content", owner);
+    try {
+      authenticatedAuthorizationService.setOwners(noteId, Collections.singleton("owner"));
+      authenticatedAuthorizationService.setWriters(noteId, Collections.singleton("writer"));
+      authenticatedAuthorizationService.setRunners(noteId, Collections.singleton("runner"));
+      String paragraphId = authenticatedNotebook.processNote(noteId,
+        note -> {
+          note.setPersonalizedMode(true);
+          Paragraph master = note.addNewParagraph(owner);
+          master.setText("%md stored");
+          master.setTitle("Stored title");
+          master.setConfig(Collections.singletonMap("colWidth", 6));
+          master.setAuthenticationInfo(owner);
+          Paragraph stalePersonal = master.getUserParagraph("runner");
+          stalePersonal.setText("%md stale");
+          stalePersonal.setTitle("Stale title");
+          stalePersonal.setConfig(Collections.singletonMap("colWidth", 3));
+          authenticatedNotebook.saveNote(note, owner);
+          return master.getId();
+        });
+      NotebookSocket socket = createWebSocket();
+      authenticatedNotebookServer.onMessage(socket,
+          authenticatedMessage(OP.GET_NOTE, runnerTicket).put("id", noteId).toJson());
+
+      Map<String, Object> runtimeParams = Collections.singletonMap("name", "runner value");
+      authenticatedNotebookServer.onMessage(socket,
+          authenticatedMessage(OP.RUN_PARAGRAPH, runnerTicket)
+              .put("id", paragraphId)
+              .put("paragraph", "%md injected")
+              .put("title", "Injected title")
+              .put("params", runtimeParams)
+              .put("config", Collections.singletonMap("colWidth", 12))
+              .toJson());
+
+      await().atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofMillis(100))
+          .until(() -> Status.FINISHED.equals(authenticatedNotebook.processNote(noteId,
+              note -> note.getParagraph(paragraphId).getUserParagraphMap()
+                  .get("runner").getStatus())));
+      authenticatedNotebook.processNote(noteId,
+        note -> {
+          assertEquals(1, note.getParagraphCount());
+          Paragraph master = note.getParagraph(paragraphId);
+          assertEquals("%md stored", master.getText());
+          assertEquals("Stored title", master.getTitle());
+          assertEquals(6, master.getConfig().get("colWidth"));
+          Paragraph personal = master.getUserParagraphMap().get("runner");
+          assertNotNull(personal);
+          assertEquals("%md stored", personal.getText());
+          assertEquals("Stored title", personal.getTitle());
+          assertEquals(6, personal.getConfig().get("colWidth"));
+          assertEquals(runtimeParams, personal.settings.getParams());
+          return null;
+        });
+    } finally {
+      authenticatedNotebook.removeNote(noteId, owner);
+      TicketContainer.instance.removeTicket("runner");
+    }
+  }
+
+  @Test
   void testGetParagraphList() throws IOException {
     String noteId = null;
 
@@ -1514,6 +1646,14 @@ class NotebookServerTest extends AbstractTestRestApi {
   private NotebookSocket createWebSocket() {
     NotebookSocket sock = mock(NotebookSocket.class);
     return sock;
+  }
+
+  private Message authenticatedMessage(OP op, TicketContainer.Entry ticketEntry) {
+    Message message = new Message(op);
+    message.principal = ticketEntry.getPrincipal();
+    message.ticket = ticketEntry.getTicket();
+    message.roles = String.join(",", ticketEntry.getRoles());
+    return message;
   }
 
   private boolean disableJobManagerAndBackupFlag() {
