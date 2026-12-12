@@ -52,6 +52,11 @@ export class MessageService extends Message implements OnDestroy {
     return received;
   }
 
+  connect(): void {
+    this.messageInterceptor?.connected?.();
+    super.connect();
+  }
+
   bootstrap(): void {
     super.bootstrap(this.ticketService.originTicket, this.baseUrlService.getWebsocketUrl());
   }
@@ -295,8 +300,8 @@ export class MessageService extends Message implements OnDestroy {
     super.setNoteRevision(noteId, revisionId);
   }
 
-  listRevisionHistory(noteId: string): void {
-    super.listRevisionHistory(noteId);
+  listRevisionHistory(noteId: string, requestGroupId?: string): void {
+    super.listRevisionHistory(noteId, requestGroupId);
   }
 
   noteRevision(noteId: string, revisionId: string): string {
