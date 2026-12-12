@@ -50,11 +50,11 @@ public class MarkdownParser {
 
   public String render(String markdownText) {
     Node document = parser.parse(markdownText);
-    String html = renderer.render(document);
+    String html = ImportedHtml.clean(renderer.render(document));
     return wrapWithMarkdownClassDiv(html);
   }
 
   public static String wrapWithMarkdownClassDiv(String html) {
-    return "<div class=\"markdown-body\">\n" + html + "</div>";
+    return "<div class=\"markdown-body tex2jax_ignore\">\n" + html + "</div>";
   }
 }

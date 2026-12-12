@@ -18,11 +18,14 @@ package org.apache.zeppelin.jupyter.nbformat;
 
 import com.google.gson.annotations.SerializedName;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.zeppelin.jupyter.parser.ImportedHtml;
 import org.apache.zeppelin.jupyter.types.JupyterOutputType;
 import org.apache.zeppelin.jupyter.types.ZeppelinOutputType;
 import org.apache.zeppelin.jupyter.zformat.TypeData;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
@@ -30,6 +33,15 @@ import java.util.Map;
  *
  */
 public abstract class Output {
+
+  private static final JupyterOutputType[] DISPLAY_PRIORITY = {
+      JupyterOutputType.TEXT_HTML,
+      JupyterOutputType.SVG_XML,
+      JupyterOutputType.IMAGE_PNG,
+      JupyterOutputType.LATEX,
+      JupyterOutputType.APPLICATION_JAVASCRIPT,
+      JupyterOutputType.TEXT_PLAIN
+  };
 
   @SerializedName("output_type")
   private String outputType;
@@ -52,76 +64,57 @@ public abstract class Output {
   }
 
   protected JupyterOutputType getType(Map<String, Object> data) {
-    JupyterOutputType jupyterOutputType = JupyterOutputType.TEXT_PLAIN;
-
-    if (data == null) {
-      return null;
-    }
-
-    for (String dataType : data.keySet()) {
-      if (!dataType.equals(JupyterOutputType.TEXT_PLAIN.toString())) {
-        try {
-          jupyterOutputType = JupyterOutputType.getByValue(dataType);
-        } catch (IllegalArgumentException e) {
-          // pass
+    if (data != null) {
+      for (JupyterOutputType type : DISPLAY_PRIORITY) {
+        if (data.containsKey(type.toString())) {
+          String outputData = getOutputData(data, type);
+          if (StringUtils.isBlank(outputData)) {
+            continue;
+          }
+          if (type == JupyterOutputType.TEXT_HTML
+              && !ImportedHtml.hasRenderableContent(ImportedHtml.clean(outputData))) {
+            continue;
+          }
+          return type;
         }
       }
     }
-
-    return jupyterOutputType;
+    return JupyterOutputType.TEXT_PLAIN;
   }
 
 
   protected TypeData getZeppelinResult(Map<String, Object> data, JupyterOutputType type) {
-    TypeData result = null;
-    Object outputsObject = data.get(type.toString());
+    String outputData = getOutputData(data, type);
+    if (type == JupyterOutputType.IMAGE_PNG) {
+      outputData = outputData.replace("\r", "").replace("\n", "");
+    } else if (type == JupyterOutputType.SVG_XML) {
+      // SVG uses the browser's image renderer on both web clients.
+      String base64 = Base64.getEncoder()
+          .encodeToString(outputData.getBytes(StandardCharsets.UTF_8));
+      outputData = "<img alt=\"\" src=\"data:image/svg+xml;base64," + base64 + "\">";
+    } else if (type == JupyterOutputType.TEXT_HTML) {
+      // MathJax also interprets content, so skip it for untrusted saved output.
+      outputData = "<div class=\"tex2jax_ignore\">" + ImportedHtml.clean(outputData) + "</div>";
+    }
+    return new TypeData(type.getZeppelinType().toString(), outputData);
+  }
+
+  private String getOutputData(Map<String, Object> data, JupyterOutputType type) {
+    Object outputsObject = data == null ? null : data.get(type.toString());
     List<String> outputsRaws = new ArrayList<>();
     if (outputsObject instanceof String) {
       outputsRaws.add((String) outputsObject);
-    } else {
-      outputsRaws.addAll((List<String>) outputsObject);
+    } else if (outputsObject instanceof List<?>) {
+      for (Object output : (List<?>) outputsObject) {
+        if (output instanceof String) {
+          outputsRaws.add((String) output);
+        }
+      }
     }
     List<String> outputs = verifyEndOfLine(outputsRaws);
-    String outputData = StringUtils.join(outputs, "");
-    if (type == JupyterOutputType.IMAGE_PNG) {
-      String base64CodeRaw = outputData;
-      String base64Code = base64CodeRaw.replace("\n", "");
-      result = new TypeData(
-              type.getZeppelinType().toString(),
-              ZeppelinResultGenerator.toBase64ImageHtmlElement(base64Code)
-      );
-    } else if (type == JupyterOutputType.LATEX) {
-      result = new TypeData(
-              type.getZeppelinType().toString(),
-              ZeppelinResultGenerator.toLatex(outputData)
-      );
-    } else if (type == JupyterOutputType.APPLICATION_JAVASCRIPT) {
-      result = new TypeData(
-              type.getZeppelinType().toString(),
-              ZeppelinResultGenerator.toJavascript(outputData)
-      );
-    } else {
-      result = new TypeData(type.getZeppelinType().toString(), outputData);
-    }
-    return result;
+    return StringUtils.join(outputs, "");
   }
 
   public abstract ZeppelinOutputType getTypeOfZeppelin();
   public abstract TypeData toZeppelinResult();
-
-  private static class ZeppelinResultGenerator {
-    public static String toBase64ImageHtmlElement(String image) {
-      return "<div style='width:auto;height:auto'><img src=data:image/png;base64," + image
-              + " style='width=auto;height:auto'/></div>";
-    }
-    public static String toLatex(String latexCode) {
-      String latexContents = latexCode;
-      return "<div>" +
-              "<div>" + latexContents + "</div>" +
-              "</div>";
-    }
-    public static String toJavascript(String javascriptCode) {
-      return "<script type='application/javascript'>" + javascriptCode + "</script>";
-    }
-  }
 }
