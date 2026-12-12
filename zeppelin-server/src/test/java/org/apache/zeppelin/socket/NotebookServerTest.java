@@ -80,6 +80,7 @@ import org.apache.zeppelin.scheduler.Job.Status;
 import org.apache.zeppelin.service.JobManagerService;
 import org.apache.zeppelin.service.NotebookService;
 import org.apache.zeppelin.service.ServiceContext;
+import org.apache.zeppelin.ticket.TicketContainer;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -1217,6 +1218,52 @@ class NotebookServerTest extends AbstractTestRestApi {
   private ServiceContext serviceContext(String user) {
     return new ServiceContext(new AuthenticationInfo(user),
         new HashSet<>(Arrays.asList(user)));
+  }
+
+  @Test
+  void testRemoveFolderRequiresOwnershipOfEveryNoteOverWebSocket() throws IOException {
+    String folderPath = "/ws-folder-authz-" + System.currentTimeMillis();
+    String principal = "folder-owner";
+    String ownedNoteId = null;
+    String victimNoteId = null;
+    try {
+      ownedNoteId = notebook.createNote(folderPath + "/owned", anonymous);
+      victimNoteId = notebook.createNote(folderPath + "/private", anonymous);
+      authorizationService.setOwners(
+          ownedNoteId, new HashSet<>(Arrays.asList(principal)));
+      authorizationService.setOwners(
+          victimNoteId, new HashSet<>(Arrays.asList("folder-victim")));
+
+      NotebookSocket socket = createWebSocket();
+      when(socket.getUser()).thenReturn(principal);
+      notebookServer.onMessage(
+          socket, removeFolderMessage(folderPath.substring(1), principal));
+
+      assertTrue(notebook.containsNote(folderPath + "/owned"));
+      assertTrue(notebook.containsNote(folderPath + "/private"));
+      String expectedResponse = notebookServer.serializeMessage(
+          new Message(OP.AUTH_INFO).put(
+              "info", "Insufficient privileges to OWNER folder " + folderPath));
+      verify(socket, times(1)).send(eq(expectedResponse));
+      verify(socket, times(1)).send(anyString());
+    } finally {
+      TicketContainer.instance.removeTicket(principal);
+      if (ownedNoteId != null) {
+        notebook.removeNote(ownedNoteId, anonymous);
+      }
+      if (victimNoteId != null) {
+        notebook.removeNote(victimNoteId, anonymous);
+      }
+    }
+  }
+
+  private String removeFolderMessage(String folderPath, String principal) {
+    String ticket = TicketContainer.instance.getTicket(
+        principal, new HashSet<>(Arrays.asList(principal)));
+    Message message = new Message(OP.REMOVE_FOLDER).put("id", folderPath);
+    message.principal = principal;
+    message.ticket = ticket;
+    return message.toJson();
   }
 
   @Test

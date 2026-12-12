@@ -36,10 +36,14 @@ import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FileSystemNotebookRepoTest {
 
@@ -118,6 +122,9 @@ class FileSystemNotebookRepoTest {
     hdfsNotebookRepo.save(note, authInfo);
     assertEquals(1, hdfsNotebookRepo.list(authInfo).size());
 
+    hdfsNotebookRepo.validateFolderContents(
+        "/folder1", Collections.singleton(note.getId()));
+    hdfsNotebookRepo.validateFolderMove("/folder1", "/folder2/folder3");
     hdfsNotebookRepo.move("/folder1", "/folder2/folder3", authInfo);
     Map<String, NoteInfo> notesInfo = hdfsNotebookRepo.list(authInfo);
     assertEquals(1, notesInfo.size());
@@ -125,6 +132,8 @@ class FileSystemNotebookRepoTest {
     assertEquals("/folder2/folder3/title_1", notesInfo.get(note.getId()).getPath());
 
     // delete folder
+    hdfsNotebookRepo.validateFolderContents(
+        "/folder2", Collections.singleton(note.getId()));
     hdfsNotebookRepo.remove("/folder2", authInfo);
     assertEquals(0, hdfsNotebookRepo.list(authInfo).size());
   }
@@ -150,5 +159,64 @@ class FileSystemNotebookRepoTest {
 
     hdfsNotebookRepo.save(note, authInfo);
     assertEquals(1, hdfsNotebookRepo.list(authInfo).size());
+  }
+
+  @Test
+  void testRecursiveFolderValidationUsesExactFileSystemInventory() throws IOException {
+    Note planned = createNote("/foo/planned");
+    Note boundary = createNote("/foobar/private");
+    hdfsNotebookRepo.save(planned, authInfo);
+    hdfsNotebookRepo.save(boundary, authInfo);
+
+    assertDoesNotThrow(() -> hdfsNotebookRepo.validateFolderContents(
+        "/foo", Collections.singleton(planned.getId())));
+
+    Note unexpected = createNote("/foo/private");
+    hdfsNotebookRepo.save(unexpected, authInfo);
+    assertThrows(IOException.class, () -> hdfsNotebookRepo.validateFolderContents(
+        "/foo", Collections.singleton(planned.getId())));
+
+    Note destination = createNote("/destination/planned");
+    hdfsNotebookRepo.save(destination, authInfo);
+    assertThrows(IOException.class,
+        () -> hdfsNotebookRepo.validateFolderMove("/foo", "/destination"));
+  }
+
+  @Test
+  void testFolderMoveValidationRejectsExistingPhysicalDestination() throws IOException {
+    Note source = createNote("/source/note");
+    hdfsNotebookRepo.save(source, authInfo);
+    fs.mkdirs(new Path(notebookDir, "destination"));
+
+    assertThrows(IOException.class,
+        () -> hdfsNotebookRepo.validateFolderMove("/source", "/destination"));
+    assertEquals("/source/note",
+        hdfsNotebookRepo.list(authInfo).get(source.getId()).getPath());
+
+    Note trashed = createNote("/~Trash/restore/note");
+    hdfsNotebookRepo.save(trashed, authInfo);
+    assertDoesNotThrow(
+        () -> hdfsNotebookRepo.validateFolderMove("/~Trash", "/"));
+
+    Path mappedDestination = new Path(
+        notebookDir, hdfsNotebookRepo.buildNoteFileName(trashed.getId(), "/restore/note"));
+    fs.mkdirs(mappedDestination);
+    try (OutputStream out = fs.create(new Path(mappedDestination, "guard"))) {
+      out.write(1);
+    }
+
+    assertThrows(IOException.class,
+        () -> hdfsNotebookRepo.validateFolderMove("/~Trash", "/"));
+    assertEquals("/~Trash/restore/note",
+        hdfsNotebookRepo.list(authInfo).get(trashed.getId()).getPath());
+    assertTrue(fs.exists(new Path(mappedDestination, "guard")));
+  }
+
+  private Note createNote(String path) {
+    Note note = new Note();
+    note.setZeppelinConfiguration(zConf);
+    note.setNoteParser(noteParser);
+    note.setPath(path);
+    return note;
   }
 }

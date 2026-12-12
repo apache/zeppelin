@@ -38,6 +38,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -128,6 +129,148 @@ class NoteManagerTest {
               noteManager.moveNote(note2.getId(), "/prod/note-1", AuthenticationInfo.ANONYMOUS);
             },
             "Note '/prod/note-1' existed");
+  }
+
+  @Test
+  void testMoveFolderMergesExistingDestination() throws IOException {
+    Note sourceNote = createNote("/source/note");
+    Note destinationNote = createNote("/Destination/private");
+    noteManager.saveNote(sourceNote);
+    noteManager.saveNote(destinationNote);
+
+    noteManager.moveFolder("/source", "/Destination", AuthenticationInfo.ANONYMOUS);
+
+    assertEquals("/Destination/note", noteManager.getNotesInfo().get(sourceNote.getId()));
+    assertEquals("/Destination/private",
+        noteManager.getNotesInfo().get(destinationNote.getId()));
+    assertFalse(noteManager.containsFolder("/source"));
+  }
+
+  @Test
+  void testMoveFolderRejectsExistingDestinationNoteBeforeMutation() throws IOException {
+    Note sourceNote = createNote("/source/note");
+    Note destinationNote = createNote("/Destination/note");
+    noteManager.saveNote(sourceNote);
+    noteManager.saveNote(destinationNote);
+
+    assertThrows(NotePathAlreadyExistsException.class,
+        () -> noteManager.moveFolder(
+            "/source", "/Destination", AuthenticationInfo.ANONYMOUS));
+
+    assertEquals("/source/note", noteManager.getNotesInfo().get(sourceNote.getId()));
+    assertEquals("/Destination/note",
+        noteManager.getNotesInfo().get(destinationNote.getId()));
+  }
+
+  @Test
+  void testMoveFolderRejectsRootDestinationBeforeMutation() throws IOException {
+    Note sourceNote = createNote("/source/note");
+    noteManager.saveNote(sourceNote);
+
+    assertThrows(IOException.class,
+        () -> noteManager.moveFolder("/source", "/", AuthenticationInfo.ANONYMOUS));
+
+    assertEquals("/source/note", noteManager.getNotesInfo().get(sourceNote.getId()));
+    assertTrue(noteManager.containsFolder("/source"));
+  }
+
+  @Test
+  void testMoveFolderRejectsStaleAuthorizationSnapshot() throws IOException {
+    Note sourceNote = createNote("/source/note");
+    noteManager.saveNote(sourceNote);
+    NoteManager.FolderSnapshot snapshot = noteManager.getFolderSnapshot("/source");
+
+    Note concurrentlyAddedNote = createNote("/source/private");
+    noteManager.saveNote(concurrentlyAddedNote);
+
+    assertThrows(IOException.class,
+        () -> noteManager.moveFolder(
+            "/source", "/destination", AuthenticationInfo.ANONYMOUS, snapshot.getVersion()));
+
+    assertEquals("/source/note", noteManager.getNotesInfo().get(sourceNote.getId()));
+    assertEquals("/source/private",
+        noteManager.getNotesInfo().get(concurrentlyAddedNote.getId()));
+  }
+
+  @Test
+  void testRemoveFolderRejectsStaleAuthorizationSnapshot() throws IOException {
+    Note sourceNote = createNote("/source/note");
+    noteManager.saveNote(sourceNote);
+    NoteManager.FolderSnapshot snapshot = noteManager.getFolderSnapshot("/source");
+
+    Note concurrentlyAddedNote = createNote("/source/private");
+    noteManager.saveNote(concurrentlyAddedNote);
+
+    assertThrows(IOException.class,
+        () -> noteManager.removeFolder(
+            "/source", AuthenticationInfo.ANONYMOUS, snapshot.getVersion()));
+
+    assertEquals("/source/note", noteManager.getNotesInfo().get(sourceNote.getId()));
+    assertEquals("/source/private",
+        noteManager.getNotesInfo().get(concurrentlyAddedNote.getId()));
+  }
+
+  @Test
+  void testRestoreAllRejectsStaleAuthorizationSnapshot() throws IOException {
+    Note sourceNote = createNote("/source/note");
+    noteManager.saveNote(sourceNote);
+    noteManager.moveFolder("/source", "/~Trash/source", AuthenticationInfo.ANONYMOUS);
+    NoteManager.FolderSnapshot snapshot = noteManager.getFolderSnapshot("/~Trash");
+
+    Note concurrentlyAddedNote = createNote("/~Trash/source/private");
+    noteManager.saveNote(concurrentlyAddedNote);
+
+    assertThrows(IOException.class,
+        () -> noteManager.restoreAllFromTrash(
+            AuthenticationInfo.ANONYMOUS, snapshot.getVersion()));
+
+    assertEquals("/~Trash/source/note", noteManager.getNotesInfo().get(sourceNote.getId()));
+    assertEquals("/~Trash/source/private",
+        noteManager.getNotesInfo().get(concurrentlyAddedNote.getId()));
+  }
+
+  @Test
+  void testRestoreAllPublishesCompletedMovesBeforeLaterFailure() throws IOException {
+    AtomicInteger moves = new AtomicInteger();
+    AtomicReference<String> movedNoteId = new AtomicReference<>();
+    InMemoryNotebookRepo repo = new InMemoryNotebookRepo() {
+      @Override
+      public void move(
+          String noteId,
+          String notePath,
+          String newNotePath,
+          AuthenticationInfo subject) {
+        if (moves.incrementAndGet() == 2) {
+          throw new IllegalStateException("injected second move failure");
+        }
+        Note note;
+        try {
+          note = get(noteId, notePath, subject);
+        } catch (IOException e) {
+          throw new IllegalStateException(e);
+        }
+        note.setPath(newNotePath);
+        movedNoteId.set(noteId);
+      }
+    };
+    Note first = createNote("/~Trash/restore/first");
+    Note second = createNote("/~Trash/restore/second");
+    repo.save(first, AuthenticationInfo.ANONYMOUS);
+    repo.save(second, AuthenticationInfo.ANONYMOUS);
+    NoteManager manager = new NoteManager(repo, zConf);
+
+    assertThrows(IllegalStateException.class,
+        () -> manager.restoreAllFromTrash(AuthenticationInfo.ANONYMOUS, -1));
+
+    String completedId = movedNoteId.get();
+    String pendingId = completedId.equals(first.getId()) ? second.getId() : first.getId();
+    assertEquals("/restore/" + (completedId.equals(first.getId()) ? "first" : "second"),
+        manager.getNotesInfo().get(completedId));
+    assertTrue(manager.getNotesInfo().get(pendingId).startsWith("/~Trash/restore/"));
+    assertEquals(manager.getNotesInfo().get(completedId),
+        repo.list(AuthenticationInfo.ANONYMOUS).get(completedId).getPath());
+    assertEquals(manager.getNotesInfo().get(pendingId),
+        repo.list(AuthenticationInfo.ANONYMOUS).get(pendingId).getPath());
   }
 
   private Note createNote(String notePath) {
