@@ -130,7 +130,6 @@ export const AssistantConversationPanel = ({ panel, scope, now, renderAnswer }: 
           </div>
 
           <ConversationMessages
-            key={entry.key}
             scope={scope}
             entry={entry}
             visible={!listOpen}

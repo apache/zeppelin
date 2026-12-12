@@ -11,14 +11,17 @@
  */
 
 import { globalStyle, keyframes, style } from '@vanilla-extract/css';
-import { enter, vars } from '@/shared/ui/assistant-theme/AssistantScope.css';
+import { vars } from '@/shared/ui/assistant-theme/AssistantScope.css';
+
+// Scroll restoration measures message geometry on mount; the entrance must not translate it.
+const fadeIn = keyframes({ from: { opacity: 0 }, to: { opacity: 1 } });
 
 export const message = style({
   display: 'flex',
   flexDirection: 'column',
   gap: vars.space1,
   minWidth: 0,
-  animation: `${enter} ${vars.durationModerate} ${vars.easeEntrance}`
+  animation: `${fadeIn} ${vars.durationModerate} ${vars.easeEntrance}`
 });
 
 export const user = style({

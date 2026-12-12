@@ -204,6 +204,107 @@ describe('AssistantConversationPanel', () => {
     expect(within(messages()).getByText('This saved answer must remain visible.')).toBeTruthy();
   });
 
+  it.each([
+    [0, 'before delta'],
+    [0, 'after delta'],
+    [0, 'after idle'],
+    [1, 'before delta'],
+    [1, 'after delta'],
+    [1, 'after idle']
+  ])('preserves upward wheel input after %i deltas (native scroll: %s)', async (priorDeltas, timing) => {
+    const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(100);
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(300);
+    const scrollHeight = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(800);
+    const createRange = document.createRange.bind(document);
+    const range = vi
+      .spyOn(document, 'createRange')
+      .mockImplementation(() =>
+        Object.assign(createRange(), { getBoundingClientRect: () => new DOMRect(0, 200, 20, 16) })
+      );
+    const harness = streamingFixture();
+    vi.spyOn(harness.source.api, 'listConversations').mockResolvedValue([]);
+
+    try {
+      await mountPanel(harness.source);
+      await submit('Stream a long answer');
+      if (priorDeltas) await act(async () => harness.firstDelta.resolve());
+      const viewport = messages();
+      expect(viewport.scrollTop).toBe(700);
+      const answerRow = within(viewport)
+        .getByRole('article', { name: 'Assistant answer' })
+        .closest('[data-message-key]')!;
+      vi.spyOn(answerRow, 'getBoundingClientRect').mockImplementation(
+        () => new DOMRect(0, 600 - viewport.scrollTop, 300, 100)
+      );
+
+      vi.useFakeTimers();
+      const moved = timing === 'before delta';
+      fireEvent.wheel(viewport, { deltaY: -100 });
+      if (moved) viewport.scrollTop = 600;
+      scrollHeight.mockReturnValue(900);
+      await act(async () => (priorDeltas ? harness.secondDelta : harness.firstDelta).resolve());
+      const answer = priorDeltas ? 'Only revenue A continues' : 'Only revenue A';
+      expect(within(viewport).getByText(answer)).toBeTruthy();
+      if (timing === 'after idle') await act(async () => vi.runOnlyPendingTimersAsync());
+      expect(viewport.scrollTop).toBe(moved ? 600 : 700);
+      if (!moved) {
+        viewport.scrollTop = 600;
+        fireEvent.scroll(viewport);
+      }
+      expect(screen.getByRole('button', { name: 'Jump to latest' }).dataset.available).toBe('true');
+      expect(viewport.scrollTop).toBe(600);
+    } finally {
+      vi.useRealTimers();
+      await act(async () => {
+        harness.firstDelta.resolve();
+        harness.secondDelta.resolve();
+        harness.finish.resolve();
+      });
+      height.mockRestore();
+      width.mockRestore();
+      scrollHeight.mockRestore();
+      range.mockRestore();
+    }
+  });
+
+  it('resumes following after an upward wheel does not move the viewport', async () => {
+    const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(100);
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(300);
+    const scrollHeight = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(800);
+    const harness = streamingFixture();
+    vi.spyOn(harness.source.api, 'listConversations').mockResolvedValue([]);
+
+    try {
+      await mountPanel(harness.source);
+      await submit('Stream a long answer');
+      const viewport = messages();
+      expect(viewport.scrollTop).toBe(700);
+
+      vi.useFakeTimers();
+      fireEvent.wheel(viewport, { deltaY: -100 });
+      scrollHeight.mockReturnValue(900);
+      await act(async () => harness.firstDelta.resolve());
+      expect(viewport.scrollTop).toBe(700);
+
+      await act(async () => vi.runOnlyPendingTimersAsync());
+      expect(viewport.scrollTop).toBe(700);
+      scrollHeight.mockReturnValue(1000);
+      await act(async () => harness.secondDelta.resolve());
+      expect(viewport.scrollTop).toBe(900);
+      expect(screen.getByRole('button', { name: 'Jump to latest' }).dataset.available).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      await act(async () => {
+        harness.firstDelta.resolve();
+        harness.secondDelta.resolve();
+        harness.finish.resolve();
+      });
+      height.mockRestore();
+      width.mockRestore();
+      scrollHeight.mockRestore();
+    }
+  });
+
   it('loads earlier history after a rejected send supersedes its pending page request', async () => {
     // Make the viewport eligible for automatic history loading.
     const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(100);

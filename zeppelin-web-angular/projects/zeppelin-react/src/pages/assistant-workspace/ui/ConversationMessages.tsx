@@ -66,51 +66,51 @@ export const ConversationMessages = ({
     return items;
   }, [messages, messageKeys, localAnswerViews, answer, answerKey, onRetry, renderAnswer]);
 
-  const completedMessage = answer?.status === 'done' ? answer.message : undefined;
-  const rowSegments = useMemo(() => {
-    const segments = new Map<string, readonly { id: string }[]>();
-    for (const message of messages) {
-      if (message.role === 'assistant') segments.set(messageKeys.get(message.id) ?? message.id, message.segments);
-    }
-
-    if (answerKey && completedMessage) segments.set(answerKey, completedMessage.segments);
-    return segments;
-  }, [messages, messageKeys, answerKey, completedMessage]);
-
-  const { viewport, content, onScroll } = useConversationScroll({
+  const { viewport, content, onScroll, jumpAvailable, jumpToLatest } = useConversationScroll(entry, {
     scope,
-    conversationKey: entry.key,
-    rowSegments,
     visible,
-    loadEarlier
+    loadEarlier,
+    renderAnswer
   });
+  const noMessages = messages.length === 0 && !answer;
 
   return (
-    <div
-      ref={viewport}
-      className={styles.messages}
-      role="region"
-      aria-label="Conversation messages"
-      aria-busy={entry.loading || entry.loadingEarlier || undefined}
-      tabIndex={0}
-      onScroll={onScroll}
-    >
-      <div ref={content} className={styles.messageStack}>
-        {entry.loadingEarlier && (
-          <p className={note} role="status">
-            Loading earlier messages…
-          </p>
-        )}
-        {entry.loading && messages.length === 0 && !answer && (
-          <p className={note} role="status">
-            Loading conversation…
-          </p>
-        )}
-        {!entry.loading && entry.loaded && messages.length === 0 && !answer && (
-          <p className={styles.empty}>Ask a question about this notebook to start a conversation.</p>
-        )}
-        {messageItems}
+    // Reset message-local UI on selection, but keep the scroll owner's logical positions.
+    <div key={entry.key} className={styles.messagesArea}>
+      <div
+        ref={viewport}
+        className={styles.messages}
+        role="region"
+        aria-label="Conversation messages"
+        aria-busy={entry.loading || entry.loadingEarlier || undefined}
+        tabIndex={0}
+        onScroll={onScroll}
+      >
+        <div ref={content} className={styles.messageStack}>
+          {entry.loadingEarlier && (
+            <p className={note} role="status">
+              Loading earlier messages…
+            </p>
+          )}
+          {entry.loading && noMessages && (
+            <p className={note} role="status">
+              Loading conversation…
+            </p>
+          )}
+          {!entry.loading && entry.loaded && noMessages && (
+            <p className={styles.empty}>Ask a question about this notebook to start a conversation.</p>
+          )}
+          {messageItems}
+        </div>
       </div>
+      <button
+        type="button"
+        className={styles.jumpToLatest}
+        data-available={jumpAvailable || undefined}
+        onClick={jumpToLatest}
+      >
+        Jump to latest
+      </button>
     </div>
   );
 };
