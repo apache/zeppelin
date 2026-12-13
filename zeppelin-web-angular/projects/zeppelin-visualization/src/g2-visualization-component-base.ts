@@ -39,6 +39,10 @@ export abstract class G2VisualizationComponentBase implements OnDestroy {
     this.refreshSetting(this.config);
     const chart = this.initChart(this.config);
     chart.source(this.visualization.transformed);
+    const labels: Map<string, string> | undefined = this.visualization.transformed?.seriesLabels;
+    chart.scale('__key__', {
+      formatter: (key: string) => labels?.get(key) ?? key
+    });
     this.renderBefore(this.config, chart);
     chart.render();
     this.renderAfter(this.config);

@@ -85,13 +85,23 @@ export class PivotTransformation extends Transformation {
     let values: string[];
     let aggregates: string[];
     let scatterYLabel: string | undefined;
+    const aggregationLabels = new Map<string, string>();
 
     // set values from config
     if (config.mode !== 'scatterChart') {
       keys = config.keys.map(e => resolveTableColumnKey(tableData, e));
       groups = config.groups.map(e => resolveTableColumnKey(tableData, e));
       valueFields = config.values.map(v => resolveTableColumnKey(tableData, v));
-      values = config.values.map(v => `${v.name}(${v.aggr})`);
+      const usedFields = new Set(getTableColumnKeys(tableData));
+      values = config.values.map((v, index) => {
+        let key = JSON.stringify([valueFields[index], v.aggr]);
+        while (usedFields.has(key)) {
+          key = `_${key}`;
+        }
+        usedFields.add(key);
+        aggregationLabels.set(key, `${v.name}(${v.aggr})`);
+        return key;
+      });
       aggregates = config.values.map(v => (v.aggr === 'avg' ? 'mean' : v.aggr));
     } else {
       const columnKeys = getTableColumnKeys(tableData);
@@ -192,18 +202,36 @@ export class PivotTransformation extends Transformation {
 
     // @ts-ignore: TODO - Should write type declaration file.
     const groupsData = [];
+    const seriesLabels = new Map<string, string>();
+    const usedSeriesLabels = new Set<string>();
     Object.keys(dv.rows).forEach(groupKey => {
       const groupName = groupKey.replace(/^_/, '');
       // @ts-ignore: TODO - Should write type declaration file.
       dv.rows[groupKey].forEach(row => {
         const getKey = () => {
-          if (config.mode !== 'pieChart') {
-            const baseKey = config.mode === 'scatterChart' && scatterYLabel !== undefined ? scatterYLabel : row.__key__;
-            return groupName ? `${baseKey}.${groupName}` : baseKey;
-          } else {
+          if (config.mode === 'pieChart') {
             const keyName = keys.map(k => row[k]).join('.');
             return groupName ? `${keyName}.${groupName}` : keyName;
           }
+          if (config.mode === 'scatterChart') {
+            const label = scatterYLabel ?? row.__key__;
+            return groupName ? `${label}.${groupName}` : label;
+          }
+
+          const key = JSON.stringify([row.__key__, groupKey]);
+          if (!seriesLabels.has(key)) {
+            const aggregationLabel = aggregationLabels.get(row.__key__) ?? row.__key__;
+            const baseLabel = groupName ? `${aggregationLabel}.${groupName}` : aggregationLabel;
+            let label = baseLabel;
+            let suffix = 2;
+            // G2 uses formatted labels for legend filtering, so those must be distinct too.
+            while (usedSeriesLabels.has(label)) {
+              label = `${baseLabel} (${suffix++})`;
+            }
+            usedSeriesLabels.add(label);
+            seriesLabels.set(key, label);
+          }
+          return key;
         };
         groupsData.push({
           ...row,
@@ -239,6 +267,6 @@ export class PivotTransformation extends Transformation {
         as: '__percent__'
       });
     }
-    return dv;
+    return Object.assign(dv, { seriesLabels });
   }
 }

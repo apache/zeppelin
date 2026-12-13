@@ -29,9 +29,41 @@ describe('PivotTransformation duplicate columns', () => {
     const transformed = new PivotTransformation(config).transform(tableData);
 
     expect(transformed.rows).toMatchObject([
-      { a: '1', __key__: 'a(sum)', __value__: 10 },
-      { a: '2', __key__: 'a(sum)', __value__: 20 }
+      { a: '1', __value__: 10 },
+      { a: '2', __value__: 20 }
     ]);
+    expect([...transformed.seriesLabels.values()]).toEqual(['a(sum)']);
+  });
+
+  it('keeps both same-named SUM values as distinct bar chart series', () => {
+    const tableData = new TableData();
+    tableData.loadParagraphResult({
+      type: DatasetType.TABLE,
+      data: 'group\ta\ta\nx\t1\t10'
+    });
+
+    const config = new GraphConfig();
+    config.mode = 'multiBarChart';
+    config.keys = [{ name: 'group', index: 0, aggr: 'sum' }];
+    config.values = [
+      { name: 'a', index: 1, aggr: 'sum' },
+      { name: 'a', index: 2, aggr: 'sum' }
+    ];
+
+    const {
+      rows,
+      seriesLabels
+    }: {
+      rows: Array<{ group: string; __key__: string; __value__: number }>;
+      seriesLabels: Map<string, string>;
+    } = new PivotTransformation(config).transform(tableData);
+
+    expect(rows.map(row => [row.group, row.__value__])).toEqual([
+      ['x', 1],
+      ['x', 10]
+    ]);
+    expect(new Set(rows.map(row => row.__key__)).size).toBe(2);
+    expect(rows.map(row => seriesLabels.get(row.__key__))).toEqual(['a(sum)', 'a(sum) (2)']);
   });
 
   it('keeps the original display label for duplicate Y axis in scatter chart', () => {
