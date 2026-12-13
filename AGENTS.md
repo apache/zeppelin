@@ -115,6 +115,16 @@ scoped `AGENTS.md` chain remains within agent instruction budgets.
   before changing Thrift contracts, interpreter launch or lifecycle behavior,
   paragraph execution, or interpreter scoping.
 
+## Agent skills
+
+Shared Zeppelin skills live in `.agents/skills/`. Use your agent's normal skill discovery when it supports that directory. Otherwise, read the relevant `SKILL.md` directly.
+
+For optional installation, run the following from the repository root, replacing `<agent>` with the Skills CLI identifier for your current agent.
+
+```sh
+npx skills add ./.agents/skills --agent <agent> --copy --no-lockfile
+```
+
 ## Contributing Guide
 
 ### Prerequisites
@@ -193,7 +203,7 @@ For Spark or Flink work, add the version profile:
    cd zeppelin-web-angular && npm run lint:fix
    ```
 
-5. **Create a JIRA issue** at [issues.apache.org/jira/browse/ZEPPELIN](https://issues.apache.org/jira/browse/ZEPPELIN) and use the issue number in PR title: `[ZEPPELIN-XXXX] description`.
+5. **Use the applicable Jira issue** from [Zeppelin Jira](https://issues.apache.org/jira/browse/ZEPPELIN), creating one when the change needs its own discussion or tracking. Include the key in the PR title as `[ZEPPELIN-XXXX] description`. For small contributor AI tooling changes, see the [shared issue guidance](.agents/skills/ai-tooling-contributions/SKILL.md).
 
 ### REST API Pattern
 
