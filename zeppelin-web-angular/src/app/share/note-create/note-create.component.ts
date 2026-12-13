@@ -31,6 +31,7 @@ export class NoteCreateComponent extends MessageListenersManager implements OnIn
   noteName?: string;
   defaultInterpreter?: string;
   listOfInterpreter: InterpreterItem[] = [];
+  private awaitingCloneNameRefresh = false;
 
   @MessageListener(OP.INTERPRETER_SETTINGS)
   getInterpreterSettings(data: MessageReceiveDataTypeMap[OP.INTERPRETER_SETTINGS]) {
@@ -41,7 +42,8 @@ export class NoteCreateComponent extends MessageListenersManager implements OnIn
 
   @MessageListener(OP.NOTES_INFO)
   getNotes(data: MessageReceiveDataTypeMap[OP.NOTES_INFO]) {
-    if (this.cloneNote && this.noteName === undefined) {
+    if (this.cloneNote && this.awaitingCloneNameRefresh) {
+      this.awaitingCloneNameRefresh = false;
       this.noteName = this.cloneNoteName(this.cloneNote.path, data.notes);
       this.cdr.markForCheck();
     }
@@ -83,11 +85,17 @@ export class NoteCreateComponent extends MessageListenersManager implements OnIn
     return `${name} ${highest + 1}`;
   }
 
+  setNoteName(name: string) {
+    this.noteName = name;
+    this.awaitingCloneNameRefresh = false;
+  }
+
   createNote() {
     if (this.noteName === undefined) {
       return;
     }
     if (this.cloneNote) {
+      this.awaitingCloneNameRefresh = false;
       this.messageService.cloneNote(this.cloneNote.id, this.noteName);
     } else {
       this.messageService.newNote(this.noteName, this.defaultInterpreter);
@@ -108,6 +116,8 @@ export class NoteCreateComponent extends MessageListenersManager implements OnIn
 
   ngOnInit() {
     if (this.cloneNote) {
+      this.noteName = this.cloneNoteName(this.cloneNote.path, this.noteListService.notes.flatList);
+      this.awaitingCloneNameRefresh = true;
       this.messageService.listNodes();
     } else {
       this.messageService.getInterpreterSettings();
