@@ -16,15 +16,16 @@
 //   PLAYWRIGHT_JSON_OUTPUT_NAME=parity.json npx playwright test notebook-read-parity --reporter=json
 //   node scripts/check-notebook-parity-gate.mjs --renderer angular --report parity.json
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { loadRegistry, renderers, webRoot } from './notebook-parity-scenarios.mjs';
+import { loadRegistry, registryHash, renderers, webRoot } from './notebook-parity-scenarios.mjs';
 
 const ANNOTATION = {
   scenario: 'notebook-parity-scenario',
   renderer: 'notebook-parity-renderer',
+  registry: 'notebook-parity-registry',
   passed: 'notebook-parity-outcome-passed',
   notImplemented: 'notebook-parity-outcome-not-implemented'
 };
@@ -43,25 +44,30 @@ const annotationValues = (annotations, type) =>
   (annotations ?? []).filter(annotation => annotation.type === type).map(annotation => annotation.description);
 
 /**
- * Returns one entry per required outcome: `passed`, or the reason it fails the gate (`missing`, `skipped`,
- * `not-implemented`, `failed`). Every outcome with renderer expectations is required for every renderer.
+ * Returns one entry per required outcome: `passed`, or the reason it fails the gate (`missing`, `stale-registry`,
+ * `skipped`, `not-implemented`, `failed`). Every outcome with renderer expectations is required for every renderer.
+ * `hash` is the registry hash the report must have been produced with.
  */
-export const evaluateParityGate = (registry, report, renderer) => {
+export const evaluateParityGate = (registry, report, renderer, hash) => {
   if (!renderers.includes(renderer)) {
     throw new Error(`Unknown renderer ${renderer}; expected one of ${renderers.join(', ')}`);
   }
+  if (!hash) {
+    throw new Error('Missing registry hash');
+  }
 
-  // The last result of each test decides; retries before it do not count.
   const runs = collectTests(report.suites).flatMap(test => {
+    // Static annotations come from the test options. Outcome annotations come only from the last attempt, so an
+    // earlier attempt cannot pass an outcome that the last one did not.
     const result = test.results?.at(-1);
-    const annotations = [...(test.annotations ?? []), ...(result?.annotations ?? [])];
-    return annotationValues(annotations, ANNOTATION.renderer).includes(renderer)
+    return annotationValues(test.annotations, ANNOTATION.renderer).includes(renderer)
       ? [
           {
-            scenarios: new Set(annotationValues(annotations, ANNOTATION.scenario)),
+            scenarios: new Set(annotationValues(test.annotations, ANNOTATION.scenario)),
+            registry: annotationValues(test.annotations, ANNOTATION.registry)[0],
             status: result?.status ?? 'skipped',
-            passed: new Set(annotationValues(annotations, ANNOTATION.passed)),
-            notImplemented: new Set(annotationValues(annotations, ANNOTATION.notImplemented))
+            passed: new Set(annotationValues(result?.annotations, ANNOTATION.passed)),
+            notImplemented: new Set(annotationValues(result?.annotations, ANNOTATION.notImplemented))
           }
         ]
       : [];
@@ -79,6 +85,9 @@ export const evaluateParityGate = (registry, report, renderer) => {
         verdict('not-implemented');
       } else if (scenarioRuns.length === 0) {
         verdict('missing');
+      } else if (scenarioRuns.some(run => run.registry !== hash)) {
+        // The expected values may have changed since the report was produced.
+        verdict('stale-registry');
       } else if (scenarioRuns.every(run => run.status === 'skipped')) {
         verdict('skipped');
       } else if (scenarioRuns.some(run => run.notImplemented.has(outcome.id))) {
@@ -107,7 +116,7 @@ const main = () => {
     process.exit(2);
   }
   const report = JSON.parse(readFileSync(values.report, 'utf8'));
-  const outcomes = evaluateParityGate(loadRegistry(webRoot), report, values.renderer);
+  const outcomes = evaluateParityGate(loadRegistry(webRoot), report, values.renderer, registryHash(webRoot));
   const failures = outcomes.filter(outcome => outcome.status !== 'passed');
   for (const outcome of outcomes) {
     console.log(`${outcome.status === 'passed' ? 'ok  ' : 'FAIL'} ${outcome.id} ${outcome.status}`);
@@ -118,6 +127,7 @@ const main = () => {
   }
 };
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Resolve symlinks such as /tmp on macOS, or a direct run would be mistaken for an import and exit 0.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main();
 }

@@ -11,7 +11,12 @@
  */
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { evaluateParityGate } from './check-notebook-parity-gate.mjs';
 
@@ -39,10 +44,13 @@ const registry = (react = 'implemented') => ({
   ]
 });
 
-const run = (renderer, status, passed = [], notImplemented = []) => ({
+const HASH = 'registry-hash';
+
+const run = (renderer, status, passed = [], notImplemented = [], hash = HASH) => ({
   annotations: [
     { type: 'notebook-parity-scenario', description: 'NB-PARITY-070' },
-    { type: 'notebook-parity-renderer', description: renderer }
+    { type: 'notebook-parity-renderer', description: renderer },
+    { type: 'notebook-parity-registry', description: hash }
   ],
   results: [
     {
@@ -62,7 +70,7 @@ const statuses = outcomes => Object.fromEntries(outcomes.map(outcome => [outcome
 const both = ['NB-PARITY-070-OUTCOME-001', 'NB-PARITY-070-OUTCOME-002'];
 
 test('passes when every required outcome passed for the renderer', () => {
-  const outcomes = evaluateParityGate(registry(), report(run('angular', 'passed', both)), 'angular');
+  const outcomes = evaluateParityGate(registry(), report(run('angular', 'passed', both)), 'angular', HASH);
 
   assert.deepEqual(statuses(outcomes), {
     'NB-PARITY-070-OUTCOME-001': 'passed',
@@ -74,7 +82,8 @@ test('fails the outcome whose assertion failed, keeping the ones asserted before
   const outcomes = evaluateParityGate(
     registry(),
     report(run('angular', 'failed', ['NB-PARITY-070-OUTCOME-001'])),
-    'angular'
+    'angular',
+    HASH
   );
 
   assert.deepEqual(statuses(outcomes), {
@@ -84,7 +93,7 @@ test('fails the outcome whose assertion failed, keeping the ones asserted before
 });
 
 test('fails outcomes the registry marks not-implemented for the renderer, even when the test passed', () => {
-  const outcomes = evaluateParityGate(registry('not-implemented'), report(run('react', 'passed')), 'react');
+  const outcomes = evaluateParityGate(registry('not-implemented'), report(run('react', 'passed')), 'react', HASH);
 
   assert.deepEqual(Object.values(statuses(outcomes)), ['not-implemented', 'not-implemented']);
 });
@@ -93,7 +102,8 @@ test('fails outcomes the spec reported as not implemented', () => {
   const outcomes = evaluateParityGate(
     registry(),
     report(run('react', 'passed', ['NB-PARITY-070-OUTCOME-001'], ['NB-PARITY-070-OUTCOME-002'])),
-    'react'
+    'react',
+    HASH
   );
 
   assert.deepEqual(statuses(outcomes), {
@@ -103,19 +113,19 @@ test('fails outcomes the spec reported as not implemented', () => {
 });
 
 test('fails outcomes of a skipped test', () => {
-  const outcomes = evaluateParityGate(registry(), report(run('angular', 'skipped')), 'angular');
+  const outcomes = evaluateParityGate(registry(), report(run('angular', 'skipped')), 'angular', HASH);
 
   assert.deepEqual(Object.values(statuses(outcomes)), ['skipped', 'skipped']);
 });
 
 test('fails outcomes with no test for the renderer, or that a passing test did not assert', () => {
   assert.deepEqual(
-    Object.values(statuses(evaluateParityGate(registry(), report(run('angular', 'passed', both)), 'react'))),
+    Object.values(statuses(evaluateParityGate(registry(), report(run('angular', 'passed', both)), 'react', HASH))),
     ['missing', 'missing']
   );
   assert.deepEqual(
     statuses(
-      evaluateParityGate(registry(), report(run('angular', 'passed', ['NB-PARITY-070-OUTCOME-001'])), 'angular')
+      evaluateParityGate(registry(), report(run('angular', 'passed', ['NB-PARITY-070-OUTCOME-001'])), 'angular', HASH)
     ),
     { 'NB-PARITY-070-OUTCOME-001': 'passed', 'NB-PARITY-070-OUTCOME-002': 'missing' }
   );
@@ -125,12 +135,66 @@ test('uses the last result of a retried test', () => {
   const retried = run('angular', 'passed', both);
   retried.results.unshift({ status: 'failed', annotations: [] });
 
-  assert.deepEqual(Object.values(statuses(evaluateParityGate(registry(), report(retried), 'angular'))), [
+  assert.deepEqual(Object.values(statuses(evaluateParityGate(registry(), report(retried), 'angular', HASH))), [
     'passed',
     'passed'
   ]);
 });
 
+test('ignores outcomes an earlier attempt passed when the last attempt recorded none', () => {
+  // An earlier attempt asserted both outcomes before failing; the last attempt crashed before asserting any.
+  const retried = run('angular', 'failed');
+  const passedEarlier = both.map(description => ({ type: 'notebook-parity-outcome-passed', description }));
+  retried.results.unshift({ status: 'failed', annotations: passedEarlier });
+  // Playwright does not refresh the test-level annotations when a worker crashes, so they keep the earlier ones.
+  retried.annotations.push(...passedEarlier);
+
+  assert.deepEqual(Object.values(statuses(evaluateParityGate(registry(), report(retried), 'angular', HASH))), [
+    'failed',
+    'failed'
+  ]);
+});
+
+test('fails outcomes of a report produced with a different registry', () => {
+  for (const hash of ['another-hash', undefined]) {
+    const stale = run('angular', 'passed', both, [], hash);
+    if (hash === undefined) {
+      stale.annotations = stale.annotations.filter(annotation => annotation.type !== 'notebook-parity-registry');
+    }
+
+    assert.deepEqual(Object.values(statuses(evaluateParityGate(registry(), report(stale), 'angular', HASH))), [
+      'stale-registry',
+      'stale-registry'
+    ]);
+  }
+});
+
+test('fails when run through a symlinked path', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'parity-gate-'));
+  try {
+    const script = path.join(dir, 'gate.mjs');
+    symlinkSync(fileURLToPath(new URL('./check-notebook-parity-gate.mjs', import.meta.url)), script);
+    const emptyReport = path.join(dir, 'report.json');
+    writeFileSync(emptyReport, JSON.stringify({ suites: [] }));
+
+    const { status, stdout } = spawnSync(process.execPath, [script, '--renderer', 'angular', '--report', emptyReport], {
+      encoding: 'utf8'
+    });
+
+    assert.equal(status, 1);
+    assert.match(stdout, /required outcomes passed/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('requires the registry hash', () => {
+  assert.throws(
+    () => evaluateParityGate(registry(), report(run('angular', 'passed', both)), 'angular'),
+    /Missing registry hash/
+  );
+});
+
 test('rejects an unknown renderer', () => {
-  assert.throws(() => evaluateParityGate(registry(), report(), 'vue'), /Unknown renderer vue/);
+  assert.throws(() => evaluateParityGate(registry(), report(), 'vue', HASH), /Unknown renderer vue/);
 });

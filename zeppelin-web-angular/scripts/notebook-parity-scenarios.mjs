@@ -12,6 +12,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -392,3 +393,9 @@ export const validateRegistry = (registry, root = webRoot, { checkMarkdown = tru
 };
 
 export const loadRegistry = (root = webRoot) => readJson(path.join(root, registryPath));
+
+/** SHA-256 of the registry file; the parity spec records it so the gate can reject a report run against another one. */
+export const registryHash = (root = webRoot) =>
+  createHash('sha256')
+    .update(readFileSync(path.join(root, registryPath)))
+    .digest('hex');
