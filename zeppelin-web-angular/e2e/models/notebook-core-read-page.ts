@@ -21,6 +21,15 @@ export const NOTEBOOK_CORE_READ_BRANCHES = [
   { label: 'React', query: 'notebookCoreReact', renderer: 'react-mounted' }
 ] as const;
 
+/** The Angular component that hosts each chart mode of a TABLE result. */
+const CHART_HOSTS: Record<string, string> = {
+  multiBarChart: 'zeppelin-bar-chart-visualization',
+  pieChart: 'zeppelin-pie-chart-visualization',
+  lineChart: 'zeppelin-line-chart-visualization',
+  stackedAreaChart: 'zeppelin-area-chart-visualization',
+  scatterChart: 'zeppelin-scatter-chart-visualization'
+};
+
 export class NotebookCoreReadPage extends BasePage {
   readonly view: Locator;
   readonly title: Locator;
@@ -70,6 +79,21 @@ export class NotebookCoreReadPage extends BasePage {
   /** The rendered chart of a saved TABLE result; G2 draws into a canvas. */
   resultChart(index: number): Locator {
     return this.results.nth(index).locator('canvas').first();
+  }
+
+  /**
+   * The visualization mode of the chart a saved TABLE result actually drew, or null when it drew none. The Angular
+   * renderer hosts each chart mode in its own component; the React renderer must expose the mode it drew when
+   * ZEPPELIN-6729 implements charts.
+   */
+  async resultChartMode(index: number): Promise<string | null> {
+    const result = this.results.nth(index);
+    for (const [mode, host] of Object.entries(CHART_HOSTS)) {
+      if (await result.locator(host).locator('canvas').first().isVisible()) {
+        return mode;
+      }
+    }
+    return null;
   }
 
   resultTable(index: number): Locator {

@@ -40,7 +40,7 @@ Coverage note: `covered` mechanically means this registry points to a matching e
 | NB-PARITY-071 | persistence | Read-only view shows a revision | covered | not-applicable | zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts<br>@NB-PARITY-071 | ZEPPELIN-6729 |
 | NB-PARITY-072 | result | Read-only view renders saved results | covered | not-applicable | zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts<br>@NB-PARITY-072 | ZEPPELIN-6729 |
 | NB-PARITY-073 | visualization | Read-only view applies saved chart settings | covered | not-applicable | zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts<br>@NB-PARITY-073 | ZEPPELIN-6729 |
-| NB-PARITY-074 | permission | Read-only view shows the reader access | covered | not-applicable | zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts<br>@NB-PARITY-074 | ZEPPELIN-6729 |
+| NB-PARITY-074 | permission | Read-only view shows the current user access | covered | not-applicable | zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts<br>@NB-PARITY-074 | ZEPPELIN-6729 |
 | NB-PARITY-075 | lifecycle | Read-only view reports a note that cannot be loaded | covered | not-applicable | zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts<br>@NB-PARITY-075 | ZEPPELIN-6729 |
 
 ## Scenario Details
@@ -237,18 +237,18 @@ Coverage note: `covered` mechanically means this registry points to a matching e
 - Role verification: not-applicable
 - Preconditions: The saved-results fixture note (Markdown, Table, Text and Angular paragraphs with saved results) is imported. The private read route is opened with notebookCoreRead, and notebookCoreReact for the React renderer.
 - Action: Open the note on the private read route.
-- Observable outcomes: NB-PARITY-073-OUTCOME-001: The TABLE result saved with lineChart mode draws a chart and no table.
-- Renderer outcomes: NB-PARITY-073-OUTCOME-001 expects `{"chart":true,"table":false}` (angular: implemented, react: not-implemented)
+- Observable outcomes: NB-PARITY-073-OUTCOME-001: The TABLE result saved with lineChart mode draws a line chart and no table.
+- Renderer outcomes: NB-PARITY-073-OUTCOME-001 expects `{"chart":"lineChart","table":false}` (angular: implemented, react: not-implemented)
 - Implementation evidence: zeppelin-web-angular/src/app/pages/workspace/notebook/core-read/notebook-core-read.component.html (NotebookCoreReadComponent)
 - Verification evidence: zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts (Notebook read parity); zeppelin-web-angular/e2e/models/notebook-core-read-page.ts (NotebookCoreReadPage)
 
-### NB-PARITY-074 Read-only view shows the reader access
+### NB-PARITY-074 Read-only view shows the current user access
 
 - Area: permission
 - Coverage: covered
 - Interpreter: not-applicable
 - Role verification: not-applicable
-- Preconditions: The saved-results fixture note (Markdown, Table, Text and Angular paragraphs with saved results) is imported. The private read route is opened with notebookCoreRead, and notebookCoreReact for the React renderer. The server runs in anonymous mode, so the note has empty permission lists.
+- Preconditions: The saved-results fixture note (Markdown, Table, Text and Angular paragraphs with saved results) is imported. The private read route is opened with notebookCoreRead, and notebookCoreReact for the React renderer. The current user imported the note. Anonymous mode treats every user as owner, and with authentication the importer owns the note.
 - Action: Open the note on the private read route.
 - Observable outcomes: NB-PARITY-074-OUTCOME-001: The access label names the strongest permission of the current user.
 - Renderer outcomes: NB-PARITY-074-OUTCOME-001 expects `"Your access: owner"` (angular: implemented, react: not-implemented)

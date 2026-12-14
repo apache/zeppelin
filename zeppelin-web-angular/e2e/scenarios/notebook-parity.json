@@ -867,9 +867,9 @@
       "observableOutcomes": [
         {
           "id": "NB-PARITY-073-OUTCOME-001",
-          "description": "The TABLE result saved with lineChart mode draws a chart and no table.",
+          "description": "The TABLE result saved with lineChart mode draws a line chart and no table.",
           "expected": {
-            "chart": true,
+            "chart": "lineChart",
             "table": false
           },
           "renderers": {
@@ -909,12 +909,12 @@
     },
     {
       "id": "NB-PARITY-074",
-      "name": "Read-only view shows the reader access",
+      "name": "Read-only view shows the current user access",
       "area": "permission",
       "preconditions": [
         "The saved-results fixture note (Markdown, Table, Text and Angular paragraphs with saved results) is imported.",
         "The private read route is opened with notebookCoreRead, and notebookCoreReact for the React renderer.",
-        "The server runs in anonymous mode, so the note has empty permission lists."
+        "The current user imported the note. Anonymous mode treats every user as owner, and with authentication the importer owns the note."
       ],
       "action": "Open the note on the private read route.",
       "observableOutcomes": [
