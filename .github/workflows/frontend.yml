@@ -164,6 +164,7 @@ jobs:
             tests/notebook/revision/revision-isolation.spec.ts \
             tests/notebook/core-read/notebook-core-entry.spec.ts \
             tests/notebook/core-read/notebook-core-read.spec.ts \
+            tests/notebook/core-read/notebook-read-parity.spec.ts \
             --grep 'revision' --workers=1 --output=test-results-revision --reporter=github,html
       - name: Upload Playwright Report
         uses: actions/upload-artifact@v6
