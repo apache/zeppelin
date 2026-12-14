@@ -121,14 +121,14 @@ test.describe('Notebook read parity', () => {
           const noteId = await importNote(page.request);
           await open(noteId);
 
-          await verifyOutcome<{ chart: boolean; table: boolean }>(
+          await verifyOutcome<{ chart: string | null; table: boolean }>(
             renderer,
             'NB-PARITY-073-OUTCOME-001',
             { noteId },
             async expected => {
               await expect
                 .poll(async () => ({
-                  chart: await readPage.resultChart(1).isVisible(),
+                  chart: await readPage.resultChartMode(1),
                   table: (await readPage.resultTable(1).count()) > 0
                 }))
                 .toEqual(expected);
@@ -138,7 +138,7 @@ test.describe('Notebook read parity', () => {
       );
 
       test(
-        'shows the reader access',
+        'shows the current user access',
         { tag: '@NB-PARITY-074', annotation: parityAnnotations('NB-PARITY-074', renderer) },
         async ({ page }) => {
           const noteId = await importNote(page.request);
