@@ -10,6 +10,7 @@
  * limitations under the License.
  */
 
+import { createHash } from 'crypto';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { test } from '@playwright/test';
@@ -20,6 +21,7 @@ export type ParityRenderer = 'angular' | 'react';
 export const PARITY_ANNOTATION = {
   scenario: 'notebook-parity-scenario',
   renderer: 'notebook-parity-renderer',
+  registry: 'notebook-parity-registry',
   passed: 'notebook-parity-outcome-passed',
   notImplemented: 'notebook-parity-outcome-not-implemented'
 } as const;
@@ -30,8 +32,11 @@ interface RegistryOutcome {
   renderers?: Record<ParityRenderer, 'implemented' | 'not-implemented'>;
 }
 
+const registryFile = readFileSync(join(__dirname, '..', 'scenarios', 'notebook-parity.json'));
+// The gate rejects a report whose hash differs from the registry it checks against.
+const registryHash = createHash('sha256').update(registryFile).digest('hex');
 const registry: { scenarios: Array<{ observableOutcomes: RegistryOutcome[] }> } = JSON.parse(
-  readFileSync(join(__dirname, '..', 'scenarios', 'notebook-parity.json'), 'utf8')
+  registryFile.toString('utf8')
 );
 const outcomes = new Map(registry.scenarios.flatMap(scenario => scenario.observableOutcomes).map(o => [o.id, o]));
 
@@ -48,7 +53,8 @@ const substitute = (value: unknown, ids: Record<string, string>): unknown => {
 /** Static annotations that tie one test to one registry scenario and one renderer, even when it is skipped. */
 export const parityAnnotations = (scenarioId: string, renderer: ParityRenderer) => [
   { type: PARITY_ANNOTATION.scenario, description: scenarioId },
-  { type: PARITY_ANNOTATION.renderer, description: renderer }
+  { type: PARITY_ANNOTATION.renderer, description: renderer },
+  { type: PARITY_ANNOTATION.registry, description: registryHash }
 ];
 
 /**
