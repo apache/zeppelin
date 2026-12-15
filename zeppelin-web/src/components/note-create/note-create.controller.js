@@ -67,7 +67,7 @@ function NoteCreateCtrl($scope, noteListFactory, $routeParams, websocketMsgSrv) 
   };
 
   vm.cloneNoteName = function(path) {
-    const numberedPath = /^(.+) (\d+)$/;
+    const numberedPath = /^(.+) \((\d+)\)$/;
     const source = path.match(numberedPath);
     const prefix = source ? source[1] : path;
     let highest = source ? Number(source[2]) : 0;
@@ -80,7 +80,7 @@ function NoteCreateCtrl($scope, noteListFactory, $routeParams, websocketMsgSrv) 
     });
 
     const name = prefix.lastIndexOf('/') === 0 ? prefix.slice(1) : prefix;
-    return `${name} ${highest + 1}`;
+    return `${name} (${highest + 1})`;
   };
 
   vm.getInterpreterSettings = function() {

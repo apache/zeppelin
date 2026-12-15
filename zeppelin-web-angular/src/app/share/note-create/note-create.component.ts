@@ -69,7 +69,7 @@ export class NoteCreateComponent extends MessageListenersManager implements OnIn
   }
 
   cloneNoteName(path: string, notes: NotesInfoItem[]) {
-    const numberedPath = /^(.+) (\d+)$/;
+    const numberedPath = /^(.+) \((\d+)\)$/;
     const source = path.match(numberedPath);
     const prefix = source ? source[1] : path;
     let highest = source ? Number(source[2]) : 0;
@@ -82,7 +82,7 @@ export class NoteCreateComponent extends MessageListenersManager implements OnIn
     }
 
     const name = prefix.lastIndexOf('/') === 0 ? prefix.slice(1) : prefix;
-    return `${name} ${highest + 1}`;
+    return `${name} (${highest + 1})`;
   }
 
   setNoteName(name: string) {

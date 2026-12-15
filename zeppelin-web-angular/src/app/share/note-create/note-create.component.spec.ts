@@ -141,23 +141,29 @@ describe('NoteCreateComponent', () => {
   });
 
   describe('clone note naming', () => {
-    it('adds a copy number to an unnumbered source name', () => {
-      ({ component } = createComponent(['/Sales Report', '/Other 1'], { cloneNote: sourceNote('/Sales Report') }));
+    it('adds a copy suffix to an unnumbered source name', () => {
+      ({ component } = createComponent(['/Sales 2025', '/Sales 2025 1'], { cloneNote: sourceNote('/Sales 2025') }));
 
       component.ngOnInit();
 
-      expect(component.noteName).toBe('Sales Report 1');
+      expect(component.noteName).toBe('Sales 2025 (1)');
     });
 
-    it('counts only numbered copies in the source folder', () => {
+    it('counts only "(n)" copies in the source folder', () => {
       ({ component } = createComponent(
-        ['/team/Sales Report', '/team/Sales Report 10', '/team/Sales Report 20 draft', '/other/Sales Report 30'],
+        [
+          '/team/Sales Report',
+          '/team/Sales Report (10)',
+          '/team/Sales Report (20) draft',
+          '/team/Sales Report 30',
+          '/other/Sales Report (40)'
+        ],
         { cloneNote: sourceNote('/team/Sales Report') }
       ));
 
       component.ngOnInit();
 
-      expect(component.noteName).toBe('/team/Sales Report 11');
+      expect(component.noteName).toBe('/team/Sales Report (11)');
     });
 
     it('can clone with the default name before any note list reply', () => {
@@ -168,52 +174,54 @@ describe('NoteCreateComponent', () => {
       component.createNote();
 
       expect(fixture.listNodes).toHaveBeenCalledOnce();
-      expect(component.noteName).toBe('/team/Report 1');
-      expect(fixture.cloneNote).toHaveBeenCalledWith('source-note', '/team/Report 1');
+      expect(component.noteName).toBe('/team/Report (1)');
+      expect(fixture.cloneNote).toHaveBeenCalledWith('source-note', '/team/Report (1)');
     });
 
     it('refreshes an untouched cached suggestion from the note list reply', () => {
-      const fixture = createComponent(['/team/Report 1'], { cloneNote: sourceNote('/team/Report') });
+      const fixture = createComponent(['/team/Report (1)'], { cloneNote: sourceNote('/team/Report') });
       component = fixture.component;
 
       component.ngOnInit();
-      expect(component.noteName).toBe('/team/Report 2');
+      expect(component.noteName).toBe('/team/Report (2)');
 
-      fixture.notesInfo.next({ notes: [{ id: 'copy', path: '/team/Report 4' }] });
+      fixture.notesInfo.next({ notes: [{ id: 'copy', path: '/team/Report (4)' }] });
 
-      expect(component.noteName).toBe('/team/Report 5');
+      expect(component.noteName).toBe('/team/Report (5)');
       expect(fixture.markForCheck).toHaveBeenCalled();
     });
 
-    it.each(['/team/Custom', '/team/Report 1'])('preserves the edited name "%s" after the reply', typedName => {
+    it.each(['/team/Custom', '/team/Report (1)'])('preserves the edited name "%s" after the reply', typedName => {
       const fixture = createComponent([], { cloneNote: sourceNote('/team/Report') });
       component = fixture.component;
       component.ngOnInit();
 
       component.setNoteName(typedName);
-      fixture.notesInfo.next({ notes: [{ id: 'copy', path: '/team/Report 4' }] });
+      fixture.notesInfo.next({ notes: [{ id: 'copy', path: '/team/Report (4)' }] });
 
       expect(component.noteName).toBe(typedName);
     });
 
-    it('increments past existing copies without appending a second number', () => {
-      ({ component } = createComponent(['/Sales Report 17', '/Sales Report 12', '/Sales Report 4', '/Other 99'], {
-        cloneNote: sourceNote('/Sales Report 12')
-      }));
+    it('increments past existing copies without appending a second suffix', () => {
+      ({ component } = createComponent(
+        ['/Sales Report (17)', '/Sales Report (12)', '/Sales Report (4)', '/Other (99)'],
+        { cloneNote: sourceNote('/Sales Report (12)') }
+      ));
 
       component.ngOnInit();
 
-      expect(component.noteName).toBe('Sales Report 18');
+      expect(component.noteName).toBe('Sales Report (18)');
     });
 
-    it('matches regex metacharacters in source names literally', () => {
-      ({ component } = createComponent(['/Revenue (USD) 2', '/Revenue (USD) 4', '/Revenue USD 9'], {
-        cloneNote: sourceNote('/Revenue (USD) 2')
-      }));
+    it('keeps regex metacharacters in source names literal', () => {
+      ({ component } = createComponent(
+        ['/Revenue (USD)', '/Revenue (USD) (2)', '/Revenue (USD) (4)', '/Revenue USD (9)'],
+        { cloneNote: sourceNote('/Revenue (USD) (2)') }
+      ));
 
       component.ngOnInit();
 
-      expect(component.noteName).toBe('Revenue (USD) 5');
+      expect(component.noteName).toBe('Revenue (USD) (5)');
     });
   });
 });
@@ -245,12 +253,12 @@ describe('NoteCreateComponent clone dialog (TestBed)', () => {
     const element = fixture.nativeElement as HTMLElement;
     const input = element.querySelector<HTMLInputElement>('input[name=noteName]')!;
     const cloneButton = element.querySelector<HTMLButtonElement>('button')!;
-    expect(input.value).toBe('/team/Report 1');
+    expect(input.value).toBe('/team/Report (1)');
     expect(cloneButton.disabled).toBe(false);
 
     input.value = '/team/Custom';
     input.dispatchEvent(new Event('input', { bubbles: true }));
-    notesInfo.next({ notes: [{ id: 'copy', path: '/team/Report 4' }] });
+    notesInfo.next({ notes: [{ id: 'copy', path: '/team/Report (4)' }] });
     fixture.detectChanges();
     await fixture.whenStable();
 
