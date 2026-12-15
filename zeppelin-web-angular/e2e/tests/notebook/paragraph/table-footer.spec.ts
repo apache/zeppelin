@@ -14,6 +14,7 @@
 
 import { readFile } from 'node:fs/promises';
 import { Download, expect, Page, test } from '@playwright/test';
+import { DarkModePage } from 'e2e/models/dark-mode-page';
 import { NotebookKeyboardPage } from 'e2e/models/notebook-keyboard-page';
 import { NotebookParagraphPage } from 'e2e/models/notebook-paragraph-page';
 import { NotebookVisualizationPage } from 'e2e/models/notebook-visualization-page';
@@ -91,6 +92,43 @@ test.describe('Table footer interactions', () => {
       await test.step('Then the bottom Export menu downloads only those rows', async () => {
         const csv = await readCsv(await visualizationPage.downloadVisibleCsv());
         expect(csv).toBe([HEADERS, ...expectedRows].map(row => row.join(',')).join('\n'));
+      });
+    });
+  }
+
+  for (const theme of ['light', 'dark'] as const) {
+    test(`keeps the Export menu at its button on a scrolled page in ${theme} theme`, async ({ page }) => {
+      const { visualizationPage } = await test.step(`Given a table in ${theme} theme`, async () => {
+        const opened = await openTable(page, 12);
+        const darkModePage = new DarkModePage(page);
+        await darkModePage.setThemeInLocalStorage(theme);
+        await page.reload();
+        await waitForZeppelinReady(page);
+        await expect(darkModePage.rootElement).toHaveAttribute('data-theme', theme);
+        await expect(opened.visualizationPage.tableCells).toHaveText(ROWS.slice(0, 10).flat());
+        return opened;
+      });
+
+      await test.step('When the page is scrolled to the Export button and the menu opens', async () => {
+        // Short enough that reaching the button scrolls the page, tall enough that the menu fits beside it.
+        await page.setViewportSize({ width: 1280, height: 640 });
+        await visualizationPage.tableExportButton.scrollIntoViewIfNeeded();
+        await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+        await visualizationPage.tableExportButton.hover();
+        await expect(visualizationPage.tableExportMenu).toBeVisible();
+      });
+
+      await test.step('Then the menu is on screen at the button', async () => {
+        await expect(visualizationPage.tableExportMenu).toBeInViewport();
+        await expect(async () => {
+          const button = (await visualizationPage.tableExportButton.boundingBox())!;
+          const menu = (await visualizationPage.tableExportMenu.boundingBox())!;
+          // The menu opens directly above or below the button, never over it.
+          const gap = Math.max(menu.y - (button.y + button.height), button.y - (menu.y + menu.height));
+          expect(gap).toBeGreaterThanOrEqual(0);
+          expect(gap).toBeLessThan(16);
+          expect(Math.abs(menu.x - button.x)).toBeLessThan(16);
+        }).toPass({ timeout: 5000 });
       });
     });
   }
