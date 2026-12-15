@@ -38,6 +38,8 @@ export abstract class G2VisualizationComponentBase implements OnDestroy {
     this.refreshSetting(this.config);
     const chart = this.initChart(this.config);
     chart.source(this.visualization.transformed);
+    // Without a type, G2 reads date-like series such as '2019-01-01' as a time axis and draws no legend.
+    chart.scale('__key__', { type: 'cat' });
     this.renderBefore(this.config, chart);
     chart.render();
     this.renderAfter(this.config);
