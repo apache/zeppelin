@@ -28,6 +28,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
+import java.util.Map;
 import org.apache.zeppelin.common.Message;
 import org.apache.zeppelin.common.Message.OP;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
@@ -90,6 +91,42 @@ class NotebookServerReconnectTest {
     verify(connections).broadcast(eq("n"), event.capture());
     assertEquals(OP.PARAGRAPH_REMOVED, event.getValue().op);
     assertEquals("remove", event.getValue().get("id"));
+  }
+
+  @Test
+  void queuedCommitsKeepTheirTargetAndOrderAcrossNoteChanges() {
+    when(connections.getAssociatedNoteId(socket)).thenReturn("other");
+    when(permissions.isWriter(eq("n"), anySet())).thenReturn(true);
+    Paragraph paragraph = new Paragraph("p", note, null);
+    note.getParagraphs().add(paragraph);
+
+    for (String text : List.of("first", "second")) {
+      server.onMessage(socket, new Message(OP.COMMIT_PARAGRAPH).put("noteId", "n")
+          .put("id", "p").put("paragraph", text)
+          .put("config", Map.of()).put("params", Map.of()).toJson());
+      assertEquals(text, paragraph.getText());
+    }
+  }
+
+  @Test
+  void failedSubmissionClearsPendingWithoutReportingSuccess() throws Exception {
+    when(permissions.isRunner(eq("n"), anySet())).thenReturn(true);
+    Paragraph paragraph = mock(Paragraph.class);
+    when(paragraph.getId()).thenReturn("p");
+    when(paragraph.getNote()).thenReturn(note);
+    when(paragraph.execute(null, false)).thenReturn(false);
+    note.getParagraphs().add(paragraph);
+
+    server.onMessage(socket, new Message(OP.RUN_PARAGRAPH).withMsgId("failed")
+        .put("noteId", "n").put("id", "p").put("paragraph", "%missing").toJson());
+
+    verify(paragraph).execute(null, false);
+    ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
+    verify(socket).send(sent.capture());
+    Message status = server.deserializeMessage(sent.getValue());
+    assertEquals(OP.PARAGRAPH_STATUS, status.op);
+    assertEquals("failed", status.msgId);
+    assertEquals("ERROR", status.get("status"));
   }
 
   @Test

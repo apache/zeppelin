@@ -43,7 +43,7 @@ declare global {
 export class NotebookOfflineRecoveryPage {
   readonly editorText: Locator;
   readonly reconnecting: Locator;
-  private readonly paragraph: NotebookParagraphPage;
+  readonly paragraph: NotebookParagraphPage;
 
   constructor(readonly page: Page) {
     this.paragraph = new NotebookParagraphPage(page);

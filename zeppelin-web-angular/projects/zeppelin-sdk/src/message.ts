@@ -309,23 +309,20 @@ export class Message {
     paragraphParams: ParagraphParams,
     noteId?: string
   ): void {
-    // short circuit update status without waiting for server response
-    this.shortCircuit({
-      op: OP.PARAGRAPH_STATUS,
-      data: {
-        id: paragraphId,
-        status: 'PENDING'
-      }
-    });
-
-    // send message to server
-    this.send<OP.RUN_PARAGRAPH>(OP.RUN_PARAGRAPH, {
+    const msgId = this.send<OP.RUN_PARAGRAPH>(OP.RUN_PARAGRAPH, {
       noteId,
       id: paragraphId,
       title: paragraphTitle,
       paragraph: paragraphData,
       config: paragraphConfig,
       params: paragraphParams
+    });
+
+    // Use the queued request's ID so a late rejection cannot clear a newer run.
+    this.shortCircuit({
+      op: OP.PARAGRAPH_STATUS,
+      msgId,
+      data: { noteId, id: paragraphId, status: 'PENDING' }
     });
   }
 
