@@ -40,15 +40,11 @@ export abstract class G2VisualizationComponentBase implements OnDestroy {
     chart.source(this.visualization.transformed);
     this.renderBefore(this.config, chart);
     chart.render();
-    this.recordGeometry(chart);
-    this.renderAfter(this.config);
-  }
-
-  /** Records the geometry types G2 drew, so tests can check the chart kind instead of the hosting component. */
-  private recordGeometry(chart: G2.Chart): void {
+    // Record the geometry types G2 drew, so tests can check the chart kind instead of the hosting component.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const geoms: Array<{ get(prop: 'type'): string }> = (chart as any).get('geoms') || [];
     this.container.nativeElement.dataset.chartGeometry = geoms.map(geom => geom.get('type')).join(' ');
+    this.renderAfter(this.config);
   }
 
   renderAfter(_config: GraphConfig): void {}
