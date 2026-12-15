@@ -124,7 +124,10 @@ export class ScatterChartVisualizationComponent extends G2VisualizationComponent
     });
   }
 
-  ngOnInit() {}
+  ngOnInit() {
+    // The settings panel binds to config before the chart renders in ngAfterViewInit.
+    this.config = this.visualization.getConfig();
+  }
 
   ngAfterViewInit() {
     this.render();
