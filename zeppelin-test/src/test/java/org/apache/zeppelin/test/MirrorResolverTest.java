@@ -19,31 +19,22 @@ package org.apache.zeppelin.test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.net.SocketException;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
-class DownloadUtilsMirrorTest {
-
-  @TempDir
-  Path tempDir;
+class MirrorResolverTest {
 
   @Test
-  void usesMirrorFromLookup() throws IOException {
-    Path response = Files.writeString(tempDir.resolve("mirror"), "https://mirror.example.org/");
-
+  void usesMirrorFromLookup() {
     assertEquals("https://mirror.example.org/",
-        DownloadUtils.lookupMirrorUrl(response.toUri().toURL()));
+        MirrorResolver.resolve(() -> "https://mirror.example.org/"));
   }
 
   @Test
-  void usesDefaultMirrorWhenLookupFails() throws IOException {
-    Path missing = tempDir.resolve("missing");
-
-    assertEquals("https://dlcdn.apache.org/",
-        DownloadUtils.lookupMirrorUrl(missing.toUri().toURL()));
+  void usesDefaultMirrorWhenLookupFails() {
+    assertEquals("https://dlcdn.apache.org/", MirrorResolver.resolve(() -> {
+      throw new SocketException("Connection reset by peer");
+    }));
   }
 }
