@@ -21,15 +21,6 @@ export const NOTEBOOK_CORE_READ_BRANCHES = [
   { label: 'React', query: 'notebookCoreReact', renderer: 'react-mounted' }
 ] as const;
 
-/** The Angular component that hosts each chart mode of a TABLE result. */
-const CHART_HOSTS: Record<string, string> = {
-  multiBarChart: 'zeppelin-bar-chart-visualization',
-  pieChart: 'zeppelin-pie-chart-visualization',
-  lineChart: 'zeppelin-line-chart-visualization',
-  stackedAreaChart: 'zeppelin-area-chart-visualization',
-  scatterChart: 'zeppelin-scatter-chart-visualization'
-};
-
 export class NotebookCoreReadPage extends BasePage {
   readonly view: Locator;
   readonly title: Locator;
@@ -82,18 +73,19 @@ export class NotebookCoreReadPage extends BasePage {
   }
 
   /**
-   * The visualization mode of the chart a saved TABLE result actually drew, or null when it drew none. The Angular
-   * renderer hosts each chart mode in its own component; the React renderer must expose the mode it drew when
-   * ZEPPELIN-6729 implements charts.
+   * The geometry types G2 drew for a saved TABLE result, or null when it drew no chart. The Angular renderer records
+   * them in data-chart-geometry; the React renderer must record the same attribute when ZEPPELIN-6729 implements
+   * charts.
    */
-  async resultChartMode(index: number): Promise<string | null> {
-    const result = this.results.nth(index);
-    for (const [mode, host] of Object.entries(CHART_HOSTS)) {
-      if (await result.locator(host).locator('canvas').first().isVisible()) {
-        return mode;
-      }
+  async resultChartGeometry(index: number): Promise<string | null> {
+    const chart = this.results
+      .nth(index)
+      .locator('[data-chart-geometry]')
+      .filter({ has: this.page.locator('canvas') });
+    if (!(await chart.first().isVisible())) {
+      return null;
     }
-    return null;
+    return chart.first().getAttribute('data-chart-geometry');
   }
 
   resultTable(index: number): Locator {

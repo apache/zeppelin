@@ -237,8 +237,8 @@ Coverage note: `covered` mechanically means this registry points to a matching e
 - Role verification: not-applicable
 - Preconditions: The saved-results fixture note (Markdown, Table, Text and Angular paragraphs with saved results) is imported. The private read route is opened with notebookCoreRead, and notebookCoreReact for the React renderer.
 - Action: Open the note on the private read route.
-- Observable outcomes: NB-PARITY-073-OUTCOME-001: The TABLE result saved with lineChart mode draws a line chart and no table.
-- Renderer outcomes: NB-PARITY-073-OUTCOME-001 expects `{"chart":"lineChart","table":false}` (angular: implemented, react: not-implemented)
+- Observable outcomes: NB-PARITY-073-OUTCOME-001: The TABLE result saved with lineChart mode draws line geometry and no table.
+- Renderer outcomes: NB-PARITY-073-OUTCOME-001 expects `{"chart":"line","table":false}` (angular: implemented, react: not-implemented)
 - Implementation evidence: zeppelin-web-angular/src/app/pages/workspace/notebook/core-read/notebook-core-read.component.html (NotebookCoreReadComponent)
 - Verification evidence: zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts (Notebook read parity); zeppelin-web-angular/e2e/models/notebook-core-read-page.ts (NotebookCoreReadPage)
 
