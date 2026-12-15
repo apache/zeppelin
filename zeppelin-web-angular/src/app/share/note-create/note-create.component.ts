@@ -70,8 +70,9 @@ export class NoteCreateComponent extends MessageListenersManager implements OnIn
 
   cloneNoteName(path: string, notes: NotesInfoItem[]) {
     const numberedPath = /^(.+) \((\d+)\)$/;
-    const source = path.match(numberedPath);
-    const prefix = source ? source[1] : path;
+    const sourcePath = path.replace(/^\/~Trash(?=\/|$)/, '');
+    const source = sourcePath.match(numberedPath);
+    const prefix = source ? source[1] : sourcePath;
     let highest = source ? Number(source[2]) : 0;
 
     for (const note of notes) {

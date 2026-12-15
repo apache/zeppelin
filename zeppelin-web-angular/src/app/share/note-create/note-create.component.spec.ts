@@ -202,6 +202,16 @@ describe('NoteCreateComponent', () => {
       expect(component.noteName).toBe(typedName);
     });
 
+    it('clones a trashed note into its original folder', () => {
+      ({ component } = createComponent(['/~Trash/team/Report (9)', '/team/Report (2)'], {
+        cloneNote: sourceNote('/~Trash/team/Report')
+      }));
+
+      component.ngOnInit();
+
+      expect(component.noteName).toBe('/team/Report (3)');
+    });
+
     it('increments past existing copies without appending a second suffix', () => {
       ({ component } = createComponent(
         ['/Sales Report (17)', '/Sales Report (12)', '/Sales Report (4)', '/Other (99)'],

@@ -68,8 +68,9 @@ function NoteCreateCtrl($scope, noteListFactory, $routeParams, websocketMsgSrv) 
 
   vm.cloneNoteName = function(path) {
     const numberedPath = /^(.+) \((\d+)\)$/;
-    const source = path.match(numberedPath);
-    const prefix = source ? source[1] : path;
+    const sourcePath = path.replace(/^\/~Trash(?=\/|$)/, '');
+    const source = sourcePath.match(numberedPath);
+    const prefix = source ? source[1] : sourcePath;
     let highest = source ? Number(source[2]) : 0;
 
     angular.forEach(vm.notes.flatList, function(note) {

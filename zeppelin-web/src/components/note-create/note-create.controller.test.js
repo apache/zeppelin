@@ -45,4 +45,15 @@ describe('Controller: NoteCreateCtrl', function() {
 
     expect(scope.note.notename).toEqual('/team/Revenue (USD) (11)');
   });
+
+  it('clones a trashed note into its original folder', function() {
+    noteList.setNotes([
+      {path: '/~Trash/team/Report (9)', id: '1'},
+      {path: '/team/Report (2)', id: '2'},
+    ]);
+
+    ctrl.preVisible(true, '/~Trash/team/Report');
+
+    expect(scope.note.notename).toEqual('/team/Report (3)');
+  });
 });
