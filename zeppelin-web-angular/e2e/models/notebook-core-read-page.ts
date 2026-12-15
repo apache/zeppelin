@@ -81,7 +81,7 @@ export class NotebookCoreReadPage extends BasePage {
     const chart = this.results
       .nth(index)
       .locator('[data-chart-geometry]')
-      .filter({ has: this.page.locator('canvas') });
+      .filter({ has: this.page.locator('canvas:visible') });
     if (!(await chart.first().isVisible())) {
       return null;
     }
