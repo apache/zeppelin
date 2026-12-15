@@ -53,11 +53,7 @@ export enum OP {
   PROGRESS = 'PROGRESS',
 
   /**
-   * [short circuit]
-   * paragraph status update
-   *  @param id paragraph id
-   *  @param progress percentage progress
-   * @frontendOnly Emitted locally by the SDK without using the websocket.
+   * Optimistic local pending status or a server rejection of a paragraph run.
    */
   PARAGRAPH_STATUS = 'PARAGRAPH_STATUS',
 

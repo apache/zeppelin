@@ -183,6 +183,17 @@ describe('ParagraphBase streaming boundaries', () => {
     component.ngOnDestroy();
   });
 
+  it('clears pending only for a rejected run in the current note', () => {
+    const component = new TestParagraph(paragraph('A'));
+    component.onParagraphStatus({ id: 'A', status: 'PENDING' });
+    component.onParagraphStatus({ noteId: 'other', id: 'A', status: 'ERROR' });
+    expect(component.paragraph?.status).toBe('PENDING');
+
+    component.onParagraphStatus({ noteId: 'note', id: 'A', status: 'ERROR' });
+    expect(component.paragraph?.status).toBe('ERROR');
+    component.ngOnDestroy();
+  });
+
   it('publishes the final result when terminal status arrives before its snapshot', () => {
     const component = new TestParagraph(paragraph('A'));
     beginOutput(component);
