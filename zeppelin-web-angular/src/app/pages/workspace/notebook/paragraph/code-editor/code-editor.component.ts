@@ -23,7 +23,7 @@ import {
   Output,
   SimpleChanges
 } from '@angular/core';
-import { editor as MonacoEditor, IDisposable, IPosition, KeyCode, Range } from 'monaco-editor';
+import { editor as MonacoEditor, IDisposable, IPosition, Range } from 'monaco-editor';
 
 import { InterpreterBindingItem } from '@zeppelin/sdk';
 import { CompletionService, InlineCompletionService, MessageService } from '@zeppelin/services';
@@ -202,16 +202,6 @@ export class NotebookParagraphCodeEditorComponent
   initializedEditor(editor: IEditor) {
     this.editor = editor as IStandaloneCodeEditor;
     this.initKeyBindings.emit(this.editor);
-    this.editor.addCommand(
-      KeyCode.Escape,
-      () => {
-        if (document.activeElement instanceof HTMLElement) {
-          document.activeElement.blur();
-        }
-      },
-      '!suggestWidgetVisible && !inlineSuggestionVisible'
-    );
-
     this.updateEditorOptions(this.editor);
     this.setParagraphMode();
     this.initEditorListener(this.editor);

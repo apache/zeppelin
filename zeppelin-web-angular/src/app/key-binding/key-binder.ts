@@ -11,7 +11,7 @@
  */
 
 import { ElementRef } from '@angular/core';
-import { editor as MonacoEditor } from 'monaco-editor';
+import { editor as MonacoEditor, KeyCode } from 'monaco-editor';
 import { from, Observable, Subject } from 'rxjs';
 import { map, mergeMap, takeUntil } from 'rxjs/operators';
 
@@ -61,6 +61,11 @@ export class KeyBinder {
 
   initKeyBindingsOnMonaco(editor: MonacoEditor.IStandaloneCodeEditor) {
     editor.createContextKey(this.monacoContext, true);
+    editor.addCommand(
+      KeyCode.Escape,
+      () => this.host.nativeElement.focus(),
+      `${this.monacoContext} && !suggestWidgetVisible && !inlineSuggestionVisible`
+    );
     chain(ShortcutsMap)
       .toPairs()
       .filter(([action]) => MonacoHandledParagraphActions.some(monacoAction => monacoAction === action))
