@@ -867,9 +867,9 @@
       "observableOutcomes": [
         {
           "id": "NB-PARITY-073-OUTCOME-001",
-          "description": "The TABLE result saved with lineChart mode draws a line chart and no table.",
+          "description": "The TABLE result saved with lineChart mode draws line geometry and no table.",
           "expected": {
-            "chart": "lineChart",
+            "chart": "line",
             "table": false
           },
           "renderers": {

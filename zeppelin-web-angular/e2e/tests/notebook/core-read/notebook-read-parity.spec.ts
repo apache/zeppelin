@@ -128,7 +128,7 @@ test.describe('Notebook read parity', () => {
             async expected => {
               await expect
                 .poll(async () => ({
-                  chart: await readPage.resultChartMode(1),
+                  chart: await readPage.resultChartGeometry(1),
                   table: (await readPage.resultTable(1).count()) > 0
                 }))
                 .toEqual(expected);
