@@ -36,6 +36,7 @@ export class NotebookVisualizationPage extends BasePage {
   readonly settingTrigger: Locator;
   readonly pivotSetting: Locator;
   readonly scatterSetting: Locator;
+  readonly xAxisSetting: Locator;
   readonly pagination: Locator;
   readonly selectedPage: Locator;
   readonly nextPage: Locator;
@@ -63,8 +64,9 @@ export class NotebookVisualizationPage extends BasePage {
     this.areaChartCanvas = this.resultDisplay.locator('zeppelin-area-chart-visualization canvas');
     this.scatterChartCanvas = this.resultDisplay.locator('zeppelin-scatter-chart-visualization canvas');
     this.settingTrigger = this.resultDisplay.getByText('Setting', { exact: true });
-    this.pivotSetting = this.resultDisplay.locator('zeppelin-visualization-pivot-setting');
-    this.scatterSetting = this.resultDisplay.locator('zeppelin-visualization-scatter-setting');
+    this.pivotSetting = this.resultDisplay.getByTestId('pivot-settings');
+    this.scatterSetting = this.resultDisplay.getByTestId('scatter-settings');
+    this.xAxisSetting = this.resultDisplay.getByTestId('x-axis-settings');
     this.pagination = this.resultDisplay.locator('.ant-pagination');
     this.selectedPage = this.pagination.locator('.ant-pagination-item-active');
     this.nextPage = this.pagination.getByRole('listitem', { name: 'Next Page', exact: true });
@@ -103,7 +105,7 @@ export class NotebookVisualizationPage extends BasePage {
   }
 
   settingCards(setting: Locator): Locator {
-    return setting.locator('.ant-card');
+    return setting.or(setting.locator('.ant-card'));
   }
 
   settingCardHeads(setting: Locator): Locator {
@@ -115,7 +117,36 @@ export class NotebookVisualizationPage extends BasePage {
   }
 
   settingFieldTags(setting: Locator): Locator {
-    return setting.locator('.drag-tag');
+    return setting.getByTestId('field-tag');
+  }
+
+  fields(panel: Locator, slot: string): Locator {
+    return this.settingFieldTags(panel.getByTestId(slot));
+  }
+
+  async dragField(panel: Locator, name: string, target: string, source = 'Available Fields'): Promise<void> {
+    const field = panel.getByTestId(source).getByText(name, { exact: true });
+    const destination = panel.getByTestId(target);
+    // CDK needs a second pointer move after crossing its drag threshold.
+    await field.hover();
+    await this.page.mouse.down();
+    try {
+      await destination.hover();
+      await destination.hover();
+    } finally {
+      await this.page.mouse.up();
+    }
+  }
+
+  async removeField(panel: Locator, slot: string, name: string): Promise<void> {
+    await this.fields(panel, slot).filter({ hasText: name }).getByTestId('remove-field').click();
+  }
+
+  async selectChartMode(mode: Locator): Promise<void> {
+    await expect(async () => {
+      await mode.click();
+      await expect(this.modeRadio(mode)).toBeChecked({ timeout: 1000 });
+    }).toPass({ timeout: 10000 });
   }
 
   async renderedPixelCount(canvas: Locator): Promise<number> {

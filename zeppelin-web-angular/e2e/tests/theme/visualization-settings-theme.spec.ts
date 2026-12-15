@@ -104,11 +104,7 @@ for (const panel of PANELS) {
         });
 
         await test.step(`When opening the ${panel.name} settings`, async () => {
-          const chartMode = panel.chartMode(visualizationPage);
-          await expect(async () => {
-            await chartMode.click();
-            await expect(visualizationPage.modeRadio(chartMode)).toBeChecked({ timeout: 1000 });
-          }).toPass({ timeout: 10000 });
+          await visualizationPage.selectChartMode(panel.chartMode(visualizationPage));
           await visualizationPage.settingTrigger.click();
           await expect(setting).toBeVisible();
         });

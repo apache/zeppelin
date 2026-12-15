@@ -10,10 +10,22 @@
 ~ limitations under the License.
 -->
 
-<nz-card id="fields-drop-group" nzTitle="Available Fields" nzSize="small" cdkDropListGroup>
-  <div cdkDropList id="columns-list" [cdkDropListData]="columns" [cdkDropListEnterPredicate]="noReturnPredicate">
+<nz-card
+  data-testid="scatter-settings"
+  id="fields-drop-group"
+  nzTitle="Available Fields"
+  nzSize="small"
+  cdkDropListGroup
+>
+  <div
+    cdkDropList
+    id="columns-list"
+    data-testid="Available Fields"
+    [cdkDropListData]="columns"
+    [cdkDropListEnterPredicate]="noReturnPredicate"
+  >
     @for (item of columns; track item) {
-      <span class="drag-tag field-item" cdkDrag cdkDragBoundary="#fields-drop-group">
+      <span class="drag-tag field-item" data-testid="field-tag" cdkDrag cdkDragBoundary="#fields-drop-group">
         {{ item.name }}
       </span>
     }
@@ -21,11 +33,23 @@
   <div class="field-setting-wrap" nz-row [nzGutter]="8">
     <div nz-col [nzSpan]="6">
       <nz-card nzTitle="XAxis" nzSize="small">
-        <div class="drag-wrap" cdkDropList (cdkDropListDropped)="drop($event)" [cdkDropListData]="field.xAxis">
+        <div
+          class="drag-wrap"
+          data-testid="XAxis"
+          cdkDropList
+          (cdkDropListDropped)="drop($event)"
+          [cdkDropListData]="field.xAxis"
+        >
           @for (item of field.xAxis; track item; let i = $index) {
-            <span class="drag-tag field-item" [cdkDragDisabled]="true" cdkDrag cdkDragBoundary="#fields-drop-group">
+            <span
+              class="drag-tag field-item"
+              data-testid="field-tag"
+              [cdkDragDisabled]="true"
+              cdkDrag
+              cdkDragBoundary="#fields-drop-group"
+            >
               {{ item.name }}
-              <i nz-icon nzType="close" (click)="clean(field.xAxis)"></i>
+              <i nz-icon nzType="close" data-testid="remove-field" (click)="clean(field.xAxis)"></i>
             </span>
           }
         </div>
@@ -33,11 +57,23 @@
     </div>
     <div nz-col [nzSpan]="6">
       <nz-card nzTitle="YAxis" nzSize="small">
-        <div class="drag-wrap" cdkDropList (cdkDropListDropped)="drop($event)" [cdkDropListData]="field.yAxis">
+        <div
+          class="drag-wrap"
+          data-testid="YAxis"
+          cdkDropList
+          (cdkDropListDropped)="drop($event)"
+          [cdkDropListData]="field.yAxis"
+        >
           @for (item of field.yAxis; track item; let i = $index) {
-            <span class="drag-tag field-item" [cdkDragDisabled]="true" cdkDrag cdkDragBoundary="#fields-drop-group">
+            <span
+              class="drag-tag field-item"
+              data-testid="field-tag"
+              [cdkDragDisabled]="true"
+              cdkDrag
+              cdkDragBoundary="#fields-drop-group"
+            >
               {{ item.name }}
-              <i nz-icon nzType="close" (click)="clean(field.yAxis)"></i>
+              <i nz-icon nzType="close" data-testid="remove-field" (click)="clean(field.yAxis)"></i>
             </span>
           }
         </div>
@@ -45,11 +81,23 @@
     </div>
     <div nz-col [nzSpan]="6">
       <nz-card nzTitle="Group" nzSize="small">
-        <div class="drag-wrap" cdkDropList (cdkDropListDropped)="drop($event)" [cdkDropListData]="field.group">
+        <div
+          class="drag-wrap"
+          data-testid="Group"
+          cdkDropList
+          (cdkDropListDropped)="drop($event)"
+          [cdkDropListData]="field.group"
+        >
           @for (item of field.group; track item; let i = $index) {
-            <span class="drag-tag field-item" [cdkDragDisabled]="true" cdkDrag cdkDragBoundary="#fields-drop-group">
+            <span
+              class="drag-tag field-item"
+              data-testid="field-tag"
+              [cdkDragDisabled]="true"
+              cdkDrag
+              cdkDragBoundary="#fields-drop-group"
+            >
               {{ item.name }}
-              <i nz-icon nzType="close" (click)="clean(field.group)"></i>
+              <i nz-icon nzType="close" data-testid="remove-field" (click)="clean(field.group)"></i>
             </span>
           }
         </div>
@@ -57,11 +105,23 @@
     </div>
     <div nz-col [nzSpan]="6">
       <nz-card nzTitle="Size" nzSize="small">
-        <div class="drag-wrap" cdkDropList (cdkDropListDropped)="drop($event)" [cdkDropListData]="field.size">
+        <div
+          class="drag-wrap"
+          data-testid="Size"
+          cdkDropList
+          (cdkDropListDropped)="drop($event)"
+          [cdkDropListData]="field.size"
+        >
           @for (item of field.size; track item; let i = $index) {
-            <span class="drag-tag field-item" [cdkDragDisabled]="true" cdkDrag cdkDragBoundary="#fields-drop-group">
+            <span
+              class="drag-tag field-item"
+              data-testid="field-tag"
+              [cdkDragDisabled]="true"
+              cdkDrag
+              cdkDragBoundary="#fields-drop-group"
+            >
               {{ item.name }}
-              <i nz-icon nzType="close" (click)="clean(field.size)"></i>
+              <i nz-icon nzType="close" data-testid="remove-field" (click)="clean(field.size)"></i>
             </span>
           }
         </div>
