@@ -440,15 +440,14 @@ public class NotebookServer implements AngularObjectRegistryListener,
 
       // A replacement socket can receive queued commands before GET_NOTE associates it.
       // Resolve the target once for both the sequential-run check and the operation.
-      if (receivedMessage.op == OP.RUN_PARAGRAPH || receivedMessage.op == OP.PARAGRAPH_REMOVE) {
-        String noteId = (String) receivedMessage.get("noteId");
+      if ((receivedMessage.op == OP.RUN_PARAGRAPH || receivedMessage.op == OP.PARAGRAPH_REMOVE
+          || receivedMessage.op == OP.COMMIT_PARAGRAPH)
+          && StringUtils.isBlank((String) receivedMessage.get("noteId"))) {
+        String noteId = connectionManager.getAssociatedNoteId(conn);
         if (StringUtils.isBlank(noteId)) {
-          noteId = connectionManager.getAssociatedNoteId(conn);
-          if (StringUtils.isBlank(noteId)) {
-            throw new IOException("No note specified for " + receivedMessage.op);
-          }
-          receivedMessage.put("noteId", noteId);
+          throw new IOException("No note specified for " + receivedMessage.op);
         }
+        receivedMessage.put("noteId", noteId);
       }
       if (Message.isDisabledForRunningNotes(receivedMessage.op)) {
         boolean noteRunning = getNotebook().processNote((String) receivedMessage.get("noteId"),
@@ -1247,10 +1246,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
 
   private void updateParagraph(NotebookSocket conn, ServiceContext context, Message fromMessage) throws IOException {
     String paragraphId = (String) fromMessage.get("id");
-    String noteId = connectionManager.getAssociatedNoteId(conn);
-    if (noteId == null) {
-      noteId = (String) fromMessage.get("noteId");
-    }
+    String noteId = (String) fromMessage.get("noteId");
     String title = (String) fromMessage.get("title");
     String text = (String) fromMessage.get("paragraph");
     Map<String, Object> params = (Map<String, Object>) fromMessage.get("params");
@@ -1771,13 +1767,13 @@ public class NotebookServer implements AngularObjectRegistryListener,
     String title = (String) fromMessage.get("title");
     Map<String, Object> params = (Map<String, Object>) fromMessage.get("params");
     Map<String, Object> config = (Map<String, Object>) fromMessage.get("config");
-    boolean started = getNotebook().processNote(noteId,
+    boolean accepted = getNotebook().processNote(noteId,
       note -> {
         if (note == null) {
           throw new NoteNotFoundException(noteId);
         }
         return getNotebookService().runParagraph(note, paragraphId, title, text, params, config, null,
-          true, false, context,
+          false, false, context,
           new WebSocketServiceCallback<Paragraph>(conn) {
             @Override
             public void onSuccess(Paragraph p, ServiceContext context)
@@ -1800,7 +1796,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
             }
           });
       });
-    if (!started) {
+    if (!accepted) {
       sendRunFailureStatus(conn, fromMessage);
     }
   }

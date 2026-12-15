@@ -183,13 +183,18 @@ describe('ParagraphBase streaming boundaries', () => {
     component.ngOnDestroy();
   });
 
-  it('clears pending only for a rejected run in the current note', () => {
+  it('only clears pending for the latest run in the current note', () => {
     const component = new TestParagraph(paragraph('A'));
-    component.onParagraphStatus({ id: 'A', status: 'PENDING' });
-    component.onParagraphStatus({ noteId: 'other', id: 'A', status: 'ERROR' });
+    const status = (msgId: string, state: ParagraphState, noteId = 'note') =>
+      component.onParagraphStatus({ op: OP.PARAGRAPH_STATUS, msgId, data: { noteId, id: 'A', status: state } });
+
+    status('first', 'PENDING');
+    status('second', 'PENDING');
+    status('first', 'ERROR');
+    status('second', 'ERROR', 'other');
     expect(component.paragraph?.status).toBe('PENDING');
 
-    component.onParagraphStatus({ noteId: 'note', id: 'A', status: 'ERROR' });
+    status('second', 'ERROR');
     expect(component.paragraph?.status).toBe('ERROR');
     component.ngOnDestroy();
   });
@@ -197,7 +202,7 @@ describe('ParagraphBase streaming boundaries', () => {
   it('publishes the final result when terminal status arrives before its snapshot', () => {
     const component = new TestParagraph(paragraph('A'));
     beginOutput(component);
-    component.onParagraphStatus({ id: 'A', status: 'FINISHED' });
+    component.onParagraphStatus({ op: OP.PARAGRAPH_STATUS, data: { id: 'A', status: 'FINISHED' } });
     const finished = paragraph('A', 'FINISHED');
     delete finished.dateStarted;
     finished.results = { msg: [{ type: DatasetType.TEXT, data: 'first\nfinal\n' }] };
