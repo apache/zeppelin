@@ -21,6 +21,7 @@
           @switch (canonicalFormType(form.type)) {
             @case (formType.TextBox) {
               <input
+                data-testid="form-text"
                 nz-input
                 [(ngModel)]="paramDefs[form.name]"
                 [disabled]="disable"
@@ -38,6 +39,7 @@
             }
             @case (formType.Select) {
               <nz-select
+                data-testid="form-select"
                 [nzDisabled]="disable"
                 [compareWith]="compareOptionValues"
                 [(ngModel)]="paramDefs[form.name]"

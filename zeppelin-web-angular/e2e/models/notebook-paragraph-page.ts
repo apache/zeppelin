@@ -41,6 +41,10 @@ export class NotebookParagraphPage extends BasePage {
   readonly editorViewLines: Locator;
   readonly editorLines: Locator;
   readonly dynamicForms: Locator;
+  readonly formText: Locator;
+  readonly formPassword: Locator;
+  readonly formSelect: Locator;
+  readonly formOptions: Locator;
   readonly resultDisplay: Locator;
   readonly executionTime: Locator;
   readonly elapsedTime: Locator;
@@ -87,6 +91,11 @@ export class NotebookParagraphPage extends BasePage {
     this.editorViewLinesAll = codeEditors.locator('.view-lines');
     this.editorLines = this.codeEditor.locator('.view-line');
     this.dynamicForms = this.paragraphContainer.locator('zeppelin-notebook-paragraph-dynamic-forms');
+    this.formText = this.dynamicForms.getByRole('textbox').and(this.dynamicForms.getByTestId('form-text'));
+    this.formPassword = this.dynamicForms.locator('input[type="password"]');
+    this.formSelect = this.dynamicForms.getByTestId('form-select');
+    // NG-Zorro renders the option list in a CDK overlay outside the form.
+    this.formOptions = page.locator('nz-option-item');
     this.resultDisplay = this.paragraphContainer.locator('zeppelin-notebook-paragraph-result');
     const footerInfo = this.paragraphContainer.getByTestId('angular-paragraph-footer');
     this.executionTime = footerInfo.locator('.execution-time');
@@ -133,6 +142,53 @@ export class NotebookParagraphPage extends BasePage {
   async clickAddParagraphBelow(): Promise<void> {
     await this.addParagraphBelow.hover();
     await this.addParagraphBelowLink.click();
+  }
+
+  async focusFormParagraph(): Promise<void> {
+    await this.page.locator('zeppelin-notebook-paragraph').filter({ has: this.formPassword }).focus();
+    await expect(this.paragraphContainer.locator('.paragraph.focused')).toBeVisible();
+  }
+
+  async submitFormAndVerifyLock(): Promise<void> {
+    // Python clears the form definitions shortly after PENDING, before Playwright can poll each field.
+    const lock = await this.paragraphContainer.evaluateHandle(container => {
+      const fields = Array.from(
+        container.querySelectorAll<HTMLInputElement>('zeppelin-notebook-paragraph-dynamic-forms input')
+      );
+      if (fields.length !== 4 || fields.some(field => field.disabled)) {
+        throw new Error('Expected four enabled inputs before submitting the form');
+      }
+      let sawLock = false;
+      const observer = new MutationObserver(() => {
+        const status = container.querySelector('.status')?.textContent?.trim();
+        if (
+          (status === 'PENDING' || status === 'RUNNING') &&
+          fields.every(field => field.isConnected && field.disabled)
+        ) {
+          sawLock = true;
+          observer.disconnect();
+        }
+      });
+      observer.observe(container, {
+        attributes: true,
+        attributeFilter: ['disabled'],
+        childList: true,
+        characterData: true,
+        subtree: true
+      });
+      return { observed: () => sawLock, stop: () => observer.disconnect() };
+    });
+    try {
+      await this.formText.press('Enter');
+      await expect
+        .poll(() => lock.evaluate(state => state.observed()), {
+          message: 'All four inputs lock while pending or running'
+        })
+        .toBe(true);
+    } finally {
+      await lock.evaluate(state => state.stop());
+      await lock.dispose();
+    }
   }
 
   async runParagraph(): Promise<void> {
