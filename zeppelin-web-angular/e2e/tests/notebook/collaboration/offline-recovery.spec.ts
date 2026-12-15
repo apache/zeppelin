@@ -53,11 +53,17 @@ test.describe('Notebook offline recovery', () => {
     expect(created.ok()).toBe(true);
     const noteId = (await created.json()).body as string;
     const commands: string[] = [];
+    let receivedRecoveryNote = false;
     page.on('websocket', socket => {
       if (!new URL(socket.url()).pathname.endsWith('/ws')) return;
       socket.on('framesent', ({ payload }) => {
         const { op } = JSON.parse(payload.toString());
         if (op === 'RUN_PARAGRAPH' || op === 'PARAGRAPH_REMOVE') commands.push(op);
+      });
+      socket.on('framereceived', ({ payload }) => {
+        if (!commands.length) return;
+        const { op, data } = JSON.parse(payload.toString());
+        if (op === 'NOTE' && data?.note?.id === noteId) receivedRecoveryNote = true;
       });
     });
 
@@ -89,6 +95,8 @@ test.describe('Notebook offline recovery', () => {
       });
 
       await test.step('Then the original document shows the result and the server retains only the executed paragraph', async () => {
+        // A stale NOTE arriving after FINISHED used to put the paragraph back in PENDING.
+        await expect.poll(() => receivedRecoveryNote).toBe(true);
         await expect(paragraph.status).toHaveText('FINISHED', { timeout: 60000 });
         await expect(paragraph.resultDisplay).toContainText(marker);
         await expect(paragraph.paragraphContainers).toHaveCount(1);
