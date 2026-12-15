@@ -306,7 +306,8 @@ export class Message {
     paragraphTitle: string | undefined,
     paragraphData: string,
     paragraphConfig: ParagraphConfig,
-    paragraphParams: ParagraphParams
+    paragraphParams: ParagraphParams,
+    noteId?: string
   ): void {
     // short circuit update status without waiting for server response
     this.shortCircuit({
@@ -319,6 +320,7 @@ export class Message {
 
     // send message to server
     this.send<OP.RUN_PARAGRAPH>(OP.RUN_PARAGRAPH, {
+      noteId,
       id: paragraphId,
       title: paragraphTitle,
       paragraph: paragraphData,
@@ -338,8 +340,8 @@ export class Message {
     this.send<OP.CANCEL_ALL_PARAGRAPHS>(OP.CANCEL_ALL_PARAGRAPHS, { noteId });
   }
 
-  paragraphRemove(paragraphId: string): void {
-    this.send<OP.PARAGRAPH_REMOVE>(OP.PARAGRAPH_REMOVE, { id: paragraphId });
+  paragraphRemove(paragraphId: string, noteId?: string): void {
+    this.send<OP.PARAGRAPH_REMOVE>(OP.PARAGRAPH_REMOVE, { id: paragraphId, noteId });
   }
 
   paragraphClearOutput(paragraphId: string): void {
