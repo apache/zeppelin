@@ -71,6 +71,7 @@ export class NotebookPermissionsComponent implements OnInit, OnChanges {
         },
         nzOnCancel: () => {
           this.resetPermissions();
+          this.cdr.markForCheck();
         }
       });
     } else {
