@@ -506,7 +506,11 @@ public class NotebookService {
 
     try {
       notebook.saveNote(note, context.getAutheInfo());
-      note.run(p.getId(), sessionId, blocking, context.getAutheInfo().getUser());
+      boolean ran = note.run(p.getId(), sessionId, blocking, context.getAutheInfo().getUser());
+      // A blocking run can finish with a user-code error. An async false means submission failed.
+      if (!blocking && !ran) {
+        return false;
+      }
       callback.onSuccess(p, context);
       return true;
     } catch (Exception ex) {

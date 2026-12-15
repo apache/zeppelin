@@ -387,7 +387,7 @@ describe('Message with real WebSockets', () => {
 
   it('keeps the original targets when replaying Run and Delete before the reconnect read', async () => {
     const { server, url } = await startServer();
-    const frames: Array<{ op: OP; data: { id: string; noteId?: string } }> = [];
+    const frames: Array<{ op: OP; msgId: string; data: { id: string; noteId?: string } }> = [];
     server.on('connection', peer => {
       peer.on('message', data => frames.push(JSON.parse(data.toString())));
     });
@@ -395,6 +395,8 @@ describe('Message with real WebSockets', () => {
     await expect.poll(() => message.connectedStatus, { timeout: 1000 }).toBe(true);
     message.setOnline(false);
     await clients[0].closed;
+    const pending: Array<string | undefined> = [];
+    message.receiveEnvelope(OP.PARAGRAPH_STATUS).subscribe(frame => pending.push(frame.msgId));
     message.runParagraph('run', undefined, '%md hello', {}, {}, 'original');
     message.paragraphRemove('remove', 'original');
     message.connectedStatus$.subscribe(connected => {
@@ -405,6 +407,7 @@ describe('Message with real WebSockets', () => {
     message.setOnline(true);
 
     await expect.poll(() => frames.length, { timeout: 1000 }).toBe(3);
+    expect(pending).toEqual([frames[0].msgId]);
     expect(frames.map(({ op, data }) => [op, data.id, data.noteId])).toEqual([
       [OP.RUN_PARAGRAPH, 'run', 'original'],
       [OP.PARAGRAPH_REMOVE, 'remove', 'original'],
