@@ -15,7 +15,7 @@ import { describe, expect, it } from 'vitest';
 
 import { GraphConfig } from '@zeppelin/sdk';
 
-import { PivotTransformation, seriesLabel, seriesLabels } from './pivot-transformation';
+import { PivotTransformation, seriesLabels } from './pivot-transformation';
 import { TableData } from './table-data';
 
 const column = (name: string, index: number) => ({ name, index, aggr: 'sum' });
@@ -32,7 +32,7 @@ const salesByStore = () => {
 };
 
 const keysAndValues = (view: { rows: Array<{ __key__: string; __value__: number }> }) =>
-  view.rows.map(row => [seriesLabel(row.__key__), row.__value__]);
+  view.rows.map(row => [row.__key__, row.__value__]);
 
 describe('PivotTransformation', () => {
   it('sums a column as numbers when it is both a group and a value', () => {
@@ -90,7 +90,6 @@ describe('PivotTransformation', () => {
       const [first, second] = view.rows;
       expect(view.rows).toHaveLength(2);
       expect(first.__key__).not.toBe(second.__key__);
-      expect(seriesLabel(first.__key__)).toBe(seriesLabel(second.__key__));
       expect([first.__value__, second.__value__]).toEqual([10, 20]);
     }
   );
@@ -156,9 +155,8 @@ describe('PivotTransformation', () => {
     } as unknown as GraphConfig;
 
     const view = new PivotTransformation(config).transform(tableData);
-    const labels = seriesLabels(view.rows.map((row: { __key__: string }) => row.__key__));
 
-    expect(view.rows.map((row: { __key__: string }) => labels.get(row.__key__))).toEqual([
+    expect(view.rows.map((row: { __key__: string }) => row.__key__)).toEqual([
       'sales(sum)."1-2"-"3"',
       'sales(sum)."1"-"2-3"',
       'sales(sum).4-5'
@@ -205,9 +203,8 @@ describe('PivotTransformation', () => {
     } as unknown as GraphConfig;
 
     const view = new PivotTransformation(config).transform(tableData);
-    const labels = seriesLabels(view.rows.map((row: { __key__: string }) => row.__key__));
 
-    expect(view.rows.map((row: { __key__: string }) => labels.get(row.__key__))).toEqual([
+    expect(view.rows.map((row: { __key__: string }) => row.__key__)).toEqual([
       'sales(sum)."\\"1-2\\""-"\\"3\\""',
       'sales(sum)."1"-"2-3"',
       'sales(sum)."1-2"-"3"'

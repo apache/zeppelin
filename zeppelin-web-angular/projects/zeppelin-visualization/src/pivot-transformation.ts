@@ -19,10 +19,10 @@ import { TableData } from './table-data';
 import { Transformation } from './transformation';
 
 /**
- * `__key__` is the series ID: the series name and its group values, JSON-encoded so that two
- * different combinations never share an ID. This turns an ID into the text shown for the series.
+ * A series ID is the series name and its group values, JSON-encoded so that two different
+ * combinations never share an ID. This turns an ID into the text shown for the series.
  */
-export const seriesLabel = (seriesId: string): string => {
+const seriesLabel = (seriesId: string): string => {
   const [name, ...groupValues] = JSON.parse(seriesId);
   const groupName = groupValues.join('-');
   return groupName ? `${name}.${groupName}` : `${name}`;
@@ -247,8 +247,7 @@ export class PivotTransformation extends Transformation {
       groupBy: [groupTuple, ...groups]
     });
 
-    // @ts-ignore: TODO - Should write type declaration file.
-    const groupsData = [];
+    const groupsData: Array<Record<string, unknown> & { __key__: string }> = [];
     Object.keys(dv.rows).forEach(groupKey => {
       // @ts-ignore: TODO - Should write type declaration file.
       dv.rows[groupKey].forEach(row => {
@@ -260,7 +259,10 @@ export class PivotTransformation extends Transformation {
       });
     });
 
-    // @ts-ignore: TODO - Should write type declaration file.
+    // G2 highlights the series whose __key__ equals the hovered legend text, so __key__ is the label itself.
+    const labels = seriesLabels(groupsData.map(row => row.__key__));
+    groupsData.forEach(row => (row.__key__ = labels.get(row.__key__)!));
+
     groupsData.sort(
       (a, b) =>
         // @ts-ignore: TODO - Should write type declaration file.
