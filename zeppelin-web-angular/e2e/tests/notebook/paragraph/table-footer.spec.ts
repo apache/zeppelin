@@ -119,7 +119,7 @@ test.describe('Table footer interactions', () => {
       });
 
       await test.step('Then the menu is on screen at the button', async () => {
-        await expect(visualizationPage.tableExportMenu).toBeInViewport();
+        await expect(visualizationPage.tableExportMenu).toBeInViewport({ ratio: 1 });
         await expect(async () => {
           const button = (await visualizationPage.tableExportButton.boundingBox())!;
           const menu = (await visualizationPage.tableExportMenu.boundingBox())!;
