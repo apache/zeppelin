@@ -96,7 +96,7 @@ export abstract class ParagraphBase extends MessageListenersManager {
 
   @MessageListener(OP.PARAGRAPH_STATUS)
   onParagraphStatus(data: MessageReceiveDataTypeMap[OP.PARAGRAPH_STATUS]) {
-    if (data.id === this.paragraph?.id) {
+    if (data.id === this.paragraph?.id && (!data.noteId || data.noteId === this.currentNoteId)) {
       this.paragraph.status = data.status;
       this.cdr.markForCheck();
     }
@@ -536,7 +536,8 @@ export abstract class ParagraphBase extends MessageListenersManager {
       this.paragraph.title,
       paragraphText,
       this.paragraph.config,
-      this.paragraph.settings.params
+      this.paragraph.settings.params,
+      this.currentNoteId ?? undefined
     );
   }
 

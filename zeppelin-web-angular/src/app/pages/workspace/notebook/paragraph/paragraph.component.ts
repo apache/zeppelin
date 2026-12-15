@@ -280,7 +280,7 @@ export class NotebookParagraphComponent
             // In the modal, clicking "Cancel" makes result undefined.
             // Clicking "OK" makes result defined and passes the condition below.
             if (result) {
-              this.messageService.paragraphRemove(this.paragraph.id);
+              this.messageService.paragraphRemove(this.paragraph.id, this.note.id);
               this.cdr.markForCheck();
             }
           });

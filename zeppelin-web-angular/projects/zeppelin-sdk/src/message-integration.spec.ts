@@ -385,6 +385,36 @@ describe('Message with real WebSockets', () => {
     await destroyAndWait(message);
   });
 
+  it('keeps the original targets when replaying Run and Delete before the reconnect read', async () => {
+    const { server, url } = await startServer();
+    const frames: Array<{ op: OP; data: { id: string; noteId?: string } }> = [];
+    server.on('connection', peer => {
+      peer.on('message', data => frames.push(JSON.parse(data.toString())));
+    });
+    const message = createMessage(url);
+    await expect.poll(() => message.connectedStatus, { timeout: 1000 }).toBe(true);
+    message.setOnline(false);
+    await clients[0].closed;
+    message.runParagraph('run', undefined, '%md hello', {}, {}, 'original');
+    message.paragraphRemove('remove', 'original');
+    message.connectedStatus$.subscribe(connected => {
+      if (connected) {
+        message.getNote('current');
+      }
+    });
+    message.setOnline(true);
+
+    await expect.poll(() => frames.length, { timeout: 1000 }).toBe(3);
+    expect(frames.map(({ op, data }) => [op, data.id, data.noteId])).toEqual([
+      [OP.RUN_PARAGRAPH, 'run', 'original'],
+      [OP.PARAGRAPH_REMOVE, 'remove', 'original'],
+      [OP.GET_NOTE, 'current', undefined]
+    ]);
+    expect(clients).toHaveLength(2);
+    expect(maxConcurrent).toBe(1);
+    await destroyAndWait(message);
+  });
+
   it.each(['close', 'destroy'] as const)(
     'handles %s during a real pending connection without resurrection',
     async action => {
