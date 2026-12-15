@@ -9,14 +9,16 @@
   ~ See the License for the specific language governing permissions and
   ~ limitations under the License.
   -->
-<div class="forms-wrap">
+<div class="forms-wrap" data-testid="note-form">
   <zeppelin-elastic-input
+    data-testid="form-title"
     [value]="noteTitle"
     defaultTitle="Untitled Form"
     [min]="true"
     (valueUpdate)="setTitle($event)"
   ></zeppelin-elastic-input>
   <zeppelin-notebook-paragraph-dynamic-forms
+    data-testid="note-fields"
     [runOnChange]="true"
     [removable]="true"
     [paramDefs]="paramDefs"

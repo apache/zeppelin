@@ -10,7 +10,7 @@
 ~ limitations under the License.
 -->
 
-<div class="interpreter-binding">
+<div class="interpreter-binding" data-testid="interpreter-binding">
   <div>
     <h2>Settings</h2>
   </div>
@@ -28,13 +28,18 @@
   <div class="interpreter-settings">
     <div cdkDropList class="interpreter-list" (cdkDropListDropped)="drop($event)">
       @for (item of interpreterBindings; track item; let pFirst = $first) {
-        <div class="interpreter-box" cdkDrag>
-          <a class="refresh" (click)="restartInterpreter(item)">
+        <div class="interpreter-box" data-testid="binding-row" cdkDrag>
+          <a class="refresh" data-testid="restart-interpreter" (click)="restartInterpreter(item)">
             <i nz-icon nzType="sync" nzTheme="outline"></i>
           </a>
           <div class="interpreter-name">
-            <button nz-button [nzType]="item.selected ? 'primary' : 'default'" (click)="item.selected = !item.selected">
-              <span class="main-name">{{ item.name }}</span>
+            <button
+              nz-button
+              [attr.aria-pressed]="item.selected"
+              [nzType]="item.selected ? 'primary' : 'default'"
+              (click)="item.selected = !item.selected"
+            >
+              <span class="main-name" data-testid="interpreter-name">{{ item.name }}</span>
               <small>
                 @for (inter of item.interpreters; track inter; let first = $first) {
                   <span class="child-name">

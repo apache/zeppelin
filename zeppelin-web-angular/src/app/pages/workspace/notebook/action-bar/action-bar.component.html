@@ -187,6 +187,7 @@
           nz-button
           nz-tooltip
           nzTooltipTitle="Compare revisions"
+          data-testid="compare-revisions"
           [nzType]="activatedExtension === 'revisions' ? 'primary' : 'default'"
           (click)="toggleExtension('revisions')"
         >
@@ -353,11 +354,11 @@
         </button>
       }
       @if (!revisionView) {
-        <button nz-button nzNoAnimation (click)="toggleExtension('interpreter')">
+        <button nz-button nzNoAnimation data-testid="open-interpreters" (click)="toggleExtension('interpreter')">
           <i nz-icon nzType="setting" [nzTheme]="activatedExtension === 'interpreter' ? 'fill' : 'outline'"></i>
         </button>
       }
-      <button nz-button nzNoAnimation (click)="togglePermissions()">
+      <button nz-button nzNoAnimation data-testid="open-permissions" (click)="togglePermissions()">
         <i nz-icon nzType="lock" [nzTheme]="activatedExtension === 'permissions' ? 'fill' : 'outline'"></i>
       </button>
       <button [nzDropdownMenu]="menu" nz-button nzNoAnimation nzSize="small" nz-dropdown nzTrigger="click">

@@ -10,7 +10,7 @@
 ~ limitations under the License.
 -->
 
-<div class="permissions">
+<div class="permissions" data-testid="note-permissions">
   <div>
     <h2>Note Permissions (Only note owners can change)</h2>
   </div>
@@ -34,6 +34,7 @@
             (nzOnSearch)="searchUser($event)"
             nzMode="multiple"
             name="owners"
+            data-testid="permission-owners"
           >
             @for (item of draftPermissions.owners; track item) {
               <nz-option [nzLabel]="item" [nzValue]="item"></nz-option>
@@ -115,6 +116,7 @@
             (nzOnSearch)="searchUser($event)"
             nzMode="multiple"
             name="readers"
+            data-testid="permission-readers"
           >
             @for (item of draftPermissions.readers; track item) {
               <nz-option [nzLabel]="item" [nzValue]="item"></nz-option>

@@ -162,6 +162,7 @@ jobs:
           cd zeppelin-web-angular
           xvfb-run --auto-servernum --server-args="-screen 0 1024x768x24" ./node/npm run e2e -- \
             tests/notebook/revision/revision-isolation.spec.ts \
+            tests/notebook/main/notebook-extensions.spec.ts \
             tests/notebook/core-read/notebook-core-entry.spec.ts \
             tests/notebook/core-read/notebook-core-read.spec.ts \
             --grep 'revision' --workers=1 --output=test-results-revision --reporter=github,html

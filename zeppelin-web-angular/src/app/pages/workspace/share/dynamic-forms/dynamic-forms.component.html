@@ -58,7 +58,7 @@
             }
           }
           @if (removable) {
-            <button nz-button nzType="link" class="remove-button" (click)="remove(form)">
+            <button nz-button nzType="link" class="remove-button" data-testid="remove-form" (click)="remove(form)">
               <i nz-icon nzType="close" nzTheme="outline"></i>
             </button>
           }
