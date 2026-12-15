@@ -43,9 +43,10 @@ export class VisualizationPivotSettingComponent implements OnInit {
     if (event.previousContainer === event.container) {
       moveItemInArray(event.container.data, event.previousIndex, event.currentIndex);
     } else {
+      const dragged = event.previousContainer.data[event.previousIndex];
       if (
         event.container.id !== 'value-list' &&
-        event.container.data.findIndex(e => e.name === event.previousContainer.data[event.previousIndex].name) !== -1
+        event.container.data.findIndex(e => e.name === dragged.name && e.index === dragged.index) !== -1
       ) {
         return;
       }
