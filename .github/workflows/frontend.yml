@@ -164,8 +164,12 @@ jobs:
             tests/notebook/revision/revision-isolation.spec.ts \
             tests/notebook/core-read/notebook-core-entry.spec.ts \
             tests/notebook/core-read/notebook-core-read.spec.ts \
-            tests/notebook/core-read/notebook-read-parity.spec.ts \
             --grep 'revision' --workers=1 --output=test-results-revision --reporter=github,html
+          # Git storage runs every parity outcome, including the revision one, so the gate sees all of them.
+          PLAYWRIGHT_JSON_OUTPUT_NAME=parity-report.json xvfb-run --auto-servernum --server-args="-screen 0 1024x768x24" ./node/npm run e2e -- \
+            tests/notebook/core-read/notebook-read-parity.spec.ts \
+            --workers=1 --output=test-results-parity --reporter=github,json
+          ./node/npm run check:notebook-parity-gate -- --renderer angular --report parity-report.json
       - name: Upload Playwright Report
         uses: actions/upload-artifact@v6
         if: always()
