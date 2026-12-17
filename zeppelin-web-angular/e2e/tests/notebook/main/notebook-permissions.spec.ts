@@ -128,8 +128,6 @@ test.describe('Notebook permissions', () => {
   });
 
   test('cancelling the empty owners confirmation restores the previous owner', async () => {
-    test.skip(true, 'ZEPPELIN-6801: Cancel does not refresh the Owners field — re-enable when fixed');
-
     const dialog = await openEmptyOwnersDialog();
 
     await test.step('Then Cancel restores the draft and keeps the panel open without saving', async () => {
