@@ -19,44 +19,61 @@ import { E2E_TEST_FOLDER } from '../../../models/base-page';
 import { NotebookParagraphPage } from '../../../models/notebook-paragraph-page';
 import { addPageAnnotationBeforeEach, PAGES, waitForZeppelinReady } from '../../../utils';
 
-const MANUAL_FORMS = `%python
-label = z.textbox("label", "initial")
+const MANUAL_FORMS = `label = z.textbox("label", "initial")
 z.password("passcode")
 color = z.select("color", [("r", "Red"), ("b", "Blue")], "r")
 z.checkbox("fruit", [("a", "Apple")], ["a"])
 print("Selection: " + label + "/" + color)`;
 
-const createFormNote = async (page: Page, text: string, runOnSelectionChange: boolean) => {
+const createFormNote = async (page: Page, interpreterName: string, text: string, runOnSelectionChange: boolean) => {
   const created = await page.request.post('/api/notebook', {
     data: {
       notePath: `${E2E_TEST_FOLDER}/ParagraphDynamicForms_${randomUUID()}`,
-      defaultInterpreterGroup: 'python',
+      defaultInterpreterGroup: interpreterName,
       addingEmptyParagraph: false,
-      paragraphs: [{ text, config: { runOnSelectionChange } }]
+      paragraphs: [{ text: `%${interpreterName}\n${text}`, config: { runOnSelectionChange } }]
     }
   });
   await expect(created).toBeOK();
   return (await created.json()).body as string;
 };
 
-const CHECKBOX_PARAGRAPH = `%python
-selected = z.checkbox("fruit", [("a", "Apple"), ("b", "Banana")], ["a"])
+const CHECKBOX_PARAGRAPH = `selected = z.checkbox("fruit", [("a", "Apple"), ("b", "Banana")], ["a"])
 print("Selected fruit: " + ",".join(sorted(selected)))`;
 
 test.describe('Paragraph dynamic forms', () => {
   addPageAnnotationBeforeEach(PAGES.WORKSPACE.SHARE_DYNAMIC_FORMS);
 
   let paragraph: NotebookParagraphPage;
+  let interpreterName: string;
+  let settingId: string;
 
   test.beforeEach(async ({ page }) => {
     paragraph = new NotebookParagraphPage(page);
+    settingId = '';
     const settings = await page.request.get('/api/interpreter/setting');
     await expect(settings).toBeOK();
     const interpreters = (await settings.json()).body as Interpreter[];
-    test.skip(
-      !interpreters.some(setting => setting.name === 'python' && setting.group === 'python'),
-      'The standard %python interpreter setting is unavailable'
-    );
+    const python = interpreters.find(setting => setting.name === 'python' && setting.group === 'python');
+    if (!python) return test.skip(true, 'The standard %python interpreter setting is unavailable');
+
+    // ZEPPELIN-6715: Deleting the note restarts its interpreter.
+    interpreterName = `forms_python_${randomUUID()}`;
+    const created = await page.request.post('/api/interpreter/setting', {
+      data: {
+        name: interpreterName,
+        group: python.group,
+        properties: python.properties,
+        dependencies: python.dependencies,
+        option: { ...python.option, isExistingProcess: false }
+      }
+    });
+    await expect(created).toBeOK();
+    settingId = ((await created.json()).body as Interpreter).id;
+  });
+
+  test.afterEach(async ({ page }) => {
+    if (settingId) await expect(await page.request.delete(`/api/interpreter/setting/${settingId}`)).toBeOK();
   });
 
   test('manual forms submit on Enter and lock when execution starts', async ({ page }) => {
@@ -72,7 +89,7 @@ test.describe('Paragraph dynamic forms', () => {
         }
       });
     });
-    const noteId = await createFormNote(page, MANUAL_FORMS, false);
+    const noteId = await createFormNote(page, interpreterName, MANUAL_FORMS, false);
     try {
       await test.step('Given a Python paragraph with manual submission and populated defaults', async () => {
         await page.goto(`/#/notebook/${noteId}`);
@@ -116,7 +133,7 @@ test.describe('Paragraph dynamic forms', () => {
 
   test('changing a checkbox reruns the Python paragraph with the selected values', async ({ page }) => {
     const noteId = await test.step('Given a Python paragraph with run-on-change enabled', () =>
-      createFormNote(page, CHECKBOX_PARAGRAPH, true));
+      createFormNote(page, interpreterName, CHECKBOX_PARAGRAPH, true));
 
     try {
       const apple = paragraph.dynamicForms.getByRole('checkbox', { name: 'Apple', exact: true });
