@@ -236,7 +236,7 @@ public class LuceneSearch extends SearchService {
         .put("id", path)
         .put("name", title)
         .put("snippet", fragment)
-        .put("text", text)
+        .put("text", text == null ? "" : text)
         .put("header", header)
         .put("title", header)
         .put("tables", "")
