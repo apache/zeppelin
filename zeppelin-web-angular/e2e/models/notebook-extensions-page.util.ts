@@ -12,15 +12,43 @@
 
 import { randomUUID } from 'node:crypto';
 import { APIRequestContext, expect, Page } from '@playwright/test';
+import type { Interpreter } from '../../src/app/interfaces/interpreter';
 import { setParagraphText } from '../utils';
 import { E2E_TEST_FOLDER } from './base-page';
 import { checkpoint } from './notebook-core-read-page.util';
 
-export const createNote = async (request: APIRequestContext, ...paragraphTexts: string[]): Promise<string> => {
+export const createNote = (request: APIRequestContext, ...paragraphTexts: string[]) =>
+  createNoteWithInterpreter(request, 'md', ...paragraphTexts);
+
+export const createMarkdownSetting = async (request: APIRequestContext) => {
+  const settings = await request.get('/api/interpreter/setting');
+  await expect(settings).toBeOK();
+  const markdown = ((await settings.json()).body as Interpreter[]).find(setting => setting.name === 'md');
+  if (!markdown) throw new Error('The Markdown interpreter setting is required');
+
+  // ZEPPELIN-6715: Deleting a form note must not restart another test's interpreter.
+  const created = await request.post('/api/interpreter/setting', {
+    data: {
+      name: `forms_md_${randomUUID()}`,
+      group: markdown.group,
+      properties: markdown.properties,
+      dependencies: markdown.dependencies,
+      option: { ...markdown.option, isExistingProcess: false }
+    }
+  });
+  await expect(created).toBeOK();
+  return (await created.json()).body as Interpreter;
+};
+
+export const createNoteWithInterpreter = async (
+  request: APIRequestContext,
+  defaultInterpreterGroup: string,
+  ...paragraphTexts: string[]
+): Promise<string> => {
   const response = await request.post('/api/notebook', {
     data: {
       notePath: `/${E2E_TEST_FOLDER}/Extensions-${randomUUID()}`,
-      defaultInterpreterGroup: 'md',
+      defaultInterpreterGroup,
       addingEmptyParagraph: false,
       paragraphs: paragraphTexts.map(text => ({ text }))
     }

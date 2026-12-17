@@ -15,7 +15,8 @@ import { NotebookExtensionsPage } from '../../../models/notebook-extensions-page
 import { addPageAnnotationBeforeEach, PAGES } from '../../../utils';
 import { NotebookParagraphPage } from '../../../models/notebook-paragraph-page';
 import {
-  createNote,
+  createMarkdownSetting,
+  createNoteWithInterpreter,
   deleteFixture,
   readNote,
   importRevisionNote,
@@ -120,12 +121,20 @@ test.describe('Notebook form', () => {
   let ui: NotebookExtensionsPage;
   let paragraph: NotebookParagraphPage;
   let noteId: string;
+  let settingId: string;
 
   test.beforeEach(async ({ page }) => {
     noteId = '';
+    settingId = '';
     ui = new NotebookExtensionsPage(page);
     paragraph = new NotebookParagraphPage(page);
-    noteId = await createNote(page.request, `%md\nNote value $\${label=initial}`);
+    const markdown = await createMarkdownSetting(page.request);
+    settingId = markdown.id;
+    noteId = await createNoteWithInterpreter(
+      page.request,
+      markdown.name,
+      `%${markdown.name}\nNote value $\${label=initial}`
+    );
 
     await test.step('Given an untitled note form created by running Markdown', async () => {
       await ui.open(noteId);
@@ -138,7 +147,11 @@ test.describe('Notebook form', () => {
   });
 
   test.afterEach(async ({ page }) => {
-    if (noteId) await deleteFixture(page.request, noteId);
+    try {
+      if (noteId) await deleteFixture(page.request, noteId);
+    } finally {
+      if (settingId) await expect(await page.request.delete(`/api/interpreter/setting/${settingId}`)).toBeOK();
+    }
   });
 
   test('persists a note-level value and uses it when the paragraph is run after reload', async ({ page }) => {
