@@ -40,6 +40,7 @@ export class NotebookVisualizationPage extends BasePage {
   readonly selectedPage: Locator;
   readonly nextPage: Locator;
   readonly tableExportButton: Locator;
+  readonly tableExportMenu: Locator;
   readonly noData: Locator;
   private readonly sizeChanger: Locator;
   private readonly cityFilterTrigger: Locator;
@@ -69,6 +70,8 @@ export class NotebookVisualizationPage extends BasePage {
     this.selectedPage = this.pagination.locator('.ant-pagination-item-active');
     this.nextPage = this.pagination.getByRole('listitem', { name: 'Next Page', exact: true });
     this.tableExportButton = this.resultDisplay.getByRole('button', { name: 'Export', exact: true });
+    // JUSTIFIED: the menu is rendered in a CDK overlay outside the result, and ng-zorro gives it no accessible name.
+    this.tableExportMenu = page.locator('.ant-dropdown').filter({ hasText: 'Export visible data as csv' });
     this.noData = this.resultDisplay.getByText('No Data', { exact: true });
     this.sizeChanger = this.pagination.locator('.ant-select-selector');
     // JUSTIFIED: ng-zorro's icon-only filter trigger has no accessible label.

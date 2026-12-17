@@ -15,4 +15,16 @@ html.dark {
   @import '../../../../node_modules/ng-zorro-antd/ng-zorro-antd.less';
   @import 'theme-dark';
   @import '../markdown';
+
+  // The ng-zorro import above repeats its CDK overlay patch under `html.dark`, where it outranks
+  // the rules CDK sets for popover overlays. Restore them, or a connected overlay is positioned
+  // against the document instead of the viewport and drifts away from its trigger on scroll.
+  .cdk-overlay-popover {
+    position: fixed;
+
+    .cdk-overlay-backdrop {
+      position: fixed;
+      z-index: auto;
+    }
+  }
 }
