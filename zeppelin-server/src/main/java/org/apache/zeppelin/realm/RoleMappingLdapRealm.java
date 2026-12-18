@@ -22,6 +22,7 @@ import org.apache.shiro.authz.AuthorizationInfo;
 import org.apache.shiro.authz.SimpleAuthorizationInfo;
 import org.apache.shiro.realm.ldap.DefaultLdapRealm;
 import org.apache.shiro.realm.ldap.LdapContextFactory;
+import org.apache.shiro.realm.ldap.LdapUtils;
 import org.apache.shiro.subject.PrincipalCollection;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -67,11 +68,15 @@ public class RoleMappingLdapRealm extends DefaultLdapRealm {
 
   @Override
   public AuthorizationInfo queryForAuthorizationInfo(PrincipalCollection principals,
-                                                     LdapContextFactory ldapContextFactory) throws NamingException {
+      LdapContextFactory ldapContextFactory) throws NamingException {
     String username = (String) getAvailablePrincipal(principals);
     LdapContext ldapContext = ldapContextFactory.getSystemLdapContext();
-    Set<String> roleNames = getRoleNamesForUser(username, ldapContext, getUserDnTemplate());
-    return new SimpleAuthorizationInfo(roleNames);
+    try {
+      return new SimpleAuthorizationInfo(
+          getRoleNamesForUser(username, ldapContext, getUserDnTemplate()));
+    } finally {
+      LdapUtils.closeContext(ldapContext);
+    }
   }
 
   public Set<String> getRoleNamesForUser(String username, LdapContext ldapContext,

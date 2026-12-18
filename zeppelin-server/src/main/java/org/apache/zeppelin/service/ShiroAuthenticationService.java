@@ -55,6 +55,7 @@ import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.realm.ActiveDirectoryGroupRealm;
 import org.apache.zeppelin.realm.LdapFilterEncoder;
 import org.apache.zeppelin.realm.LdapRealm;
+import org.apache.zeppelin.realm.RoleMappingLdapRealm;
 import org.apache.zeppelin.realm.jwt.KnoxJwtRealm;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -246,7 +247,7 @@ public class ShiroAuthenticationService implements AuthenticationService {
                         new SimplePrincipalCollection(subject.getPrincipal(), realm.getName()),
                         ((LdapRealm) realm).getContextFactory());
             if (auth != null) {
-              roles = new HashSet<>(auth.getRoles());
+              roles.addAll(auth.getRoles());
             }
           } catch (NamingException e) {
             LOGGER.error("Can't fetch roles", e);
@@ -256,7 +257,7 @@ public class ShiroAuthenticationService implements AuthenticationService {
           allRoles = ((ActiveDirectoryGroupRealm) realm).getListRoles();
           break;
         } else if (realm instanceof KnoxJwtRealm) {
-          roles = ((KnoxJwtRealm) realm).mapGroupPrincipals(getPrincipal());
+          roles.addAll(((KnoxJwtRealm) realm).mapGroupPrincipals(getPrincipal()));
           break;
         }
       }
@@ -267,8 +268,27 @@ public class ShiroAuthenticationService implements AuthenticationService {
           }
         }
       }
+      addMappedLdapRoles(subject, realmsList, roles);
     }
     return roles;
+  }
+
+  private void addMappedLdapRoles(Subject subject, Collection<Realm> realms, Set<String> roles) {
+    for (Realm realm : realms) {
+      if (realm instanceof RoleMappingLdapRealm
+          && !subject.getPrincipals().fromRealm(realm.getName()).isEmpty()) {
+        RoleMappingLdapRealm ldap = (RoleMappingLdapRealm) realm;
+        try {
+          AuthorizationInfo auth =
+              ldap.queryForAuthorizationInfo(subject.getPrincipals(), ldap.getContextFactory());
+          if (auth != null) {
+            roles.addAll(auth.getRoles());
+          }
+        } catch (NamingException e) {
+          LOGGER.error("Can't fetch roles", e);
+        }
+      }
+    }
   }
 
   /** Function to extract users from shiro.ini. */
