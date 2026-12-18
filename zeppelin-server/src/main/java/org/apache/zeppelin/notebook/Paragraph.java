@@ -56,6 +56,7 @@ import org.apache.zeppelin.scheduler.Job;
 import org.apache.zeppelin.scheduler.JobWithProgressPoller;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.apache.zeppelin.user.Credentials;
+import org.apache.zeppelin.user.SessionProof;
 import org.apache.zeppelin.user.UserCredentials;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -91,6 +92,7 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
   private transient String interpreterGroupId;
   private transient Note note;
   private transient AuthenticationInfo subject;
+  private transient volatile AuthenticationInfo terminalExecutionAuth;
   // personalized
   private transient Map<String, Paragraph> userParagraphMap = new HashMap<>();
   private transient Map<String, String> localProperties = new HashMap<>();
@@ -195,6 +197,10 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
 
   public AuthenticationInfo getAuthenticationInfo() {
     return subject;
+  }
+
+  public AuthenticationInfo getTerminalExecutionAuth() {
+    return terminalExecutionAuth;
   }
 
   public void setAuthenticationInfo(AuthenticationInfo subject) {
@@ -353,7 +359,7 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
       if (isEnabled()) {
         setAuthenticationInfo(getAuthenticationInfo());
         interpreter.getScheduler().submit(this);
-       } else {
+      } else {
         LOGGER.info("Skip disabled paragraph. {}", getId());
         setStatus(Job.Status.FINISHED);
         return true;
@@ -455,7 +461,14 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
 
       LOGGER.debug("RUN : {}", script);
       try {
-        InterpreterContext context = getInterpreterContext();
+        AuthenticationInfo executionAuth = subject;
+        terminalExecutionAuth = null;
+        if ("org.apache.zeppelin.shell.TerminalInterpreter".equals(interpreter.getClassName())) {
+          executionAuth = new AuthenticationInfo(executionAuth);
+          executionAuth.setExecutionProofKey(SessionProof.generateKey());
+          terminalExecutionAuth = executionAuth;
+        }
+        InterpreterContext context = getInterpreterContext(executionAuth);
         InterpreterContext.set(context);
 
         // Inject credentials
@@ -515,6 +528,10 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
   }
 
   private InterpreterContext getInterpreterContext() {
+    return getInterpreterContext(subject);
+  }
+
+  private InterpreterContext getInterpreterContext(AuthenticationInfo authInfo) {
     AngularObjectRegistry registry = null;
     ResourcePool resourcePool = null;
     String replName = null;
@@ -527,15 +544,15 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
     }
 
     Credentials credentials = note.getCredentials();
-    if (subject != null) {
+    if (authInfo != null) {
       UserCredentials userCredentials;
       try {
-        userCredentials = credentials.getUserCredentials(subject.getUser());
+        userCredentials = credentials.getUserCredentials(authInfo.getUser());
       } catch (IOException e) {
         LOGGER.warn("Unable to get Usercredentials. Working with empty UserCredentials", e);
         userCredentials = new UserCredentials();
       }
-      subject.setUserCredentials(userCredentials);
+      authInfo.setUserCredentials(userCredentials);
     }
 
     return InterpreterContext.builder()
@@ -545,7 +562,7 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
             .setReplName(replName)
             .setParagraphTitle(title)
             .setParagraphText(text)
-            .setAuthenticationInfo(subject)
+            .setAuthenticationInfo(authInfo)
             .setLocalProperties(localProperties)
             .setConfig(config)
             .setGUI(settings)

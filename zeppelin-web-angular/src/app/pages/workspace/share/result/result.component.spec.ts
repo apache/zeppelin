@@ -11,11 +11,14 @@
  */
 
 import { CdkPortalOutlet } from '@angular/cdk/portal';
-import { ChangeDetectorRef, Injector, ViewContainerRef } from '@angular/core';
+import { ChangeDetectorRef, ElementRef, Injector, ViewContainerRef } from '@angular/core';
 import { DomSanitizer } from '@angular/platform-browser';
 import { DatasetType, GraphConfig } from '@zeppelin/sdk';
 import { TableTransformation, Visualization } from '@zeppelin/visualization';
+import { Subject } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../../../services/notebook.service', () => ({ NotebookService: class {} }));
 
 vi.mock('@zeppelin/services', () => ({
   NgZService: class {},
@@ -31,11 +34,15 @@ vi.mock('@zeppelin/visualizations', () => ({
 }));
 
 import { DynamicTemplate, NgZService, RuntimeCompilerService } from '@zeppelin/services';
+import { NotebookService } from '../../../../services/notebook.service';
+
 import { NotebookParagraphResultComponent } from './result.component';
 
 const component = (compiler: Partial<RuntimeCompilerService> = {}) =>
   new NotebookParagraphResultComponent(
     {} as Injector,
+    {} as ElementRef<HTMLElement>,
+    {} as NotebookService,
     {} as ViewContainerRef,
     { detectChanges: vi.fn(), markForCheck: vi.fn() } as unknown as ChangeDetectorRef,
     compiler as RuntimeCompilerService,
@@ -128,6 +135,8 @@ describe('NotebookParagraphResultComponent HTML highlighting', () => {
     const sanitizer = { bypassSecurityTrustHtml: (html: string) => html } as unknown as DomSanitizer;
     const component = new NotebookParagraphResultComponent(
       {} as Injector,
+      {} as ElementRef<HTMLElement>,
+      {} as NotebookService,
       {} as ViewContainerRef,
       {} as ChangeDetectorRef,
       {} as RuntimeCompilerService,
@@ -242,5 +251,57 @@ describe('built-in visualizations without external bundles', () => {
     expect(result.config!.graph).toBe(graph);
     expect(configChange).toHaveBeenLastCalledWith({ graph });
     expect(result.frontEndError).toBe('');
+  });
+});
+
+describe('terminal authorization relay', () => {
+  it('checks the frame origin and discards a response after the frame is detached', () => {
+    const challenge = 'A'.repeat(43);
+    const origin = 'http://terminal.test';
+    const destination = document.createElement('iframe');
+    document.body.appendChild(destination);
+    const frame = destination.contentWindow!;
+    const postMessage = vi.spyOn(frame, 'postMessage');
+    Object.defineProperty(destination, 'src', {
+      value: `${origin}/#noteId=note&paragraphId=paragraph&challenge=${challenge}`
+    });
+    let attached = true;
+    const nativeElement = { querySelectorAll: () => [destination], contains: () => attached };
+    const proof$ = new Subject<string>();
+    const createTerminalAuthorizationProof = vi.fn(() => proof$);
+    const result = new NotebookParagraphResultComponent(
+      {} as Injector,
+      { nativeElement } as unknown as ElementRef<HTMLElement>,
+      { createTerminalAuthorizationProof } as unknown as NotebookService,
+      {} as ViewContainerRef,
+      {} as ChangeDetectorRef,
+      {} as RuntimeCompilerService,
+      {} as DomSanitizer,
+      {} as NgZService
+    );
+    result.noteId = 'note';
+    result.id = 'paragraph';
+    vi.spyOn(result, 'renderDefaultDisplay').mockImplementation(() => {});
+    result.ngAfterViewInit();
+    const data = { type: 'ZEPPELIN_TERMINAL_AUTH_REQUEST', noteId: 'note', paragraphId: 'paragraph', challenge };
+    try {
+      window.dispatchEvent(new MessageEvent('message', { data, origin: 'http://other.test', source: frame }));
+      expect(createTerminalAuthorizationProof).not.toHaveBeenCalled();
+
+      window.dispatchEvent(new MessageEvent('message', { data, origin, source: frame }));
+      expect(createTerminalAuthorizationProof).toHaveBeenCalledWith('note', 'paragraph', challenge);
+      proof$.next('proof');
+      expect(postMessage).toHaveBeenCalledWith(
+        { ...data, type: 'ZEPPELIN_TERMINAL_AUTH_RESPONSE', proof: 'proof' },
+        origin
+      );
+
+      attached = false;
+      proof$.next('later-proof');
+      expect(postMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      result.ngOnDestroy();
+      destination.remove();
+    }
   });
 });

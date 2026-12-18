@@ -22,7 +22,6 @@ import org.apache.zeppelin.shell.terminal.websocket.TerminalSocket;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -38,7 +37,7 @@ public class TerminalManager {
   private final Map<TerminalSocket, TerminalSession> terminalSocket2Session;
 
   // NoteId@ParagraphId -> InterpreterContext
-  private HashMap<String, InterpreterContext> noteParagraphId2IntpContext;
+  private final Map<String, InterpreterContext> noteParagraphId2IntpContext;
 
   private static TerminalManager instance;
 
@@ -51,7 +50,7 @@ public class TerminalManager {
 
   private TerminalManager() {
     terminalSocket2Session = new ConcurrentHashMap<>();
-    noteParagraphId2IntpContext = new HashMap<>();
+    noteParagraphId2IntpContext = new ConcurrentHashMap<>();
   }
 
   public void addTerminalSession(TerminalSocket terminalSocket, TerminalSession terminalSession) {
@@ -66,14 +65,7 @@ public class TerminalManager {
   }
 
   public void cleanIntpContext(String noteId) {
-    String keyPrefix = noteId + "@";
-    for (Map.Entry<String, InterpreterContext> entity : noteParagraphId2IntpContext.entrySet()) {
-      String key = entity.getKey();
-      if (key.contains(keyPrefix)) {
-        LOGGER.info("cleanIntpContext : {}", key);
-        noteParagraphId2IntpContext.remove(key);
-      }
-    }
+    noteParagraphId2IntpContext.keySet().removeIf(key -> key.startsWith(noteId + "@"));
   }
 
   public void runCommand(String command) {
