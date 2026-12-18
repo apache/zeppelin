@@ -184,13 +184,17 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
 
   public void parseText() {
     // parse text to get interpreter component
-    if (this.text != null) {
-      // clean localProperties, otherwise previous localProperties will be used for the next run
-      ParagraphTextParser.ParseResult result = ParagraphTextParser.parse(this.text);
-      localProperties = result.getLocalProperties();
-      setIntpText(result.getIntpText());
-      this.scriptText = result.getScriptText();
+    if (this.text == null) {
+      localProperties = new HashMap<>();
+      setIntpText(null);
+      scriptText = null;
+      return;
     }
+    // clean localProperties, otherwise previous localProperties will be used for the next run
+    ParagraphTextParser.ParseResult result = ParagraphTextParser.parse(this.text);
+    localProperties = result.getLocalProperties();
+    setIntpText(result.getIntpText());
+    this.scriptText = result.getScriptText();
   }
 
   public AuthenticationInfo getAuthenticationInfo() {
@@ -253,18 +257,21 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
   }
 
   public List<InterpreterCompletion> completion(String buffer, int cursor) {
-    setText(buffer);
+    Paragraph completionParagraph = new Paragraph(this);
+    completionParagraph.interpreterGroupId = interpreterGroupId;
+    completionParagraph.setText(buffer);
     try {
-      this.interpreter = getBindedInterpreter();
+      completionParagraph.interpreter = completionParagraph.getBindedInterpreter();
     } catch (InterpreterNotFoundException e) {
       LOGGER.debug("Unable to get completion because there's no interpreter bind to it", e);
       return new ArrayList<>();
     }
-    cursor = calculateCursorPosition(buffer, cursor);
-    InterpreterContext interpreterContext = getInterpreterContext();
+    cursor = completionParagraph.calculateCursorPosition(buffer, cursor);
+    InterpreterContext interpreterContext = completionParagraph.getInterpreterContext();
 
     try {
-      return this.interpreter.completion(this.scriptText, cursor, interpreterContext);
+      return completionParagraph.interpreter.completion(
+          completionParagraph.scriptText, cursor, interpreterContext);
     } catch (InterpreterException e) {
       LOGGER.warn("Fail to get completion", e);
       return new ArrayList<>();
