@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -419,6 +420,272 @@ class NotebookServiceTest {
 
     notesInfo = notebookService.listNotesInfo(false, context, callback);
     assertEquals(0, notesInfo.size());
+    assertTrue(notebook.containsFolder("/~Trash"));
+  }
+
+  @Test
+  void folderMutationsRequireOwnershipOfEveryDescendantNote() throws IOException {
+    ServiceContext caller = contextFor("folder-owner");
+    String ownedNoteId = notebook.createNote("/secured/owned",
+        new AuthenticationInfo("folder-owner"));
+    String victimNoteId = notebook.createNote("/secured/private",
+        new AuthenticationInfo("folder-victim"));
+
+    reset(callback);
+    assertNull(notebookService.removeFolder("/secured", caller, callback));
+    ArgumentCaptor<Exception> denied = ArgumentCaptor.forClass(Exception.class);
+    verify(callback).onFailure(denied.capture(), eq(caller));
+    assertTrue(denied.getValue() instanceof ForbiddenException);
+    String error = ((ForbiddenException) denied.getValue()).getResponse().getEntity().toString();
+    assertFalse(error.contains("folder-victim"), error);
+    assertFalse(error.contains("/secured/private"), error);
+    assertFolderPathsUnchanged(ownedNoteId, victimNoteId, "/secured");
+
+    reset(callback);
+    assertNull(notebookService.renameFolder("/secured", "/renamed", caller, callback));
+    verify(callback).onFailure(isA(ForbiddenException.class), eq(caller));
+    assertFolderPathsUnchanged(ownedNoteId, victimNoteId, "/secured");
+
+    reset(callback);
+    notebookService.moveFolderToTrash("secured", caller, callback);
+    verify(callback).onFailure(isA(ForbiddenException.class), eq(caller));
+    assertFolderPathsUnchanged(ownedNoteId, victimNoteId, "/secured");
+  }
+
+  @Test
+  void trashFolderMutationsRequireOwnershipOfEveryDescendantNote() throws IOException {
+    ServiceContext caller = contextFor("trash-owner");
+    String ownedNoteId = notebook.createNote("/restore/owned",
+        new AuthenticationInfo("trash-owner"));
+    String victimNoteId = notebook.createNote("/restore/private",
+        new AuthenticationInfo("trash-victim"));
+    HashSet<String> victimWriters = new HashSet<>();
+    victimWriters.add("trash-victim");
+    authorizationService.setWriters(victimNoteId, victimWriters);
+    notebook.moveFolder("/restore", "/~Trash/restore",
+        new AuthenticationInfo("trash-owner"));
+
+    reset(callback);
+    notebookService.restoreFolder("/~Trash/restore", caller, callback);
+    verify(callback).onFailure(isA(ForbiddenException.class), eq(caller));
+    assertFolderPathsUnchanged(ownedNoteId, victimNoteId, "/~Trash/restore");
+
+    reset(callback);
+    notebookService.restoreAll(caller, callback);
+    verify(callback).onFailure(isA(ForbiddenException.class), eq(caller));
+    assertFolderPathsUnchanged(ownedNoteId, victimNoteId, "/~Trash/restore");
+
+    victimWriters.clear();
+    victimWriters.add("trash-owner");
+    authorizationService.setWriters(victimNoteId, victimWriters);
+
+    reset(callback);
+    notebookService.restoreFolder("/~Trash/restore", caller, callback);
+    verify(callback).onSuccess(null, caller);
+    assertFolderPathsUnchanged(ownedNoteId, victimNoteId, "/restore");
+
+    notebook.moveFolder("/restore", "/~Trash/restore",
+        new AuthenticationInfo("trash-owner"));
+    reset(callback);
+    notebookService.restoreAll(caller, callback);
+    verify(callback).onSuccess(null, caller);
+    assertFolderPathsUnchanged(ownedNoteId, victimNoteId, "/restore");
+
+    notebook.moveFolder("/restore", "/~Trash/restore",
+        new AuthenticationInfo("trash-owner"));
+    reset(callback);
+    notebookService.emptyTrash(caller, callback);
+    verify(callback).onFailure(isA(ForbiddenException.class), eq(caller));
+    assertFolderPathsUnchanged(ownedNoteId, victimNoteId, "/~Trash/restore");
+  }
+
+  @Test
+  void restoreAllMergesNotesIntoExistingEmptyDestinationParents() throws IOException {
+    ServiceContext caller = contextFor("restore-owner");
+    AuthenticationInfo callerInfo = new AuthenticationInfo("restore-owner");
+    String noteId = notebook.createNote("/merge/nested/note", callerInfo);
+    notebook.moveFolder("/merge", "/~Trash/merge", callerInfo);
+    notebook.getNoteManager().getOrCreateFolder("/merge/nested");
+    Files.createDirectories(notebookDir.toPath().resolve("merge/nested"));
+
+    reset(callback);
+    notebookService.restoreAll(caller, callback);
+
+    verify(callback).onSuccess(null, caller);
+    assertEquals("/merge/nested/note",
+        notebook.getNoteManager().getNotesInfo().get(noteId));
+    assertTrue(notebook.containsFolder("/merge/nested"));
+    assertFalse(notebook.containsNote("/~Trash/merge/nested/note"));
+    assertTrue(Files.exists(
+        notebookDir.toPath().resolve("merge/nested/note_" + noteId + ".zpln")));
+    assertFalse(Files.exists(
+        notebookDir.toPath().resolve("~Trash/merge/nested/note_" + noteId + ".zpln")));
+  }
+
+  @Test
+  void restoreAllStripsOnlyConsecutiveLeadingTrashSegments() throws IOException {
+    ServiceContext caller = contextFor("restore-owner");
+    AuthenticationInfo callerInfo = new AuthenticationInfo("restore-owner");
+    String nestedTrashNote =
+        notebook.createNote("/~Trash/~Trash/folder/note", callerInfo);
+    String middleTrashNote =
+        notebook.createNote("/~Trash/folder/~Trash/note", callerInfo);
+
+    reset(callback);
+    notebookService.restoreAll(caller, callback);
+
+    verify(callback).onSuccess(null, caller);
+    assertEquals("/folder/note",
+        notebook.getNoteManager().getNotesInfo().get(nestedTrashNote));
+    assertEquals("/folder/~Trash/note",
+        notebook.getNoteManager().getNotesInfo().get(middleTrashNote));
+    assertFalse(notebook.containsNote("/~Trash/folder/note"));
+    assertFalse(notebook.containsNote("/~Trash/~Trash/folder/note"));
+  }
+
+  @Test
+  void emptyTrashRemovesOwnedNestedNotesAndAuthorization() throws IOException {
+    ServiceContext caller = contextFor("trash-owner");
+    AuthenticationInfo callerInfo = new AuthenticationInfo("trash-owner");
+    String directNoteId = notebook.createNote("/discard/direct", callerInfo);
+    String nestedNoteId = notebook.createNote("/discard/nested/note", callerInfo);
+
+    reset(callback);
+    notebookService.moveFolderToTrash("discard", caller, callback);
+    verify(callback).onSuccess(null, caller);
+    assertTrue(notebook.containsNote("/~Trash/discard/direct"));
+    assertTrue(notebook.containsNote("/~Trash/discard/nested/note"));
+
+    reset(callback);
+    notebookService.emptyTrash(caller, callback);
+    verify(callback).onSuccess(null, caller);
+    assertFalse(notebook.containsNote("/~Trash/discard/direct"));
+    assertFalse(notebook.containsNote("/~Trash/discard/nested/note"));
+    assertFalse(notebook.getNoteManager().getNotesInfo().containsKey(directNoteId));
+    assertFalse(notebook.getNoteManager().getNotesInfo().containsKey(nestedNoteId));
+    assertEquals(0, notebook.getNoteManager().getCacheSize());
+    assertTrue(authorizationService.getOwners(directNoteId).isEmpty());
+    assertTrue(authorizationService.getOwners(nestedNoteId).isEmpty());
+  }
+
+  @Test
+  void folderMutationsRejectCurrentDirectoryAliasesBeforeStorageMutation() throws IOException {
+    ServiceContext caller = contextFor("alias-caller");
+    String noteId = notebook.createNote(
+        "/alias-source/private", new AuthenticationInfo("alias-victim"));
+
+    reset(callback);
+    assertNull(notebookService.removeFolder("/alias-source/.", caller, callback));
+    verify(callback).onFailure(any(IOException.class), eq(caller));
+    assertEquals("/alias-source/private",
+        notebook.getNoteManager().getNotesInfo().get(noteId));
+
+    reset(callback);
+    assertNull(notebookService.renameFolder(
+        "/alias-source/%2e", "/moved", caller, callback));
+    verify(callback).onFailure(any(IOException.class), eq(caller));
+    assertEquals("/alias-source/private",
+        notebook.getNoteManager().getNotesInfo().get(noteId));
+  }
+
+  @Test
+  void folderMovesMergeExistingParentsButRejectExactNoteCollisionsBeforeMutation()
+      throws IOException {
+    ServiceContext caller = contextFor("move-owner");
+    AuthenticationInfo callerInfo = new AuthenticationInfo("move-owner");
+    String sourceNoteId = notebook.createNote("/source/owned", callerInfo);
+    String victimNoteId = notebook.createNote("/destination/private",
+        new AuthenticationInfo("move-victim"));
+
+    reset(callback);
+    List<NoteInfo> renamed = notebookService.renameFolder(
+        "/source", "/destination", caller, callback);
+    assertNotNull(renamed);
+    verify(callback).onSuccess(renamed, caller);
+    assertEquals("/destination/owned",
+        notebook.getNoteManager().getNotesInfo().get(sourceNoteId));
+    assertEquals("/destination/private",
+        notebook.getNoteManager().getNotesInfo().get(victimNoteId));
+
+    notebook.moveNote(sourceNoteId, "/~Trash/source/owned", callerInfo);
+    notebook.moveNote(victimNoteId, "/source/owned",
+        new AuthenticationInfo("move-victim"));
+    String otherTrashNoteId = notebook.createNote("/other", callerInfo);
+    notebook.moveNote(otherTrashNoteId, "/~Trash/other", callerInfo);
+
+    reset(callback);
+    notebookService.restoreFolder("/~Trash/source", caller, callback);
+    verify(callback).onFailure(any(Exception.class), eq(caller));
+    assertEquals("/~Trash/source/owned",
+        notebook.getNoteManager().getNotesInfo().get(sourceNoteId));
+    assertEquals("/source/owned",
+        notebook.getNoteManager().getNotesInfo().get(victimNoteId));
+
+    reset(callback);
+    notebookService.restoreAll(caller, callback);
+    verify(callback).onFailure(any(Exception.class), eq(caller));
+    assertEquals("/~Trash/source/owned",
+        notebook.getNoteManager().getNotesInfo().get(sourceNoteId));
+    assertEquals("/~Trash/other",
+        notebook.getNoteManager().getNotesInfo().get(otherTrashNoteId));
+    assertEquals("/source/owned",
+        notebook.getNoteManager().getNotesInfo().get(victimNoteId));
+  }
+
+  @Test
+  void restoreAllChecksStorageDestinationsBeforeAnyMutation() throws IOException {
+    ServiceContext caller = contextFor("restore-owner");
+    AuthenticationInfo callerInfo = new AuthenticationInfo("restore-owner");
+    String firstNoteId = notebook.createNote("/first/owned", callerInfo);
+    String blockedNoteId = notebook.createNote("/blocked/owned", callerInfo);
+    notebook.moveFolder("/first", "/~Trash/first", callerInfo);
+    notebook.moveFolder("/blocked", "/~Trash/blocked", callerInfo);
+    Files.createDirectories(notebookDir.toPath().resolve("blocked"));
+    Files.copy(
+        notebookDir.toPath().resolve(
+            "~Trash/blocked/owned_" + blockedNoteId + ".zpln"),
+        notebookDir.toPath().resolve("blocked/owned_" + blockedNoteId + ".zpln"));
+
+    reset(callback);
+    notebookService.restoreAll(caller, callback);
+    verify(callback).onFailure(any(IOException.class), eq(caller));
+    assertEquals("/~Trash/first/owned",
+        notebook.getNoteManager().getNotesInfo().get(firstNoteId));
+    assertEquals("/~Trash/blocked/owned",
+        notebook.getNoteManager().getNotesInfo().get(blockedNoteId));
+  }
+
+  @Test
+  void folderMutationsRejectTrashRootAliases() throws IOException {
+    ServiceContext caller = contextFor("alias-owner");
+
+    reset(callback);
+    assertNull(notebookService.renameFolder("//~Trash", "/renamed-trash", caller, callback));
+    verify(callback).onFailure(any(IOException.class), eq(caller));
+    assertTrue(notebook.containsFolder("/~Trash"));
+
+    reset(callback);
+    assertNull(notebookService.removeFolder("/~Trash", caller, callback));
+    verify(callback).onFailure(any(IOException.class), eq(caller));
+    assertTrue(notebook.containsFolder("/~Trash"));
+
+    assertThrows(IOException.class,
+        () -> notebookService.moveFolderToTrash("~Trash", caller, callback));
+    assertTrue(notebook.containsFolder("/~Trash"));
+  }
+
+  private ServiceContext contextFor(String user) {
+    HashSet<String> userAndRoles = new HashSet<>();
+    userAndRoles.add(user);
+    return new ServiceContext(new AuthenticationInfo(user), userAndRoles);
+  }
+
+  private void assertFolderPathsUnchanged(String firstNoteId, String secondNoteId,
+                                          String folderPath) {
+    assertEquals(folderPath + "/owned",
+        notebook.getNoteManager().getNotesInfo().get(firstNoteId));
+    assertEquals(folderPath + "/private",
+        notebook.getNoteManager().getNotesInfo().get(secondNoteId));
   }
 
   @Test
@@ -864,6 +1131,10 @@ class NotebookServiceTest {
     } catch (IOException e) {
       assertEquals("Note name shouldn't end with '/'", e.getMessage());
     }
+    assertThrows(IOException.class,
+        () -> notebookService.normalizeNotePath("/Secret/."));
+    assertThrows(IOException.class,
+        () -> notebookService.normalizeNotePath("/Secret/%2e"));
   }
 
   @Test

@@ -37,10 +37,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.IOException;
+import java.util.Collections;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 
 class S3NotebookRepoTest {
@@ -147,6 +150,9 @@ class S3NotebookRepoTest {
     assertEquals("/spark/note_2", notesInfo.get(note2.getId()).getPath());
 
     // move folder
+    notebookRepo.validateFolderContents(
+        "/spark2", Collections.singleton(note1.getId()));
+    notebookRepo.validateFolderMove("/spark2", "/spark3");
     notebookRepo.move("/spark2", "/spark3", anonymous);
 
     notesInfo = notebookRepo.list(anonymous);
@@ -161,8 +167,39 @@ class S3NotebookRepoTest {
     assertEquals("/spark/note_2", notesInfo.get(note2.getId()).getPath());
 
     // delete folder
+    notebookRepo.validateFolderContents(
+        "/spark", Collections.singleton(note2.getId()));
     notebookRepo.remove("/spark", anonymous);
     notesInfo = notebookRepo.list(anonymous);
     assertEquals(0, notesInfo.size());
+  }
+
+  @Test
+  void testRecursiveFolderValidationUsesExactS3Inventory() throws IOException {
+    Note planned = createNote("/foo/planned");
+    Note boundary = createNote("/foobar/private");
+    notebookRepo.save(planned, anonymous);
+    notebookRepo.save(boundary, anonymous);
+
+    assertDoesNotThrow(() -> notebookRepo.validateFolderContents(
+        "/foo", Collections.singleton(planned.getId())));
+
+    Note unexpected = createNote("/foo/private");
+    notebookRepo.save(unexpected, anonymous);
+    assertThrows(IOException.class, () -> notebookRepo.validateFolderContents(
+        "/foo", Collections.singleton(planned.getId())));
+
+    Note destination = createNote("/destination/planned");
+    notebookRepo.save(destination, anonymous);
+    assertThrows(IOException.class,
+        () -> notebookRepo.validateFolderMove("/foo", "/destination"));
+  }
+
+  private Note createNote(String path) {
+    Note note = new Note();
+    note.setZeppelinConfiguration(zConf);
+    note.setNoteParser(noteParser);
+    note.setPath(path);
+    return note;
   }
 }
