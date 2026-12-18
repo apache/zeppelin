@@ -47,6 +47,12 @@ import org.apache.zeppelin.resource.RemoteResource;
 import org.apache.zeppelin.resource.Resource;
 import org.apache.zeppelin.resource.ResourceId;
 import org.apache.zeppelin.resource.ResourcePool;
+import org.apache.zeppelin.resource.ResourceResponseErrors;
+import org.apache.zeppelin.resource.ResourceResponseDeserializer;
+import org.apache.zeppelin.resource.ResourceResponseLimits;
+import org.apache.zeppelin.resource.ResourceResponseMethodInvoker;
+import org.apache.zeppelin.resource.ResourceResponseServerProcessor;
+import org.apache.zeppelin.resource.ResourceResponseSerializer;
 import org.apache.zeppelin.resource.ResourceSet;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.slf4j.Logger;
@@ -104,8 +110,8 @@ public class RemoteInterpreterEventServer implements RemoteInterpreterEventServi
           port = tSocket.getServerSocket().getLocalPort();
           host = RemoteInterpreterUtils.findAvailableHostAddress();
           LOGGER.info("InterpreterEventServer is starting at {}:{}", host, port);
-          RemoteInterpreterEventService.Processor<RemoteInterpreterEventServer> processor =
-              new RemoteInterpreterEventService.Processor<>(RemoteInterpreterEventServer.this);
+          ResourceResponseServerProcessor<RemoteInterpreterEventServer> processor =
+              new ResourceResponseServerProcessor<>(RemoteInterpreterEventServer.this);
           thriftServer = new TThreadPoolServer(
               new TThreadPoolServer.Args(tSocket).processor(processor));
           thriftServer.serve();
@@ -385,17 +391,7 @@ public class RemoteInterpreterEventServer implements RemoteInterpreterEventServi
   public ByteBuffer getResource(String resourceIdJson) throws InterpreterRPCException, TException {
     ResourceId resourceId = ResourceId.fromJson(resourceIdJson);
     Object o = getResource(resourceId);
-    ByteBuffer obj;
-    if (o == null) {
-      obj = ByteBuffer.allocate(0);
-    } else {
-      try {
-        obj = Resource.serializeObject(o);
-      } catch (IOException e) {
-        throw new InterpreterRPCException(e.toString());
-      }
-    }
-    return obj;
+    return serializeResourceResponse(o);
   }
 
   /**
@@ -411,18 +407,7 @@ public class RemoteInterpreterEventServer implements RemoteInterpreterEventServi
     InvokeResourceMethodEventMessage invokeMethodMessage =
         InvokeResourceMethodEventMessage.fromJson(invokeMethodJson);
     Object ret = invokeResourceMethod(intpGroupId, invokeMethodMessage);
-    ByteBuffer obj = null;
-    if (ret == null) {
-      obj = ByteBuffer.allocate(0);
-    } else {
-      try {
-        obj = Resource.serializeObject(ret);
-      } catch (IOException e) {
-        LOGGER.error("invokeMethod failed", e);
-        throw new InterpreterRPCException(e.toString());
-      }
-    }
-    return obj;
+    return serializeResourceResponse(ret);
   }
 
   @Override
@@ -445,7 +430,14 @@ public class RemoteInterpreterEventServer implements RemoteInterpreterEventServi
   }
 
   private Object invokeResourceMethod(String intpGroupId,
-                                      final InvokeResourceMethodEventMessage message) {
+                                      final InvokeResourceMethodEventMessage message)
+      throws InterpreterRPCException {
+    if (message == null || message.resourceId == null
+        || message.resourceId.getResourcePoolId() == null
+        || message.resourceId.getName() == null) {
+      LOGGER.error("Local resource method target rejected");
+      throw ResourceResponseErrors.unavailable();
+    }
     final ResourceId resourceId = message.resourceId;
     ManagedInterpreterGroup intpGroup =
         interpreterSettingManager.getInterpreterGroupById(resourceId.getResourcePoolId());
@@ -457,21 +449,41 @@ public class RemoteInterpreterEventServer implements RemoteInterpreterEventServi
     if (remoteInterpreterProcess == null) {
       ResourcePool localPool = intpGroup.getResourcePool();
       if (localPool != null) {
-        Resource res = localPool.get(resourceId.getName());
+        if (!resourceId.getResourcePoolId().equals(localPool.id())) {
+          LOGGER.error("Local resource method target rejected");
+          throw ResourceResponseErrors.unavailable();
+        }
+        Resource res = localPool.get(
+            resourceId.getNoteId(), resourceId.getParagraphId(), resourceId.getName());
         if (res != null) {
           try {
-            return res.invokeMethod(
-                message.methodName,
-                message.getParamTypes(),
-                message.params,
-                message.returnResourceName);
+            if (!resourceId.equals(res.getResourceId())) {
+              LOGGER.error("Local resource method target rejected");
+              throw ResourceResponseErrors.unavailable();
+            }
+            Object target = res.get();
+            if (target == null) {
+              LOGGER.error("Unable to invoke a method on a null local resource");
+              return null;
+            }
+            Object result = ResourceResponseMethodInvoker.invokeWithTypeNames(
+                target, message.methodName, message.paramClassnames, message.params);
+            if (message.shouldPutResultIntoResourcePool()) {
+              localPool.put(
+                  resourceId.getNoteId(), resourceId.getParagraphId(),
+                  message.returnResourceName, result);
+              return requireExpectedReturnResource(localPool.get(
+                  resourceId.getNoteId(), resourceId.getParagraphId(),
+                  message.returnResourceName), message);
+            }
+            return result;
           } catch (Exception e) {
-            LOGGER.error(e.getMessage(), e);
-            return null;
+            LOGGER.error("Local resource method invocation failed");
+            throw ResourceResponseErrors.unavailable();
           }
         } else {
           // object is null. can't invoke any method
-          LOGGER.error("Can't invoke method {} on null object", message.methodName);
+          LOGGER.error("Unable to invoke a method on a null local resource");
           return null;
         }
       } else {
@@ -479,42 +491,109 @@ public class RemoteInterpreterEventServer implements RemoteInterpreterEventServi
         return null;
       }
     } else if (remoteInterpreterProcess.isRunning()) {
-      ByteBuffer res = remoteInterpreterProcess.callRemoteFunction(client ->
-              client.resourceInvokeMethod(
-                  resourceId.getNoteId(),
-                  resourceId.getParagraphId(),
-                  resourceId.getName(),
-                  message.toJson()));
+      try (ResourceResponseLimits.Permit ignored = ResourceResponseLimits.acquire()) {
+        ByteBuffer res = remoteInterpreterProcess.callResourceResponseFunction(client ->
+                client.resourceInvokeMethod(
+                    resourceId.getNoteId(),
+                    resourceId.getParagraphId(),
+                    resourceId.getName(),
+                    message.toJson()));
 
-      try {
-        return Resource.deserializeObject(res);
-      } catch (Exception e) {
-        LOGGER.error(e.getMessage(), e);
+        Object response = readRemoteResourceResponse(res);
+        return message.shouldPutResultIntoResourcePool()
+            ? requireExpectedReturnResource(response, message) : response;
+      } catch (IOException e) {
+        LOGGER.warn("Remote resource method response slot unavailable");
+        throw ResourceResponseErrors.unavailable();
+      } catch (RuntimeException e) {
+        LOGGER.warn("Remote resource method response failed");
+        throw ResourceResponseErrors.unavailable();
       }
-      return null;
     }
     return null;
   }
 
-  private Object getResource(final ResourceId resourceId) {
+  private Object getResource(final ResourceId resourceId) throws InterpreterRPCException {
+    if (resourceId == null || resourceId.getResourcePoolId() == null
+        || resourceId.getName() == null) {
+      LOGGER.error("Local resource target rejected");
+      throw ResourceResponseErrors.unavailable();
+    }
     ManagedInterpreterGroup intpGroup = interpreterSettingManager
         .getInterpreterGroupById(resourceId.getResourcePoolId());
     if (intpGroup == null) {
       return null;
     }
     RemoteInterpreterProcess remoteInterpreterProcess = intpGroup.getRemoteInterpreterProcess();
-    ByteBuffer buffer = remoteInterpreterProcess.callRemoteFunction(client ->
-            client.resourceGet(
-                resourceId.getNoteId(),
-                resourceId.getParagraphId(),
-                resourceId.getName()));
-
-    try {
-      return Resource.deserializeObject(buffer);
-    } catch (Exception e) {
-      LOGGER.error(e.getMessage(), e);
+    if (remoteInterpreterProcess == null) {
+      ResourcePool localPool = intpGroup.getResourcePool();
+      if (localPool == null) {
+        return null;
+      }
+      if (!resourceId.getResourcePoolId().equals(localPool.id())) {
+        LOGGER.error("Local resource target rejected");
+        throw ResourceResponseErrors.unavailable();
+      }
+      Resource local = localPool.get(
+          resourceId.getNoteId(), resourceId.getParagraphId(), resourceId.getName());
+      if (local == null) {
+        return null;
+      }
+      if (!resourceId.equals(local.getResourceId())) {
+        LOGGER.error("Local resource target rejected");
+        throw ResourceResponseErrors.unavailable();
+      }
+      return local.get();
     }
-    return null;
+    try (ResourceResponseLimits.Permit ignored = ResourceResponseLimits.acquire()) {
+      ByteBuffer buffer = remoteInterpreterProcess.callResourceResponseFunction(client ->
+              client.resourceGet(
+                  resourceId.getNoteId(),
+                  resourceId.getParagraphId(),
+                  resourceId.getName()));
+
+      return readRemoteResourceResponse(buffer);
+    } catch (IOException e) {
+      LOGGER.warn("Remote resource response slot unavailable");
+      throw ResourceResponseErrors.unavailable();
+    } catch (RuntimeException e) {
+      LOGGER.warn("Remote resource response failed");
+      throw ResourceResponseErrors.unavailable();
+    }
+  }
+
+  private Resource requireExpectedReturnResource(
+      Object response, InvokeResourceMethodEventMessage message)
+      throws InterpreterRPCException {
+    if (!(response instanceof Resource)) {
+      LOGGER.error("Remote resource result handle rejected");
+      throw ResourceResponseErrors.unavailable();
+    }
+    try {
+      return ResourceResponseMethodInvoker.requireExpectedReturnResource(
+          (Resource) response, message.resourceId, message.returnResourceName);
+    } catch (NoSuchMethodException e) {
+      LOGGER.error("Remote resource result handle rejected");
+      throw ResourceResponseErrors.unavailable();
+    }
+  }
+
+  private Object readRemoteResourceResponse(ByteBuffer response) throws InterpreterRPCException {
+    try {
+      return ResourceResponseDeserializer.deserializeResourceResponse(response);
+    } catch (IOException | ClassNotFoundException | RuntimeException e) {
+      LOGGER.warn("Remote resource response validation failed");
+      throw ResourceResponseErrors.unavailable();
+    }
+  }
+
+  private ByteBuffer serializeResourceResponse(Object value) throws InterpreterRPCException {
+    try {
+      return ResourceResponseSerializer.serializeResourceResponse(value);
+    } catch (IOException | RuntimeException e) {
+      LOGGER.error("Remote resource response serialization failed");
+      throw ResourceResponseErrors.unavailable();
+    }
   }
 
   private ResourceSet getAllResourcePoolExcept(String interpreterGroupId) {

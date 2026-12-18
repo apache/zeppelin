@@ -24,6 +24,7 @@ import org.apache.thrift.transport.TTransportException;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.interpreter.launcher.InterpreterClient;
 import org.apache.zeppelin.interpreter.thrift.RemoteInterpreterService.Client;
+import org.apache.zeppelin.resource.ResourceResponseLimits;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -45,6 +46,7 @@ public abstract class RemoteInterpreterProcess implements InterpreterClient, Aut
   protected String intpEventServerHost;
   protected int intpEventServerPort;
   private PooledRemoteClient<Client> remoteClient;
+  private PooledRemoteClient<Client> resourceResponseClient;
   private final long startTimeMs;
   private final String startTime;
 
@@ -57,16 +59,29 @@ public abstract class RemoteInterpreterProcess implements InterpreterClient, Aut
     this.intpEventServerPort = intpEventServerPort;
     this.startTimeMs = System.currentTimeMillis();
     this.startTime = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new Date(startTimeMs));
-    this.remoteClient = new PooledRemoteClient<>(() -> {
-      TSocket transport = new TSocket(getHost(), getPort());
+    this.remoteClient = new PooledRemoteClient<>(() -> createClient(false), connectionPoolSize);
+    this.resourceResponseClient = new PooledRemoteClient<>(
+        () -> createClient(true),
+        Math.max(1, Math.min(connectionPoolSize,
+            ResourceResponseLimits.MAX_CONCURRENT_RESPONSES)));
+  }
+
+  private Client createClient(boolean boundedResourceResponse) throws IOException {
+    TSocket transport = new TSocket(getHost(), getPort());
+    if (boundedResourceResponse) {
+      ResourceResponseLimits.configureSocket(transport);
+      ResourceResponseLimits.openSocket(transport);
+    } else {
       try {
         transport.open();
       } catch (TTransportException e) {
         throw new IOException(e);
       }
-      TProtocol protocol = new  TBinaryProtocol(transport);
-      return new Client(protocol);
-    }, connectionPoolSize);
+    }
+    TProtocol protocol = boundedResourceResponse
+        ? ResourceResponseLimits.newBoundedProtocol(transport)
+        : new TBinaryProtocol(transport);
+    return new Client(protocol);
   }
 
   public int getConnectTimeout() {
@@ -95,6 +110,10 @@ public abstract class RemoteInterpreterProcess implements InterpreterClient, Aut
       remoteClient.close();
       remoteClient = null;
     }
+    if (resourceResponseClient != null) {
+      resourceResponseClient.close();
+      resourceResponseClient = null;
+    }
   }
 
   /**
@@ -115,6 +134,11 @@ public abstract class RemoteInterpreterProcess implements InterpreterClient, Aut
 
   public <R> R callRemoteFunction(PooledRemoteClient.RemoteFunction<R, Client> func) {
     return remoteClient.callRemoteFunction(func);
+  }
+
+  public <R> R callResourceResponseFunction(
+      PooledRemoteClient.RemoteFunction<R, Client> func) {
+    return resourceResponseClient.callRemoteFunctionOnce(func);
   }
 
   public void init(ZeppelinConfiguration zConf) {

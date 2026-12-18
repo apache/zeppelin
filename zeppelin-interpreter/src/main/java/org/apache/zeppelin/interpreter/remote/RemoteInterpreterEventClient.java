@@ -35,9 +35,13 @@ import org.apache.zeppelin.interpreter.thrift.RemoteInterpreterEventService;
 import org.apache.zeppelin.interpreter.thrift.RunParagraphsEvent;
 import org.apache.zeppelin.interpreter.thrift.WebUrlInfo;
 import org.apache.zeppelin.resource.RemoteResource;
+import org.apache.zeppelin.resource.RemoteResourceResponseException;
 import org.apache.zeppelin.resource.Resource;
 import org.apache.zeppelin.resource.ResourceId;
 import org.apache.zeppelin.resource.ResourcePoolConnector;
+import org.apache.zeppelin.resource.ResourceResponseDeserializer;
+import org.apache.zeppelin.resource.ResourceResponseErrors;
+import org.apache.zeppelin.resource.ResourceResponseLimits;
 import org.apache.zeppelin.resource.ResourceSet;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -58,23 +62,44 @@ public class RemoteInterpreterEventClient implements ResourcePoolConnector,
   private static final Gson GSON = new Gson();
 
   private PooledRemoteClient<RemoteInterpreterEventService.Client> remoteClient;
+  private PooledRemoteClient<RemoteInterpreterEventService.Client> resourceResponseClient;
   private String intpGroupId;
 
   public RemoteInterpreterEventClient(String intpEventHost, int intpEventPort, int connectionPoolSize) {
-    this.remoteClient = new PooledRemoteClient<>(() -> {
-      TSocket transport = new TSocket(intpEventHost, intpEventPort);
+    this.remoteClient = new PooledRemoteClient<>(
+        () -> createClient(intpEventHost, intpEventPort, false), connectionPoolSize);
+    this.resourceResponseClient = new PooledRemoteClient<>(
+        () -> createClient(intpEventHost, intpEventPort, true),
+        Math.max(1, Math.min(connectionPoolSize,
+            ResourceResponseLimits.MAX_CONCURRENT_RESPONSES)));
+  }
+
+  private static RemoteInterpreterEventService.Client createClient(
+      String host, int port, boolean boundedResourceResponse) throws IOException {
+    TSocket transport = new TSocket(host, port);
+    if (boundedResourceResponse) {
+      ResourceResponseLimits.configureSocket(transport);
+      ResourceResponseLimits.openSocket(transport);
+    } else {
       try {
         transport.open();
       } catch (TTransportException e) {
         throw new IOException(e);
       }
-      TProtocol protocol = new TBinaryProtocol(transport);
-      return new RemoteInterpreterEventService.Client(protocol);
-    }, connectionPoolSize);
+    }
+    TProtocol protocol = boundedResourceResponse
+        ? ResourceResponseLimits.newBoundedProtocol(transport)
+        : new TBinaryProtocol(transport);
+    return new RemoteInterpreterEventService.Client(protocol);
   }
 
   public <R> R callRemoteFunction(PooledRemoteClient.RemoteFunction<R, RemoteInterpreterEventService.Client> func) {
     return remoteClient.callRemoteFunction(func);
+  }
+
+  private <R> R callResourceResponseFunction(
+      PooledRemoteClient.RemoteFunction<R, RemoteInterpreterEventService.Client> func) {
+    return resourceResponseClient.callRemoteFunctionOnce(func);
   }
 
   public void setIntpGroupId(String intpGroupId) {
@@ -138,12 +163,14 @@ public class RemoteInterpreterEventClient implements ResourcePoolConnector,
 
   @Override
   public Object readResource(ResourceId resourceId) {
-    try {
-      ByteBuffer buffer = callRemoteFunction(client -> client.getResource(resourceId.toJson()));
-      return Resource.deserializeObject(buffer);
+    try (ResourceResponseLimits.Permit ignored = ResourceResponseLimits.acquire()) {
+      ByteBuffer buffer = callResourceResponseFunction(
+          client -> client.getResource(resourceId.toJson()));
+      return ResourceResponseDeserializer.deserializeResourceResponse(buffer);
     } catch (IOException | ClassNotFoundException e) {
-      LOGGER.warn("Fail to readResource: {}", resourceId, e);
-      return null;
+      throw rejectedResponse();
+    } catch (RuntimeException e) {
+      throw rejectedResponse();
     }
   }
 
@@ -162,7 +189,7 @@ public class RemoteInterpreterEventClient implements ResourcePoolConnector,
       String methodName,
       Class[] paramTypes,
       Object[] params) {
-    LOGGER.debug("Request Invoke method {} of Resource {}", methodName, resourceId.getName());
+    LOGGER.debug("Request remote resource method invocation");
 
     InvokeResourceMethodEventMessage invokeMethod = new InvokeResourceMethodEventMessage(
             resourceId,
@@ -170,12 +197,14 @@ public class RemoteInterpreterEventClient implements ResourcePoolConnector,
             paramTypes,
             params,
             null);
-    try {
-      ByteBuffer buffer = callRemoteFunction(client -> client.invokeMethod(intpGroupId, invokeMethod.toJson()));
-      return Resource.deserializeObject(buffer);
+    try (ResourceResponseLimits.Permit ignored = ResourceResponseLimits.acquire()) {
+      ByteBuffer buffer = callResourceResponseFunction(
+          client -> client.invokeMethod(intpGroupId, invokeMethod.toJson()));
+      return ResourceResponseDeserializer.deserializeResourceResponse(buffer);
     } catch (IOException | ClassNotFoundException e) {
-      LOGGER.error("Failed to invoke method", e);
-      return null;
+      throw rejectedResponse();
+    } catch (RuntimeException e) {
+      throw rejectedResponse();
     }
   }
 
@@ -196,7 +225,7 @@ public class RemoteInterpreterEventClient implements ResourcePoolConnector,
       Class[] paramTypes,
       Object[] params,
       String returnResourceName) {
-    LOGGER.debug("Request Invoke method {} of Resource {}", methodName, resourceId.getName());
+    LOGGER.debug("Request remote resource method invocation");
 
     InvokeResourceMethodEventMessage invokeMethod = new InvokeResourceMethodEventMessage(
             resourceId,
@@ -205,17 +234,28 @@ public class RemoteInterpreterEventClient implements ResourcePoolConnector,
             params,
             returnResourceName);
 
-    try {
-      ByteBuffer serializedResource = callRemoteFunction(client -> client.invokeMethod(intpGroupId, invokeMethod.toJson()));
-      Resource deserializedResource = (Resource) Resource.deserializeObject(serializedResource);
+    try (ResourceResponseLimits.Permit ignored = ResourceResponseLimits.acquire()) {
+      ByteBuffer serializedResource = callResourceResponseFunction(
+          client -> client.invokeMethod(intpGroupId, invokeMethod.toJson()));
+      Object response = ResourceResponseDeserializer.deserializeResourceResponse(serializedResource);
+      if (!(response instanceof Resource)) {
+        throw new RemoteResourceResponseException(ResourceResponseErrors.UNAVAILABLE_MESSAGE);
+      }
+      Resource deserializedResource = (Resource) response;
       RemoteResource remoteResource = RemoteResource.fromJson(GSON.toJson(deserializedResource));
       remoteResource.setResourcePoolConnector(this);
 
       return remoteResource;
     } catch (IOException | ClassNotFoundException e) {
-      LOGGER.error("Failed to invoke method", e);
-      return null;
+      throw rejectedResponse();
+    } catch (RuntimeException e) {
+      throw rejectedResponse();
     }
+  }
+
+  private RemoteResourceResponseException rejectedResponse() {
+    LOGGER.warn("Remote resource response rejected");
+    return new RemoteResourceResponseException(ResourceResponseErrors.UNAVAILABLE_MESSAGE);
   }
 
   public void onInterpreterOutputAppend(
@@ -365,5 +405,6 @@ public class RemoteInterpreterEventClient implements ResourcePoolConnector,
   @Override
   public void close() {
     remoteClient.close();
+    resourceResponseClient.close();
   }
 }
