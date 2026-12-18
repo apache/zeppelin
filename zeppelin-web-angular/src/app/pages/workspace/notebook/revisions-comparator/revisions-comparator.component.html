@@ -10,7 +10,7 @@
 ~ limitations under the License.
 -->
 
-<div class="revisions-comparator" nz-row [nzGutter]="16">
+<div class="revisions-comparator" data-testid="revision-comparator" nz-row [nzGutter]="16">
   <div nz-col [nzSpan]="8">
     <div class="commit-tree">
       <nz-table
@@ -45,6 +45,7 @@
       @if (noteRevisions.length > 0) {
         <nz-select
           class="revision-select"
+          data-testid="first-revision"
           [ngModel]="selectedFirstRevisionId"
           nzPlaceHolder="Choose..."
           (ngModelChange)="onFirstRevisionSelect($event)"
@@ -61,6 +62,7 @@
       @if (noteRevisions.length > 0) {
         <nz-select
           class="revision-select"
+          data-testid="second-revision"
           [ngModel]="selectedSecondRevisionId"
           [nzDisabled]="firstNoteRevisionForCompare === null"
           nzPlaceHolder="Choose..."
@@ -81,6 +83,7 @@
         @for (p of mergeNoteRevisionsDiff; track p) {
           <div
             class="paragraph-item"
+            data-testid="revision-paragraph"
             [class.paragraph-item-selected]="currentParagraphDiffDisplay?.paragraph?.id === p.paragraph.id"
             (click)="changeCurrentParagraphDiffDisplay(p.paragraph.id)"
           >
@@ -113,20 +116,24 @@
   </div>
 
   <div nz-col [nzSpan]="16" class="code-panel-col">
-    <span class="code-panel-title">
+    <span class="code-panel-title" data-testid="comparison-title">
       Revision:
       <strong>{{ currentFirstRevisionLabel }} --> {{ currentSecondRevisionLabel }}</strong>
     </span>
     @if (currentParagraphDiffDisplay?.type === 'added') {
-      <pre class="code-panel color-green-row">{{ currentParagraphDiffDisplay?.paragraph?.text }}</pre>
+      <pre class="code-panel color-green-row" data-testid="added-paragraph">{{
+        currentParagraphDiffDisplay?.paragraph?.text
+      }}</pre>
     }
     @if (currentParagraphDiffDisplay?.type === 'deleted') {
-      <pre class="code-panel color-red-row">{{ currentParagraphDiffDisplay?.paragraph?.text }}</pre>
+      <pre class="code-panel color-red-row" data-testid="deleted-paragraph">{{
+        currentParagraphDiffDisplay?.paragraph?.text
+      }}</pre>
     }
     @if (currentParagraphDiffDisplay?.type === 'compared') {
       <pre class="code-panel">@for (seg of currentParagraphDiffDisplay?.segments; track seg) {
         <span
-          [class.color-green-row]="seg.type === 'insert'"
+          [attr.data-testid]="'diff-' + seg.type" [class.color-green-row]="seg.type === 'insert'"
           [class.color-red-row]="seg.type === 'delete'"
           [class.color-black]="seg.type === 'equal'"
         >{{ seg.text }}</span>
