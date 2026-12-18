@@ -43,7 +43,9 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -102,6 +104,7 @@ class NotebookServiceTest {
   private ServiceCallback callback = mock(ServiceCallback.class);
 
   private NoteParser noteParser;
+  private Interpreter mockInterpreter;
 
 
   @BeforeEach
@@ -130,7 +133,7 @@ class NotebookServiceTest {
 
     InterpreterSettingManager mockInterpreterSettingManager = mock(InterpreterSettingManager.class);
     InterpreterFactory mockInterpreterFactory = mock(InterpreterFactory.class);
-    Interpreter mockInterpreter = mock(Interpreter.class);
+    mockInterpreter = mock(Interpreter.class);
     when(mockInterpreterFactory.getInterpreter(any(), any()))
         .thenReturn(mockInterpreter);
     when(mockInterpreter.interpret(eq("invalid_code"), any()))
@@ -171,6 +174,82 @@ class NotebookServiceTest {
     when(mockInterpreterSetting.getName()).thenReturn(interpreterName);
     when(mockInterpreterSettingManager.getDefaultInterpreterSetting())
         .thenReturn(mockInterpreterSetting);
+  }
+
+  @Test
+  void blockingRunAllAllowsStatusReadAheadOfQueuedReload() throws Exception {
+    String noteId = notebookService.createNote(
+        "/blocking_run", "test", true, context, callback);
+    Note note = notebook.processNote(noteId, currentNote -> currentNote);
+    note.getParagraph(0).setText("blocking_code");
+
+    CountDownLatch interpreterEntered = new CountDownLatch(1);
+    CountDownLatch releaseInterpreter = new CountDownLatch(1);
+    when(mockInterpreter.interpret(eq("blocking_code"), any())).thenAnswer(call -> {
+      interpreterEntered.countDown();
+      assertTrue(releaseInterpreter.await(5, TimeUnit.SECONDS));
+      return new InterpreterResult(Code.SUCCESS, "finished");
+    });
+
+    AtomicReference<Throwable> runFailure = new AtomicReference<>();
+    Thread runner = new Thread(() -> {
+      try {
+        assertTrue(notebookService.runAllParagraphs(noteId, null, context, callback));
+      } catch (Throwable t) {
+        runFailure.set(t);
+      }
+    }, "blocking-note-runner");
+    runner.setDaemon(true);
+    runner.start();
+    assertTrue(interpreterEntered.await(5, TimeUnit.SECONDS));
+
+    AtomicReference<Throwable> reloadFailure = new AtomicReference<>();
+    Thread reloader = new Thread(() -> {
+      try {
+        notebook.processNote(noteId, true, currentNote -> null);
+      } catch (Throwable t) {
+        reloadFailure.set(t);
+      }
+    }, "note-reloader");
+    reloader.setDaemon(true);
+    reloader.start();
+    long writerDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (reloader.getState() != Thread.State.WAITING
+        && System.nanoTime() < writerDeadline) {
+      Thread.onSpinWait();
+    }
+    assertEquals(Thread.State.WAITING, reloader.getState());
+
+    AtomicReference<Throwable> statusFailure = new AtomicReference<>();
+    CountDownLatch statusRead = new CountDownLatch(1);
+    Thread statusReader = new Thread(() -> {
+      try {
+        notebook.processNoteFromJobCallback(noteId, note, currentNote -> {
+          statusRead.countDown();
+          return null;
+        });
+      } catch (Throwable t) {
+        statusFailure.set(t);
+      }
+    }, "note-status-reader");
+    statusReader.setDaemon(true);
+    statusReader.start();
+
+    try {
+      assertTrue(statusRead.await(5, TimeUnit.SECONDS));
+      statusReader.join(TimeUnit.SECONDS.toMillis(5));
+      assertFalse(statusReader.isAlive());
+      assertNull(statusFailure.get());
+      assertTrue(reloader.isAlive());
+    } finally {
+      releaseInterpreter.countDown();
+    }
+    runner.join(TimeUnit.SECONDS.toMillis(5));
+    reloader.join(TimeUnit.SECONDS.toMillis(5));
+    assertFalse(runner.isAlive());
+    assertFalse(reloader.isAlive());
+    assertNull(runFailure.get());
+    assertNull(reloadFailure.get());
   }
 
   @AfterEach
@@ -279,6 +358,11 @@ class NotebookServiceTest {
     reset(callback);
     notebookService.removeNote(note2Id, context, callback);
     verify(callback).onSuccess("Delete note successfully", context);
+
+    // Preserve the established missing-note response after its ACL entry has been removed.
+    reset(callback);
+    notebookService.removeNote(note2Id, context, callback);
+    verify(callback).onFailure(any(NoteNotFoundException.class), eq(context));
 
     // list note again
     reset(callback);

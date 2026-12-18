@@ -34,6 +34,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import jakarta.inject.Inject;
 
 import org.apache.commons.lang3.StringUtils;
@@ -41,7 +42,10 @@ import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.display.AngularObject;
 import org.apache.zeppelin.display.AngularObjectRegistry;
 import org.apache.zeppelin.interpreter.InterpreterResult;
+import org.apache.zeppelin.interpreter.InterpreterGroup;
 import org.apache.zeppelin.interpreter.InterpreterSetting;
+import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
+import org.apache.zeppelin.interpreter.remote.RemoteAngularObjectRegistry;
 import org.apache.zeppelin.interpreter.thrift.InterpreterCompletion;
 import org.apache.zeppelin.notebook.Note;
 import org.apache.zeppelin.notebook.NoteInfo;
@@ -86,6 +90,35 @@ public class NotebookService {
   private final Notebook notebook;
   private final AuthorizationService authorizationService;
   private final SchedulerService schedulerService;
+
+  public interface AngularObjectWriteCallback {
+    void onSuccess(String interpreterGroupId, AngularObject angularObject,
+                   ServiceContext context) throws IOException;
+
+    void onFailure(Exception exception, ServiceContext context) throws IOException;
+  }
+
+  private static class AngularObjectWriteResult {
+    private final String interpreterGroupId;
+    private final AngularObject angularObject;
+    private final Exception failure;
+
+    private AngularObjectWriteResult(String interpreterGroupId,
+                                     AngularObject angularObject, Exception failure) {
+      this.interpreterGroupId = interpreterGroupId;
+      this.angularObject = angularObject;
+      this.failure = failure;
+    }
+
+    private static AngularObjectWriteResult success(
+        String interpreterGroupId, AngularObject angularObject) {
+      return new AngularObjectWriteResult(interpreterGroupId, angularObject, null);
+    }
+
+    private static AngularObjectWriteResult failure(Exception failure) {
+      return new AngularObjectWriteResult(null, null, failure);
+    }
+  }
 
   @Inject
   public NotebookService(
@@ -587,7 +620,6 @@ public class NotebookService {
 
         return true;
       });
-
   }
 
   public void cancelParagraph(String noteId,
@@ -681,7 +713,8 @@ public class NotebookService {
           if (note.getParagraph(paragraphId) == null) {
             throw new ParagraphNotFoundException(paragraphId);
           }
-          Paragraph p = note.removeParagraph(context.getAutheInfo().getUser(), paragraphId);
+          Paragraph p = note.removeParagraph(
+              new ArrayList<>(context.getUserAndRoles()), paragraphId);
           notebook.saveNote(note, context.getAutheInfo());
           callback.onSuccess(p, context);
           return null;
@@ -879,7 +912,8 @@ public class NotebookService {
             boolean removed = false;
             for (int i = 1; i < note.getParagraphCount(); ++i) {
               if (note.getParagraph(i).getStatus().isCompleted()) {
-                note.removeParagraph(context.getAutheInfo().getUser(), note.getParagraph(i).getId());
+                note.removeParagraph(
+                    new ArrayList<>(context.getUserAndRoles()), note.getParagraph(i).getId());
                 removed = true;
                 break;
               }
@@ -1143,7 +1177,7 @@ public class NotebookService {
                               ServiceContext context,
                               ServiceCallback<Note> callback) throws IOException {
 
-    notebook.processNote(noteId,
+    notebook.processNoteExclusive(noteId,
       note -> {
         if (note == null) {
           callback.onFailure(new NoteNotFoundException(noteId), context);
@@ -1437,57 +1471,272 @@ public class NotebookService {
                                   String varName, Object varValue,
                                   ServiceContext context,
                                   ServiceCallback<AngularObject> callback) throws IOException {
-
-    String user = context.getAutheInfo().getUser();
-    AngularObject ao = null;
-    boolean global = false;
-    // propagate change to (Remote) AngularObjectRegistry
-    List<InterpreterSetting> settings = notebook.processNote(noteId,
-      note -> {
-        if (note == null) {
-          return Collections.emptyList();
-        } else {
-          return note.getBindedInterpreterSettings(new ArrayList<>(context.getUserAndRoles()));
-        }
-      });
-    for (InterpreterSetting setting : settings) {
-      if (setting.getInterpreterGroup(user, noteId) == null) {
-        continue;
-      }
-      if (interpreterGroupId.equals(setting.getInterpreterGroup(user, noteId)
-          .getId())) {
-        AngularObjectRegistry angularObjectRegistry =
-            setting.getInterpreterGroup(user, noteId).getAngularObjectRegistry();
-
-        // first trying to get local registry
-        ao = angularObjectRegistry.get(varName, noteId, paragraphId);
-        if (ao == null) {
-          // then try notebook scope registry
-          ao = angularObjectRegistry.get(varName, noteId, null);
-          if (ao == null) {
-            // then try global scope registry
-            ao = angularObjectRegistry.get(varName, null, null);
-            if (ao == null) {
-              LOGGER.warn("Object {} is not binded", varName);
-            } else {
-              // path from client -> server
-              ao.set(varValue, false);
-              global = true;
-            }
-          } else {
-            // path from client -> server
-            ao.set(varValue, false);
-            global = false;
+    updateAngularObject(noteId, paragraphId, interpreterGroupId, varName, varValue, context,
+        new AngularObjectWriteCallback() {
+          @Override
+          public void onSuccess(String groupId, AngularObject angularObject,
+                                ServiceContext callbackContext) throws IOException {
+            callback.onSuccess(angularObject, callbackContext);
           }
-        } else {
-          ao.set(varValue, false);
-          global = false;
-        }
-        break;
-      }
+
+          @Override
+          public void onFailure(Exception exception, ServiceContext callbackContext)
+              throws IOException {
+            callback.onFailure(exception, callbackContext);
+          }
+        });
+  }
+
+  public void updateAngularObject(String noteId, String paragraphId, String interpreterGroupId,
+                                  String varName, Object varValue,
+                                  ServiceContext context,
+                                  AngularObjectWriteCallback callback) throws IOException {
+    if (!checkAngularObjectWritePermission(noteId, context, callback)) {
+      return;
     }
 
-    callback.onSuccess(ao, context);
+    String user = context.getAutheInfo().getUser();
+    AngularObjectWriteResult result;
+    try {
+      result = notebook.processNoteExclusive(noteId, note -> {
+        if (note == null) {
+          return AngularObjectWriteResult.failure(
+              new ForbiddenException("Insufficient privileges"));
+        }
+        AtomicReference<AngularObjectWriteResult> mutation = new AtomicReference<>();
+        boolean authorized = authorizationService.runIfWriter(
+            noteId, context.getUserAndRoles(), () -> {
+              List<InterpreterSetting> settings = note.getBindedInterpreterSettings(
+                  new ArrayList<>(context.getUserAndRoles()));
+              for (InterpreterSetting setting : settings) {
+                ManagedInterpreterGroup group = setting.getInterpreterGroup(user, noteId);
+                if (group == null || !group.getId().equals(interpreterGroupId)) {
+                  continue;
+                }
+                boolean settingAuthorized = setting.runIfUserAuthorized(
+                    new ArrayList<>(context.getUserAndRoles()), group, currentGroup -> {
+                      AngularObjectRegistry registry = currentGroup.getAngularObjectRegistry();
+                    if (paragraphId != null) {
+                      Paragraph targetParagraph = note.getParagraph(paragraphId);
+                      if (targetParagraph == null) {
+                        mutation.set(AngularObjectWriteResult.failure(
+                            new ForbiddenException("Insufficient privileges")));
+                        return;
+                      }
+                      if (note.isPersonalizedMode()) {
+                        targetParagraph = targetParagraph.getUserParagraph(user);
+                      }
+                      if (note.getInterpreterSettingForParagraph(targetParagraph) != setting) {
+                        mutation.set(AngularObjectWriteResult.failure(
+                            new ForbiddenException("Insufficient privileges")));
+                        return;
+                      }
+                    }
+                      AngularObject ao = registry.get(varName, noteId, paragraphId);
+                      if (ao == null && paragraphId != null) {
+                        ao = registry.get(varName, noteId, null);
+                      }
+                      if (ao == null || !noteId.equals(ao.getNoteId())) {
+                        mutation.set(AngularObjectWriteResult.failure(
+                            new ForbiddenException("Insufficient privileges")));
+                        return;
+                      }
+                      if (!(registry instanceof RemoteAngularObjectRegistry)) {
+                        mutation.set(AngularObjectWriteResult.failure(
+                            new ForbiddenException("Insufficient privileges")));
+                        return;
+                      }
+                      ((RemoteAngularObjectRegistry) registry)
+                          .updateAndNotifyRemoteProcess(ao, varValue);
+                      note.addOrUpdateAngularObject(currentGroup.getId(), ao);
+                      mutation.set(AngularObjectWriteResult.success(currentGroup.getId(), ao));
+                    });
+                if (!settingAuthorized) {
+                  mutation.set(AngularObjectWriteResult.failure(
+                      new ForbiddenException("Insufficient privileges")));
+                }
+                return;
+              }
+              mutation.set(AngularObjectWriteResult.failure(
+                  new ForbiddenException("Insufficient privileges")));
+            });
+        if (!authorized) {
+          return AngularObjectWriteResult.failure(
+              new ForbiddenException("Insufficient privileges"));
+        }
+        return publishAngularObjectWrite(mutation.get(), context, callback);
+      });
+    } catch (RuntimeException e) {
+      result = AngularObjectWriteResult.failure(e);
+    }
+    completeAngularObjectWrite(result, context, callback);
+  }
+
+  public <T> boolean checkAngularObjectWritePermission(
+      String noteId, ServiceContext context, ServiceCallback<T> callback) throws IOException {
+    return checkAngularObjectWritePermission(noteId, context, new AngularObjectWriteCallback() {
+      @Override
+      public void onSuccess(String groupId, AngularObject angularObject,
+                            ServiceContext callbackContext) {
+        // Permission checks do not produce success messages.
+      }
+
+      @Override
+      public void onFailure(Exception exception, ServiceContext callbackContext)
+          throws IOException {
+        callback.onFailure(exception, callbackContext);
+      }
+    });
+  }
+
+  private boolean checkAngularObjectWritePermission(
+      String noteId, ServiceContext context, AngularObjectWriteCallback callback) throws IOException {
+    if (StringUtils.isBlank(noteId)) {
+      callback.onFailure(new ForbiddenException("Insufficient privileges"), context);
+      return false;
+    }
+    if (!authorizationService.runIfWriter(noteId, context.getUserAndRoles(), () -> { })) {
+      callback.onFailure(new ForbiddenException("Insufficient privileges"), context);
+      return false;
+    }
+    return true;
+  }
+
+  public void bindAngularObject(String noteId, String paragraphId, String varName, Object varValue,
+                                ServiceContext context, AngularObjectWriteCallback callback)
+      throws IOException {
+    mutateAngularObjectBinding(true, noteId, paragraphId, varName, varValue, context, callback);
+  }
+
+  public void unbindAngularObject(String noteId, String paragraphId, String varName,
+                                  ServiceContext context, AngularObjectWriteCallback callback)
+      throws IOException {
+    mutateAngularObjectBinding(false, noteId, paragraphId, varName, null, context, callback);
+  }
+
+  private void mutateAngularObjectBinding(
+      boolean bind, String noteId, String paragraphId, String varName, Object varValue,
+      ServiceContext context, AngularObjectWriteCallback callback) throws IOException {
+    if (!checkAngularObjectWritePermission(noteId, context, callback)) {
+      return;
+    }
+    if (StringUtils.isBlank(paragraphId) || StringUtils.isBlank(varName)) {
+      callback.onFailure(new IllegalArgumentException("Malformed Angular object target"), context);
+      return;
+    }
+    String user = context.getAutheInfo().getUser();
+    AngularObjectWriteResult result;
+    try {
+      result = notebook.processNoteExclusive(noteId, note -> {
+        if (note == null) {
+          return AngularObjectWriteResult.failure(
+              new ForbiddenException("Insufficient privileges"));
+        }
+        AtomicReference<AngularObjectWriteResult> mutation = new AtomicReference<>();
+        boolean authorized = authorizationService.runIfWriter(
+            noteId, context.getUserAndRoles(), () -> {
+              Paragraph paragraph = note.getParagraph(paragraphId);
+              if (paragraph == null) {
+                mutation.set(AngularObjectWriteResult.failure(
+                    new ForbiddenException("Insufficient privileges")));
+                return;
+              }
+              if (note.isPersonalizedMode()) {
+                paragraph = paragraph.getUserParagraph(user);
+              }
+              InterpreterSetting setting = note.getInterpreterSettingForParagraph(paragraph);
+              if (setting == null
+                  || !setting.isUserAuthorized(new ArrayList<>(context.getUserAndRoles()))) {
+                mutation.set(AngularObjectWriteResult.failure(
+                    new ForbiddenException("Insufficient privileges")));
+                return;
+              }
+              final InterpreterGroup interpreterGroup;
+              try {
+                // Group creation requires the setting write lock. Do not resolve it from inside
+                // runIfUserAuthorized; the final authorization and identity check below still
+                // holds the setting read lock through the mutation.
+                interpreterGroup = paragraph.getBindedInterpreterForUser(user)
+                    .getInterpreterGroup();
+              } catch (Exception e) {
+                mutation.set(AngularObjectWriteResult.failure(
+                    new ForbiddenException("Insufficient privileges")));
+                return;
+              }
+              if (!(interpreterGroup instanceof ManagedInterpreterGroup)
+                  || !(interpreterGroup.getAngularObjectRegistry()
+                      instanceof RemoteAngularObjectRegistry)) {
+                mutation.set(AngularObjectWriteResult.failure(
+                    new ForbiddenException("Insufficient privileges")));
+                return;
+              }
+              ManagedInterpreterGroup expectedGroup = (ManagedInterpreterGroup) interpreterGroup;
+              if (expectedGroup.getInterpreterSetting() != setting) {
+                mutation.set(AngularObjectWriteResult.failure(
+                    new ForbiddenException("Insufficient privileges")));
+                return;
+              }
+              boolean currentGroup = setting.runIfUserAuthorized(
+                  new ArrayList<>(context.getUserAndRoles()), expectedGroup, group -> {
+                    RemoteAngularObjectRegistry registry =
+                        (RemoteAngularObjectRegistry) group.getAngularObjectRegistry();
+                    AngularObject angularObject;
+                    if (bind) {
+                      angularObject = registry.addAndNotifyRemoteProcess(
+                          varName, varValue, noteId, paragraphId, false, true);
+                      note.addOrUpdateAngularObject(group.getId(), angularObject);
+                    } else {
+                      AngularObject current = registry.get(varName, noteId, paragraphId);
+                      if (current == null || !noteId.equals(current.getNoteId())) {
+                        mutation.set(AngularObjectWriteResult.failure(
+                            new ForbiddenException("Insufficient privileges")));
+                        return;
+                      }
+                      angularObject = registry.removeAndNotifyRemoteProcess(
+                          varName, noteId, paragraphId, false, true);
+                      note.deleteAngularObject(group.getId(), noteId, paragraphId, varName);
+                    }
+                    mutation.set(AngularObjectWriteResult.success(group.getId(), angularObject));
+                  });
+              if (!currentGroup) {
+                mutation.set(AngularObjectWriteResult.failure(
+                    new ForbiddenException("Insufficient privileges")));
+              }
+            });
+        if (!authorized) {
+          return AngularObjectWriteResult.failure(
+              new ForbiddenException("Insufficient privileges"));
+        }
+        return publishAngularObjectWrite(mutation.get(), context, callback);
+      });
+    } catch (RuntimeException e) {
+      result = AngularObjectWriteResult.failure(e);
+    }
+    completeAngularObjectWrite(result, context, callback);
+  }
+
+  private AngularObjectWriteResult publishAngularObjectWrite(
+      AngularObjectWriteResult result, ServiceContext context,
+      AngularObjectWriteCallback callback) throws IOException {
+    if (result != null && result.failure == null) {
+      // processNoteExclusive still holds the exact note lifecycle boundary here. The writer and
+      // interpreter-setting leases have already been released, so publication cannot be overtaken
+      // by a later mutation or delivered to a replacement note incarnation.
+      callback.onSuccess(result.interpreterGroupId, result.angularObject, context);
+    }
+    return result;
+  }
+
+  private void completeAngularObjectWrite(
+      AngularObjectWriteResult result, ServiceContext context,
+      AngularObjectWriteCallback callback) throws IOException {
+    if (result == null) {
+      callback.onFailure(new ForbiddenException("Insufficient privileges"), context);
+      return;
+    }
+    if (result.failure != null) {
+      callback.onFailure(result.failure, context);
+    }
   }
 
   public void patchParagraph(final String noteId, final String paragraphId, String patchText,

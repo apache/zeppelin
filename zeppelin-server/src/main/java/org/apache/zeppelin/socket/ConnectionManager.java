@@ -308,6 +308,41 @@ public class ConnectionManager {
   }
 
   /**
+   * Broadcast note-scoped mutation data only to sockets that still have read permission.
+   */
+  public void broadcastToReadersExcept(String noteId, Message message, NotebookSocket exclude) {
+    List<NotebookSocket> socketsToBroadcast;
+    synchronized (noteSocketMap) {
+      broadcastToWatchers(noteId, StringUtils.EMPTY, message);
+      Set<NotebookSocket> socketSet = noteSocketMap.get(noteId);
+      if (socketSet == null || socketSet.isEmpty()) {
+        return;
+      }
+      socketsToBroadcast = new ArrayList<>(socketSet);
+    }
+
+    String serializedMessage = serializeMessage(message);
+    for (NotebookSocket connection : socketsToBroadcast) {
+      if (exclude != null && exclude.equals(connection)) {
+        continue;
+      }
+      String user = connection.getUser();
+      if (StringUtils.isBlank(user)) {
+        LOGGER.debug("Skip note-scoped broadcast to an unauthenticated socket");
+        continue;
+      }
+      Set<String> userAndRoles = new HashSet<>(authorizationService.getRoles(user));
+      userAndRoles.add(user);
+      try {
+        authorizationService.runIfReader(
+            noteId, userAndRoles, () -> connection.send(serializedMessage));
+      } catch (IOException | RuntimeException e) {
+        LOGGER.error("socket error", e);
+      }
+    }
+  }
+
+  /**
    * Send websocket message to all connections regardless of notebook id.
    */
   public void broadcastToAllConnections(String serialized) {

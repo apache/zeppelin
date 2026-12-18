@@ -26,7 +26,9 @@ import org.apache.zeppelin.display.Input;
 import org.apache.zeppelin.interpreter.AbstractInterpreterTest;
 import org.apache.zeppelin.interpreter.Constants;
 import org.apache.zeppelin.interpreter.Interpreter;
+import org.apache.zeppelin.interpreter.ExecutionContext;
 import org.apache.zeppelin.interpreter.Interpreter.FormType;
+import org.apache.zeppelin.interpreter.InterpreterFactory;
 import org.apache.zeppelin.interpreter.InterpreterContext;
 import org.apache.zeppelin.interpreter.InterpreterOption;
 import org.apache.zeppelin.interpreter.InterpreterResult;
@@ -43,8 +45,10 @@ import org.apache.zeppelin.user.UserCredentials;
 import org.apache.zeppelin.user.UsernamePassword;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -54,6 +58,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -67,6 +72,41 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ParagraphTest extends AbstractInterpreterTest {
+
+  @Test
+  void authenticatedInterpreterLookupIgnoresThePreviousExecutionGroup() throws Exception {
+    Note note = mock(Note.class);
+    InterpreterFactory interpreterFactory = mock(InterpreterFactory.class);
+    Interpreter interpreter = mock(Interpreter.class);
+    when(note.getInterpreterFactory()).thenReturn(interpreterFactory);
+    when(note.getExecutionContext())
+        .thenAnswer(call -> new ExecutionContext("stored-user", "note-id", "test"));
+    when(interpreterFactory.getInterpreter(anyString(), any())).thenReturn(interpreter);
+    Paragraph paragraph = new Paragraph(note, null);
+    paragraph.setText("%test value");
+    Field groupId = Paragraph.class.getDeclaredField("interpreterGroupId");
+    groupId.setAccessible(true);
+    groupId.set(paragraph, "previous-user-group");
+
+    paragraph.getBindedInterpreterForUser("authenticated-user");
+
+    ArgumentCaptor<ExecutionContext> context = ArgumentCaptor.forClass(ExecutionContext.class);
+    verify(interpreterFactory).getInterpreter(anyString(), context.capture());
+    assertEquals("authenticated-user", context.getValue().getUser());
+    assertNull(context.getValue().getInterpreterGroupId());
+  }
+
+  @Test
+  void personalizedClonePreservesExplicitInterpreterSelection() {
+    Note note = createNote();
+    Paragraph master = new Paragraph(note, null);
+    master.setText("%test explicit interpreter");
+
+    Paragraph personalized = master.cloneParagraphForUser("authenticated-user");
+
+    assertEquals("test", personalized.getIntpText());
+    assertEquals("explicit interpreter", personalized.getScriptText());
+  }
 
   @Test
   void scriptBodyWithReplName() {
