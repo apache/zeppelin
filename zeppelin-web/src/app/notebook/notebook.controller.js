@@ -1118,9 +1118,7 @@ function NotebookCtrl($scope, $route, $routeParams, $location, $rootScope,
             .html('<i class="fa fa-circle-o-notch fa-spin"></i> Saving Setting');
 
           $http.put(baseUrlSrv.getRestApiBase() + '/interpreter/setting/restart/' + interpreter.id, payload)
-            .success(function(data, status, headers, config) {
-              let index = _.findIndex($scope.interpreterSettings, {'id': interpreter.id});
-              $scope.interpreterSettings[index] = data.body;
+            .success(function() {
               thisConfirm.close();
             }).error(function(data, status, headers, config) {
               thisConfirm.close();

@@ -387,6 +387,11 @@ public class InterpreterSetting {
   }
 
   private String getInterpreterGroupId(ExecutionContext executionContext) {
+    return getInterpreterGroupId(executionContext, option);
+  }
+
+  private String getInterpreterGroupId(
+      ExecutionContext executionContext, InterpreterOption optionSnapshot) {
     if (!StringUtils.isBlank(executionContext.getInterpreterGroupId())) {
       return executionContext.getInterpreterGroupId();
     }
@@ -397,13 +402,13 @@ public class InterpreterSetting {
     }
 
     List<String> keys = new ArrayList<>();
-    if (option.isExistingProcess) {
+    if (optionSnapshot.isExistingProcess()) {
       keys.add(Constants.EXISTING_PROCESS);
-    } else if (getOption().isIsolated()) {
-      if (option.perUserIsolated()) {
+    } else if (optionSnapshot.isIsolated()) {
+      if (optionSnapshot.perUserIsolated()) {
         keys.add(executionContext.getUser());
       }
-      if (option.perNoteIsolated()) {
+      if (optionSnapshot.perNoteIsolated()) {
         keys.add(executionContext.getNoteId());
       }
     } else {
@@ -415,14 +420,19 @@ public class InterpreterSetting {
   }
 
   private String getInterpreterSessionId(ExecutionContext executionContext) {
+    return getInterpreterSessionId(executionContext, option);
+  }
+
+  private String getInterpreterSessionId(
+      ExecutionContext executionContext, InterpreterOption optionSnapshot) {
     String key;
-    if (option.isExistingProcess()) {
+    if (optionSnapshot.isExistingProcess()) {
       key = Constants.EXISTING_PROCESS;
-    } else if (option.perNoteScoped() && option.perUserScoped()) {
+    } else if (optionSnapshot.perNoteScoped() && optionSnapshot.perUserScoped()) {
       key = executionContext.getUser() + ":" + executionContext.getNoteId();
-    } else if (option.perUserScoped()) {
+    } else if (optionSnapshot.perUserScoped()) {
       key = executionContext.getUser();
-    } else if (option.perNoteScoped()) {
+    } else if (optionSnapshot.perNoteScoped()) {
       key = executionContext.getNoteId();
     } else {
       key = SHARED_SESSION;
@@ -478,7 +488,12 @@ public class InterpreterSetting {
     if (groupId == null) {
       return null;
     }
-    return interpreterGroups.get(groupId);
+    try {
+      interpreterGroupReadLock.lock();
+      return interpreterGroups.get(groupId);
+    } finally {
+      interpreterGroupReadLock.unlock();
+    }
   }
 
   public List<ManagedInterpreterGroup> getAllInterpreterGroups() {
@@ -512,13 +527,49 @@ public class InterpreterSetting {
     closeInterpreters(executionContext);
   }
 
+  static final class RestartTarget {
+    private final String interpreterGroupId;
+    private final String sessionId;
+    private final boolean sharedAcrossContexts;
+
+    private RestartTarget(
+        String interpreterGroupId, String sessionId, boolean sharedAcrossContexts) {
+      this.interpreterGroupId = interpreterGroupId;
+      this.sessionId = sessionId;
+      this.sharedAcrossContexts = sharedAcrossContexts;
+    }
+
+    boolean isSharedAcrossContexts() {
+      return sharedAcrossContexts;
+    }
+  }
+
+  synchronized RestartTarget getRestartTarget(ExecutionContext executionContext) {
+    InterpreterOption optionSnapshot = InterpreterOption.fromInterpreterOption(option);
+    String groupId = getInterpreterGroupId(executionContext, optionSnapshot);
+    String sessionId = getInterpreterSessionId(executionContext, optionSnapshot);
+    boolean sharedGroup;
+    if (StringUtils.isNotBlank(executionContext.getInterpreterGroupId())) {
+      sharedGroup = (id + "-" + SHARED_PROCESS).equals(groupId);
+    } else {
+      sharedGroup = !executionContext.isInIsolatedMode() && !optionSnapshot.isIsolated();
+    }
+    boolean sharedSession = !optionSnapshot.isSession();
+    boolean sharedAcrossContexts = optionSnapshot.isExistingProcess()
+        || (sharedGroup && sharedSession);
+    return new RestartTarget(groupId, sessionId, sharedAcrossContexts);
+  }
+
   public void closeInterpreters(ExecutionContext executionContext) {
-    ManagedInterpreterGroup interpreterGroup = getInterpreterGroup(executionContext);
+    closeInterpreters(getRestartTarget(executionContext));
+  }
+
+  void closeInterpreters(RestartTarget target) {
+    ManagedInterpreterGroup interpreterGroup = getInterpreterGroup(target.interpreterGroupId);
     if (interpreterGroup != null) {
-      String sessionId = getInterpreterSessionId(executionContext);
-      interpreterGroup.close(sessionId);
+      interpreterGroup.close(target.sessionId);
       if (interpreterGroup.isEmpty()) {
-        interpreterGroups.remove(interpreterGroup.getId());
+        removeInterpreterGroup(interpreterGroup.getId());
       }
     }
   }
@@ -681,7 +732,7 @@ public class InterpreterSetting {
     return option;
   }
 
-  public void setOption(InterpreterOption option) {
+  public synchronized void setOption(InterpreterOption option) {
     this.option = option;
   }
 

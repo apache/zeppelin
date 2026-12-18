@@ -525,7 +525,7 @@ test.describe('Interpreter Settings', () => {
     });
 
     await test.step('Then confirmation targets the returned name and shows the acknowledgement', async () => {
-      const path = `/api/interpreter/setting/restart/${encodeURIComponent(setting.name)}`;
+      const path = `/api/interpreter/restart/${encodeURIComponent(setting.name)}`;
       await interpreterWrites.stub('PUT', path, null);
       await item.restart.click();
       await dialog.getByRole('button', { name: 'OK', exact: true }).click();

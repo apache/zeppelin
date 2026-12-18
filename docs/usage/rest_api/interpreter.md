@@ -478,13 +478,13 @@ The role of registered interpreters, settings and interpreters group are describ
 
 
 <br/>
-### Restart an interpreter
+### Restart an interpreter used by a note
 
   <table class="table-configuration">
     <col width="200">
     <tr>
       <td>Description</td>
-      <td markdown="span">This ```PUT``` method restarts the given interpreter id.</td>
+      <td markdown="span">This ```PUT``` method restarts the given interpreter target used by a note. The target must be scoped or isolated to a user or note; use the global restart endpoint for a shared target.</td>
     </tr>
     <tr>
       <td>URL</td>
@@ -496,10 +496,10 @@ The role of registered interpreters, settings and interpreters group are describ
     </tr>
     <tr>
       <td>Fail code</td>
-      <td> 500 </td>
+      <td>400, 401, 403, 404, 500</td>
     </tr>
     <tr>
-      <td>Sample JSON input (Optional)</td>
+      <td>Sample JSON input</td>
       <td markdown="block">
 
 ```json
@@ -508,6 +508,42 @@ The role of registered interpreters, settings and interpreters group are describ
 }
 ```
 </td>
+    </tr>
+    <tr>
+      <td>Sample JSON response</td>
+      <td markdown="block">
+
+```json
+{"status":"OK"}
+```
+</td>
+    </tr>
+  </table>
+
+The `noteId` field is required. Calls to this URL without it are rejected with
+`400 Bad Request`; clients that previously used the URL for a global restart
+must use the endpoint below.
+
+<br/>
+### Restart all interpreters for a setting
+
+  <table class="table-configuration">
+    <col width="200">
+    <tr>
+      <td>Description</td>
+      <td markdown="span">This ```PUT``` method stops every running interpreter target for the given setting. Access is controlled by the deployment's Shiro URL rules for ```/api/interpreter/**```.</td>
+    </tr>
+    <tr>
+      <td>URL</td>
+      <td markdown="span">```http://[zeppelin-server]:[zeppelin-port]/api/interpreter/restart/[interpreter ID]```</td>
+    </tr>
+    <tr>
+      <td>Success code</td>
+      <td>200</td>
+    </tr>
+    <tr>
+      <td>Fail code</td>
+      <td>401, 403, 404</td>
     </tr>
     <tr>
       <td>Sample JSON response</td>

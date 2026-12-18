@@ -256,8 +256,9 @@ class InterpreterSettingManagerTest extends AbstractInterpreterTest {
     interpreterSetting.getOrCreateInterpreterGroup("user2", note2Id);
     assertEquals(1, interpreterSetting.getAllInterpreterGroups().size());
 
-    interpreterSettingManager.restart(interpreterSetting.getId(), "user1", note1Id);
-    assertEquals(0, interpreterSetting.getAllInterpreterGroups().size());
+    assertFalse(interpreterSettingManager.restartForNote(
+        interpreterSetting, executionContext("user1", note1Id)));
+    assertEquals(1, interpreterSetting.getAllInterpreterGroups().size());
   }
 
   @Test
@@ -293,7 +294,8 @@ class InterpreterSettingManagerTest extends AbstractInterpreterTest {
     interpreterSetting.getOrCreateSession("user2", note2Id);
     assertEquals(2, interpreterSetting.getAllInterpreterGroups().size());
 
-    interpreterSettingManager.restart(interpreterSetting.getId(), "user1", note1Id);
+    assertTrue(interpreterSettingManager.restartForNote(
+        interpreterSetting, executionContext("user1", note1Id)));
     assertEquals(1, interpreterSetting.getAllInterpreterGroups().size());
   }
 
@@ -307,7 +309,8 @@ class InterpreterSettingManagerTest extends AbstractInterpreterTest {
     interpreterSetting.getOrCreateSession("user2", note2Id);
     assertEquals(2, interpreterSetting.getAllInterpreterGroups().size());
 
-    interpreterSettingManager.restart(interpreterSetting.getId(), "user1", note1Id);
+    assertTrue(interpreterSettingManager.restartForNote(
+        interpreterSetting, executionContext("user1", note1Id)));
     assertEquals(1, interpreterSetting.getAllInterpreterGroups().size());
   }
 
@@ -322,9 +325,36 @@ class InterpreterSettingManagerTest extends AbstractInterpreterTest {
     assertEquals(1, interpreterSetting.getAllInterpreterGroups().size());
     assertEquals(2, interpreterSetting.getAllInterpreterGroups().get(0).getSessionNum());
 
-    interpreterSettingManager.restart(interpreterSetting.getId(), "user1", note1Id);
+    assertTrue(interpreterSettingManager.restartForNote(
+        interpreterSetting, executionContext("user1", note1Id)));
     assertEquals(1, interpreterSetting.getAllInterpreterGroups().size());
     assertEquals(1, interpreterSetting.getAllInterpreterGroups().get(0).getSessionNum());
+  }
+
+  @Test
+  void testRestartPerUserScopedWithReservedSessionName() throws InterpreterException {
+    InterpreterSetting interpreterSetting = interpreterSettingManager.getByName("test");
+    interpreterSetting.getOption().setPerUser(InterpreterOption.SCOPED);
+    interpreterSetting.getOption().setPerNote(InterpreterOption.SHARED);
+
+    interpreterSetting.getOrCreateSession("shared_session", note1Id);
+
+    assertTrue(interpreterSettingManager.restartForNote(
+        interpreterSetting, executionContext("shared_session", note1Id)));
+    assertEquals(0, interpreterSetting.getAllInterpreterGroups().size());
+  }
+
+  @Test
+  void testRestartPerUserIsolatedWithReservedGroupName() throws InterpreterException {
+    InterpreterSetting interpreterSetting = interpreterSettingManager.getByName("test");
+    interpreterSetting.getOption().setPerUser(InterpreterOption.ISOLATED);
+    interpreterSetting.getOption().setPerNote(InterpreterOption.SHARED);
+
+    interpreterSetting.getOrCreateSession("shared_process", note1Id);
+
+    assertTrue(interpreterSettingManager.restartForNote(
+        interpreterSetting, executionContext("shared_process", note1Id)));
+    assertEquals(0, interpreterSetting.getAllInterpreterGroups().size());
   }
 
   @Test
@@ -338,9 +368,106 @@ class InterpreterSettingManagerTest extends AbstractInterpreterTest {
     assertEquals(1, interpreterSetting.getAllInterpreterGroups().size());
     assertEquals(2, interpreterSetting.getAllInterpreterGroups().get(0).getSessionNum());
 
-    interpreterSettingManager.restart(interpreterSetting.getId(), "user1", note1Id);
+    assertTrue(interpreterSettingManager.restartForNote(
+        interpreterSetting, executionContext("user1", note1Id)));
     assertEquals(1, interpreterSetting.getAllInterpreterGroups().size());
     assertEquals(1, interpreterSetting.getAllInterpreterGroups().get(0).getSessionNum());
+  }
+
+  @Test
+  void testNoteRestartRejectsExistingProcess() throws InterpreterException {
+    InterpreterSetting interpreterSetting = interpreterSettingManager.getByName("test");
+    interpreterSetting.getOption().setExistingProcess(true);
+    interpreterSetting.getOrCreateSession("user1", note1Id);
+
+    assertFalse(interpreterSettingManager.restartForNote(
+        interpreterSetting, executionContext("user1", note1Id)));
+    assertEquals(1, interpreterSetting.getAllInterpreterGroups().size());
+    assertEquals(1, interpreterSetting.getAllInterpreterGroups().get(0).getSessionNum());
+
+    ExecutionContext isolated = executionContext("user1", note1Id);
+    isolated.setInIsolatedMode(true);
+    isolated.setStartTime("isolated");
+    assertFalse(interpreterSettingManager.restartForNote(interpreterSetting, isolated));
+    assertEquals(1, interpreterSetting.getAllInterpreterGroups().size());
+  }
+
+  @Test
+  void testRestartPerUserAndPerNoteScoped() throws InterpreterException {
+    InterpreterSetting interpreterSetting = interpreterSettingManager.getByName("test");
+    interpreterSetting.getOption().setPerUser(InterpreterOption.SCOPED);
+    interpreterSetting.getOption().setPerNote(InterpreterOption.SCOPED);
+
+    interpreterSetting.getOrCreateSession("user1", note1Id);
+    interpreterSetting.getOrCreateSession("user1", note2Id);
+    interpreterSetting.getOrCreateSession("user2", note1Id);
+    assertEquals(3, interpreterSetting.getAllInterpreterGroups().get(0).getSessionNum());
+
+    assertTrue(interpreterSettingManager.restartForNote(
+        interpreterSetting, executionContext("user1", note1Id)));
+    assertEquals(2, interpreterSetting.getAllInterpreterGroups().get(0).getSessionNum());
+  }
+
+  @Test
+  void testRestartPerUserIsolatedAndPerNoteScoped() throws InterpreterException {
+    InterpreterSetting interpreterSetting = interpreterSettingManager.getByName("test");
+    interpreterSetting.getOption().setPerUser(InterpreterOption.ISOLATED);
+    interpreterSetting.getOption().setPerNote(InterpreterOption.SCOPED);
+
+    interpreterSetting.getOrCreateSession("user1", note1Id);
+    interpreterSetting.getOrCreateSession("user1", note2Id);
+    interpreterSetting.getOrCreateSession("user2", note1Id);
+    assertEquals(2, interpreterSetting.getAllInterpreterGroups().size());
+    assertEquals(2, interpreterSetting.getInterpreterGroup("user1", note1Id).getSessionNum());
+
+    assertTrue(interpreterSettingManager.restartForNote(
+        interpreterSetting, executionContext("user1", note1Id)));
+    assertEquals(2, interpreterSetting.getAllInterpreterGroups().size());
+    assertEquals(1, interpreterSetting.getInterpreterGroup("user1", note2Id).getSessionNum());
+  }
+
+  @Test
+  void testRestartPerNoteIsolatedAndPerUserScoped() throws InterpreterException {
+    InterpreterSetting interpreterSetting = interpreterSettingManager.getByName("test");
+    interpreterSetting.getOption().setPerUser(InterpreterOption.SCOPED);
+    interpreterSetting.getOption().setPerNote(InterpreterOption.ISOLATED);
+
+    interpreterSetting.getOrCreateSession("user1", note1Id);
+    interpreterSetting.getOrCreateSession("user2", note1Id);
+    interpreterSetting.getOrCreateSession("user1", note2Id);
+    assertEquals(2, interpreterSetting.getAllInterpreterGroups().size());
+    assertEquals(2, interpreterSetting.getInterpreterGroup("user1", note1Id).getSessionNum());
+
+    assertTrue(interpreterSettingManager.restartForNote(
+        interpreterSetting, executionContext("user1", note1Id)));
+    assertEquals(2, interpreterSetting.getAllInterpreterGroups().size());
+    assertEquals(1, interpreterSetting.getInterpreterGroup("user2", note1Id).getSessionNum());
+  }
+
+  @Test
+  void testRestartExplicitlyIsolatedNoteTarget() throws InterpreterException {
+    InterpreterSetting interpreterSetting = interpreterSettingManager.getByName("test");
+    interpreterSetting.getOption().setPerUser(InterpreterOption.SHARED);
+    interpreterSetting.getOption().setPerNote(InterpreterOption.SHARED);
+    ExecutionContext first = executionContext("user1", note1Id);
+    first.setInIsolatedMode(true);
+    first.setStartTime("first");
+    ExecutionContext second = executionContext("user2", note2Id);
+    second.setInIsolatedMode(true);
+    second.setStartTime("second");
+    interpreterSetting.getOrCreateSession(first);
+    interpreterSetting.getOrCreateSession(second);
+    assertEquals(2, interpreterSetting.getAllInterpreterGroups().size());
+
+    assertTrue(interpreterSettingManager.restartForNote(interpreterSetting, first));
+    assertEquals(1, interpreterSetting.getAllInterpreterGroups().size());
+  }
+
+  private ExecutionContext executionContext(String user, String noteId) {
+    ExecutionContext context = new ExecutionContext();
+    context.setUser(user);
+    context.setNoteId(noteId);
+    return context;
   }
 
   @Test
