@@ -483,16 +483,22 @@ public class NotebookRepoSync implements NotebookRepoWithVersionControl {
 
   @Override
   public Note get(String noteId, String notePath, String revId, AuthenticationInfo subject) {
-    Note revisionNote = null;
-    try {
-      if (isRevisionSupportedInDefaultRepo()) {
-        revisionNote = ((NotebookRepoWithVersionControl) getRepo(0)).get(noteId, notePath,
-            revId, subject);
+    int repoBound = Math.min(getRepoCount(), getMaxRepoNum());
+    for (int i = 0; i < repoBound; i++) {
+      try {
+        if (isRevisionSupportedInRepo(i)) {
+          Note revisionNote = ((NotebookRepoWithVersionControl) getRepo(i))
+              .get(noteId, notePath, revId, subject);
+          if (revisionNote != null) {
+            return revisionNote;
+          }
+        }
+      } catch (IOException e) {
+        LOGGER.warn("Failed to get revision {} of note {} from storage index {}",
+            revId, noteId, i, e);
       }
-    } catch (IOException e) {
-      LOGGER.error("Failed to get revision {} of note {}", revId, noteId, e);
     }
-    return revisionNote;
+    return null;
   }
 
   @Override

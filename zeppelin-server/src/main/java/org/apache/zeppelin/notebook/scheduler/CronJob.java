@@ -48,6 +48,12 @@ public class CronJob implements org.quartz.Job {
           context.setResult(RESULT_FAILED);
           return null;
         }
+        Object cron = note.getConfig().get("cron");
+        if (!(cron instanceof String) || StringUtils.isBlank((String) cron)) {
+          LOGGER.warn("Skip CronJob of note: {} because it is no longer scheduled", noteId);
+          context.setResult(RESULT_FAILED);
+          return null;
+        }
         String cronExecutingUser = (String) note.getConfig().get("cronExecutingUser");
         String cronExecutingRoles = (String) note.getConfig().get("cronExecutingRoles");
         if (null == cronExecutingUser) {
