@@ -72,6 +72,19 @@ public interface NotebookRepo extends Closeable {
   void save(Note note, AuthenticationInfo subject) throws IOException;
 
   /**
+   * Validates a new note destination without changing repository state.
+   *
+   * <p>The default preserves source and binary compatibility for external repository plugins.
+   * Implementations with repository-specific path rules should override this method and perform
+   * the same destination checks as {@link #save(Note, AuthenticationInfo)}.
+   */
+  default void validateNotePath(String noteId,
+                                String notePath,
+                                AuthenticationInfo subject) throws IOException {
+    // no-op
+  }
+
+  /**
    *
    * Move given note to another path
    *
@@ -83,6 +96,37 @@ public interface NotebookRepo extends Closeable {
   @ZeppelinApi
   void move(String noteId, String notePath, String newNotePath,
             AuthenticationInfo subject) throws IOException;
+
+  /**
+   * Validates a note move without changing repository state.
+   *
+   * <p>Repositories that need destination preflight checks can override this method. The default
+   * implementation preserves the existing behavior of repository implementations that do not
+   * require a preflight.
+   */
+  default void validateNoteMove(String noteId,
+                                String notePath,
+                                String newNotePath,
+                                AuthenticationInfo subject) throws IOException {
+    // no-op
+  }
+
+  /**
+   * Validates a folder move without changing repository state.
+   *
+   * <p>Repository wrappers use this preflight to validate every participating repository before
+   * any of them is mutated. Implementations with repository-specific containment rules should
+   * override this method and perform the same path checks as {@link #move(String, String,
+   * AuthenticationInfo)}.
+   */
+  default void validateFolderMove(String folderPath,
+                                  String newFolderPath,
+                                  AuthenticationInfo subject) throws IOException {
+    NotebookPathValidator.requireAbsoluteFolderPath(folderPath);
+    NotebookPathValidator.rejectTraversalSegments(folderPath);
+    NotebookPathValidator.requireAbsoluteFolderPath(newFolderPath);
+    NotebookPathValidator.rejectTraversalSegments(newFolderPath);
+  }
 
   /**
    * Move folder to another path
@@ -115,6 +159,18 @@ public interface NotebookRepo extends Closeable {
    */
   @ZeppelinApi
   void remove(String folderPath, AuthenticationInfo subject) throws IOException;
+
+  /**
+   * Validates a folder removal without changing repository state.
+   *
+   * <p>Implementations with repository-specific containment rules should override this method and
+   * perform the same path checks as {@link #remove(String, AuthenticationInfo)}.
+   */
+  default void validateFolderRemoval(String folderPath,
+                                     AuthenticationInfo subject) throws IOException {
+    NotebookPathValidator.requireAbsoluteFolderPath(folderPath);
+    NotebookPathValidator.rejectTraversalSegments(folderPath);
+  }
 
   /**
    * Release any underlying resources

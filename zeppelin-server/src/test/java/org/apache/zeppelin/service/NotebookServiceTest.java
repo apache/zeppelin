@@ -27,10 +27,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -38,12 +42,16 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -62,13 +70,16 @@ import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.notebook.AuthorizationService;
 import org.apache.zeppelin.notebook.GsonNoteParser;
 import org.apache.zeppelin.notebook.Note;
+import org.apache.zeppelin.notebook.NoteEventListener;
 import org.apache.zeppelin.notebook.NoteInfo;
 import org.apache.zeppelin.notebook.NoteManager;
 import org.apache.zeppelin.notebook.NoteParser;
 import org.apache.zeppelin.notebook.Notebook;
 import org.apache.zeppelin.notebook.Paragraph;
 import org.apache.zeppelin.notebook.exception.NotePathAlreadyExistsException;
+import org.apache.zeppelin.notebook.repo.InMemoryNotebookRepo;
 import org.apache.zeppelin.notebook.repo.NotebookRepo;
+import org.apache.zeppelin.notebook.repo.NotebookRepoOperationNotAppliedException;
 import org.apache.zeppelin.notebook.repo.VFSNotebookRepo;
 import org.apache.zeppelin.notebook.scheduler.QuartzSchedulerService;
 import org.apache.zeppelin.notebook.scheduler.SchedulerService;
@@ -83,8 +94,9 @@ import org.apache.zeppelin.user.Credentials;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.TestInfo;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 class NotebookServiceTest {
 
@@ -114,7 +126,11 @@ class NotebookServiceTest {
     // Zeppelin does not treat the caller as an anonymous deployment.
     if ("testNoteUpdate()".equals(testInfo.getDisplayName())
         || "testCronRefreshedOnlyWhenTheExpressionChanges()".equals(testInfo.getDisplayName())
-        || "testCloneNoteForbiddenWhenShiroIsConfigured()".equals(testInfo.getDisplayName())) {
+        || "testCloneNoteForbiddenWhenShiroIsConfigured()".equals(testInfo.getDisplayName())
+        || "testUnauthorizedForceReloadDoesNotInvalidateAdmittedMutation()"
+            .equals(testInfo.getDisplayName())
+        || "testAuthorizedForceReloadWaitsForAdmittedMutation()"
+            .equals(testInfo.getDisplayName())) {
       confDir = Files.createTempDirectory("confDir").toAbsolutePath().toFile();
       zConf.setProperty(ZeppelinConfiguration.ConfVars.ZEPPELIN_CONF_DIR.getVarName(),
             confDir.getAbsolutePath());
@@ -419,6 +435,329 @@ class NotebookServiceTest {
 
     notesInfo = notebookService.listNotesInfo(false, context, callback);
     assertEquals(0, notesInfo.size());
+  }
+
+  @Test
+  void testCreateNoteSaveFailureRollsBackRegistrationAndCanRetry() throws IOException {
+    NotebookRepo rejectingRepo = mock(NotebookRepo.class);
+    when(rejectingRepo.list(AuthenticationInfo.ANONYMOUS)).thenReturn(new HashMap<>());
+    when(rejectingRepo.getNoteParser()).thenReturn(noteParser);
+    AtomicInteger saveAttempts = new AtomicInteger();
+    List<Note> savedNotes = new ArrayList<>();
+    AuthenticationInfo owner = new AuthenticationInfo("owner");
+    doAnswer(invocation -> {
+      Note note = invocation.getArgument(0);
+      savedNotes.add(note);
+      if (saveAttempts.incrementAndGet() == 1) {
+        throw new NotebookRepoOperationNotAppliedException("Repository save failed");
+      }
+      return null;
+    }).when(rejectingRepo).save(any(Note.class), eq(owner));
+
+    NoteManager rejectingManager = new NoteManager(rejectingRepo, zConf);
+    ConfigStorage rejectingStorage = ConfigStorage.createConfigStorage(zConf);
+    AuthorizationService rejectingAuthorization =
+        new AuthorizationService(rejectingManager, zConf, rejectingStorage);
+    Notebook rejectingNotebook = new Notebook(zConf, rejectingAuthorization, rejectingRepo,
+        rejectingManager, mock(InterpreterFactory.class), mock(InterpreterSettingManager.class),
+        new Credentials(), mock(EventBus.class));
+    NoteEventListener listener = mock(NoteEventListener.class);
+    rejectingNotebook.addNotebookEventListener(listener);
+    NotebookService rejectingService = new NotebookService(rejectingNotebook,
+        rejectingAuthorization, zConf, mock(SchedulerService.class));
+    ServiceContext ownerContext = new ServiceContext(owner, new HashSet<>());
+    ServiceCallback<Note> guardedCallback = mock(ServiceCallback.class);
+
+    assertNull(rejectingService.createNote(
+        "/folder/note", "test", true, ownerContext, guardedCallback));
+
+    String rejectedNoteId = savedNotes.get(0).getId();
+    verify(guardedCallback).onFailure(any(IOException.class), eq(ownerContext));
+    verify(guardedCallback, never()).onSuccess(any(Note.class), eq(ownerContext));
+    assertFalse(rejectingManager.getNotesInfo().containsKey(rejectedNoteId));
+    assertFalse(rejectingNotebook.containsNote("/folder/note"));
+    assertNull(rejectingNotebook.processNote(rejectedNoteId, note -> note));
+    assertTrue(rejectingAuthorization.getOwners(rejectedNoteId).isEmpty());
+    assertFalse(rejectingStorage.loadNotebookAuthorization().getAuthInfo()
+        .containsKey(rejectedNoteId));
+    verify(rejectingRepo, never())
+        .remove(rejectedNoteId, "/folder/note", owner);
+    verify(listener, never()).onNoteCreate(any(Note.class), eq(owner));
+    verify(listener, never()).onParagraphCreate(any(Paragraph.class));
+
+    reset(guardedCallback, listener);
+    String retryNoteId = rejectingService.createNote(
+        "/folder/note", "test", true, ownerContext, guardedCallback);
+
+    assertNotNull(retryNoteId);
+    verify(guardedCallback).onSuccess(any(Note.class), eq(ownerContext));
+    verify(guardedCallback, never()).onFailure(any(Exception.class), eq(ownerContext));
+    InOrder eventOrder = inOrder(listener);
+    eventOrder.verify(listener).onNoteCreate(any(Note.class), eq(owner));
+    eventOrder.verify(listener).onParagraphCreate(any(Paragraph.class));
+  }
+
+  @Test
+  void testReloadDuringFirstSavePublishesCreatedNote() throws IOException {
+    NotebookRepo reloadingRepo = mock(NotebookRepo.class);
+    when(reloadingRepo.list(AuthenticationInfo.ANONYMOUS)).thenReturn(new HashMap<>());
+    when(reloadingRepo.getNoteParser()).thenReturn(noteParser);
+    AtomicReference<NoteManager> managerReference = new AtomicReference<>();
+    doAnswer(invocation -> {
+      managerReference.get().reloadNotes();
+      return null;
+    }).when(reloadingRepo).save(any(Note.class), any(AuthenticationInfo.class));
+
+    NoteManager manager = new NoteManager(reloadingRepo, zConf);
+    managerReference.set(manager);
+    ConfigStorage guardedStorage = ConfigStorage.createConfigStorage(zConf);
+    AuthorizationService guardedAuthorization =
+        new AuthorizationService(manager, zConf, guardedStorage);
+    Notebook guardedNotebook = new Notebook(zConf, guardedAuthorization, reloadingRepo, manager,
+        mock(InterpreterFactory.class), mock(InterpreterSettingManager.class),
+        new Credentials(), mock(EventBus.class));
+    NotebookService guardedService = new NotebookService(guardedNotebook,
+        guardedAuthorization, zConf, mock(SchedulerService.class));
+    AuthenticationInfo owner = new AuthenticationInfo("owner");
+    ServiceContext ownerContext = new ServiceContext(owner, new HashSet<>());
+    ServiceCallback<Note> ownerCallback = mock(ServiceCallback.class);
+
+    String noteId = guardedService.createNote(
+        "/reload-during-save", "test", true, ownerContext, ownerCallback);
+
+    assertNotNull(noteId);
+    assertTrue(manager.getNotesInfo().containsKey(noteId));
+    assertNotNull(guardedNotebook.processNote(noteId, note -> note));
+    assertTrue(guardedAuthorization.getOwners(noteId).contains("owner"));
+    assertTrue(guardedStorage.loadNotebookAuthorization().getAuthInfo().containsKey(noteId));
+    verify(reloadingRepo).save(any(Note.class), eq(owner));
+    verify(ownerCallback).onSuccess(any(Note.class), eq(ownerContext));
+    verify(ownerCallback, never()).onFailure(any(Exception.class), eq(ownerContext));
+  }
+
+  @Test
+  void testUnauthorizedForceReloadDoesNotInvalidateAdmittedMutation() throws Exception {
+    InMemoryNotebookRepo repo = spy(new InMemoryNotebookRepo());
+    repo.init(zConf, noteParser);
+    NoteManager manager = new NoteManager(repo, zConf);
+    ConfigStorage guardedStorage = ConfigStorage.createConfigStorage(zConf);
+    AuthorizationService guardedAuthorization =
+        new AuthorizationService(manager, zConf, guardedStorage);
+    AuthenticationInfo owner = new AuthenticationInfo("owner");
+    Notebook guardedNotebook = new Notebook(zConf, guardedAuthorization, repo, manager,
+        mock(InterpreterFactory.class), mock(InterpreterSettingManager.class),
+        new Credentials(), mock(EventBus.class));
+    NoteEventListener listener = mock(NoteEventListener.class);
+    guardedNotebook.addNotebookEventListener(listener);
+    NotebookService guardedService = new NotebookService(guardedNotebook,
+        guardedAuthorization, zConf, mock(SchedulerService.class));
+    HashSet<String> ownerRoles = new HashSet<>();
+    ownerRoles.add("owner");
+    ServiceContext ownerContext = new ServiceContext(owner, ownerRoles);
+    ServiceCallback<Note> ownerCallback = mock(ServiceCallback.class);
+    String noteId = guardedService.createNote(
+        "/private/reload", "test", true, ownerContext, ownerCallback);
+    HashSet<String> ownerOnly = new HashSet<>();
+    ownerOnly.add("owner");
+    guardedAuthorization.setOwners(noteId, ownerOnly);
+    guardedAuthorization.setReaders(noteId, ownerOnly);
+    guardedAuthorization.setWriters(noteId, ownerOnly);
+    guardedAuthorization.setRunners(noteId, ownerOnly);
+    Note retained = guardedNotebook.processNote(noteId, note -> note);
+    clearInvocations(repo, listener);
+
+    CountDownLatch mutationAdmitted = new CountDownLatch(1);
+    CountDownLatch allowSave = new CountDownLatch(1);
+    AtomicReference<Throwable> mutationFailure = new AtomicReference<>();
+    Thread mutation = new Thread(() -> {
+      try {
+        guardedNotebook.processNote(noteId, note -> {
+          mutationAdmitted.countDown();
+          try {
+            if (!allowSave.await(30, TimeUnit.SECONDS)) {
+              throw new IOException("Timed out waiting to save admitted mutation");
+            }
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while waiting to save admitted mutation", e);
+          }
+          note.getConfig().put("result", "saved");
+          guardedNotebook.updateNote(note, owner);
+          return null;
+        });
+      } catch (Throwable t) {
+        mutationFailure.set(t);
+      }
+    }, "authorized-note-mutation");
+
+    mutation.start();
+    assertTrue(mutationAdmitted.await(30, TimeUnit.SECONDS));
+    AuthenticationInfo foreign = new AuthenticationInfo("foreign");
+    HashSet<String> foreignRoles = new HashSet<>();
+    foreignRoles.add("foreign");
+    ServiceContext foreignContext = new ServiceContext(foreign, foreignRoles);
+    ServiceCallback<Note> foreignCallback = mock(ServiceCallback.class);
+    try {
+      assertNull(guardedService.getNote(
+          noteId, true, foreignContext, foreignCallback, note -> note));
+      verify(foreignCallback).onFailure(any(ForbiddenException.class), eq(foreignContext));
+      verify(repo, never()).get(
+          eq(noteId), eq("/private/reload"), any(AuthenticationInfo.class));
+      assertFalse(retained.isRemoved());
+    } finally {
+      allowSave.countDown();
+      mutation.join(30_000L);
+    }
+
+    assertFalse(mutation.isAlive());
+    assertNull(mutationFailure.get());
+    assertEquals("saved",
+        guardedNotebook.processNote(noteId, note -> note.getConfig().get("result")));
+    verify(repo).save(any(Note.class), eq(owner));
+    verify(listener).onNoteUpdate(eq(retained), eq(owner));
+  }
+
+  @Test
+  void testAuthorizedForceReloadWaitsForAdmittedMutation() throws Exception {
+    InMemoryNotebookRepo repo = spy(new InMemoryNotebookRepo());
+    repo.init(zConf, noteParser);
+    NoteManager manager = new NoteManager(repo, zConf);
+    ConfigStorage guardedStorage = ConfigStorage.createConfigStorage(zConf);
+    AuthorizationService guardedAuthorization =
+        new AuthorizationService(manager, zConf, guardedStorage);
+    AuthenticationInfo owner = new AuthenticationInfo("owner");
+    Notebook guardedNotebook = new Notebook(zConf, guardedAuthorization, repo, manager,
+        mock(InterpreterFactory.class), mock(InterpreterSettingManager.class),
+        new Credentials(), mock(EventBus.class));
+    NoteEventListener listener = mock(NoteEventListener.class);
+    guardedNotebook.addNotebookEventListener(listener);
+    NotebookService guardedService = new NotebookService(guardedNotebook,
+        guardedAuthorization, zConf, mock(SchedulerService.class));
+    HashSet<String> ownerRoles = new HashSet<>();
+    ownerRoles.add("owner");
+    ServiceContext ownerContext = new ServiceContext(owner, ownerRoles);
+    ServiceCallback<Note> ownerCallback = mock(ServiceCallback.class);
+    String noteId = guardedService.createNote(
+        "/private/authorized-reload", "test", true, ownerContext, ownerCallback);
+    guardedAuthorization.setOwners(noteId, ownerRoles);
+    guardedAuthorization.setReaders(noteId, ownerRoles);
+    guardedAuthorization.setWriters(noteId, ownerRoles);
+    guardedAuthorization.setRunners(noteId, ownerRoles);
+    Note retained = guardedNotebook.processNote(noteId, note -> note);
+    clearInvocations(repo, listener, ownerCallback);
+
+    CountDownLatch mutationAdmitted = new CountDownLatch(1);
+    CountDownLatch allowSave = new CountDownLatch(1);
+    CountDownLatch repositoryRead = new CountDownLatch(1);
+    CountDownLatch reloadFinished = new CountDownLatch(1);
+    AtomicReference<Throwable> mutationFailure = new AtomicReference<>();
+    AtomicReference<Throwable> reloadFailure = new AtomicReference<>();
+    AtomicReference<Note> reloaded = new AtomicReference<>();
+    doAnswer(invocation -> {
+      repositoryRead.countDown();
+      return invocation.callRealMethod();
+    }).when(repo).get(eq(noteId), eq("/private/authorized-reload"),
+        any(AuthenticationInfo.class));
+
+    Thread mutation = new Thread(() -> {
+      try {
+        guardedNotebook.processNote(noteId, note -> {
+          mutationAdmitted.countDown();
+          try {
+            if (!allowSave.await(30, TimeUnit.SECONDS)) {
+              throw new IOException("Timed out waiting to save admitted mutation");
+            }
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while waiting to save admitted mutation", e);
+          }
+          note.getConfig().put("result", "saved-before-reload");
+          guardedNotebook.updateNote(note, owner);
+          return null;
+        });
+      } catch (Throwable t) {
+        mutationFailure.set(t);
+      }
+    }, "authorized-note-mutation");
+    Thread forceReload = new Thread(() -> {
+      try {
+        reloaded.set(guardedService.getNote(
+            noteId, true, ownerContext, ownerCallback, note -> note));
+      } catch (Throwable t) {
+        reloadFailure.set(t);
+      } finally {
+        reloadFinished.countDown();
+      }
+    }, "authorized-force-reload");
+
+    mutation.start();
+    assertTrue(mutationAdmitted.await(30, TimeUnit.SECONDS));
+    forceReload.start();
+    try {
+      assertTrue(repositoryRead.await(30, TimeUnit.SECONDS));
+      assertFalse(reloadFinished.await(200, TimeUnit.MILLISECONDS));
+      assertFalse(retained.isRemoved());
+    } finally {
+      allowSave.countDown();
+      mutation.join(30_000L);
+      forceReload.join(30_000L);
+    }
+
+    assertFalse(mutation.isAlive());
+    assertFalse(forceReload.isAlive());
+    assertNull(mutationFailure.get());
+    assertNull(reloadFailure.get());
+    assertNotNull(reloaded.get());
+    assertTrue(reloaded.get() != retained);
+    assertEquals("saved-before-reload", reloaded.get().getConfig().get("result"));
+    verify(listener).onNoteUpdate(eq(retained), eq(owner));
+    verify(ownerCallback).onSuccess(eq(reloaded.get()), eq(ownerContext));
+  }
+
+  @Test
+  void testGlobalReloadRequiresAdminBeforeRepositoryAccess() throws Exception {
+    InMemoryNotebookRepo repo = spy(new InMemoryNotebookRepo());
+    repo.init(zConf, noteParser);
+    NoteManager manager = new NoteManager(repo, zConf);
+    ConfigStorage guardedStorage = ConfigStorage.createConfigStorage(zConf);
+    AuthorizationService guardedAuthorization =
+        new AuthorizationService(manager, zConf, guardedStorage);
+    AuthenticationInfo owner = new AuthenticationInfo("owner");
+    Notebook guardedNotebook = new Notebook(zConf, guardedAuthorization, repo, manager,
+        mock(InterpreterFactory.class), mock(InterpreterSettingManager.class),
+        new Credentials(), mock(EventBus.class));
+    NotebookService guardedService = new NotebookService(guardedNotebook,
+        guardedAuthorization, zConf, mock(SchedulerService.class));
+    HashSet<String> ownerRoles = new HashSet<>();
+    ownerRoles.add("owner");
+    ServiceContext ownerContext = new ServiceContext(owner, ownerRoles);
+    String noteId = guardedService.createNote(
+        "/private/global-reload", "test", true, ownerContext, mock(ServiceCallback.class));
+    guardedAuthorization.setOwners(noteId, ownerRoles);
+    Note retained = guardedNotebook.processNote(noteId, note -> note);
+    clearInvocations(repo);
+
+    HashSet<String> deceptiveAdminIdentity = new HashSet<>();
+    deceptiveAdminIdentity.add("admin");
+    ServiceContext foreignContext =
+        new ServiceContext(new AuthenticationInfo("admin"), deceptiveAdminIdentity);
+
+    assertThrows(ForbiddenException.class, () -> guardedService.reloadAllNotes(foreignContext));
+    verify(repo, never()).list(any(AuthenticationInfo.class));
+    assertFalse(retained.isRemoved());
+    retained.getConfig().put("result", "still-current");
+    guardedNotebook.updateNote(retained, owner);
+    assertEquals("still-current",
+        guardedNotebook.processNote(noteId, note -> note.getConfig().get("result")));
+
+    clearInvocations(repo);
+    HashSet<String> adminRoles = new HashSet<>();
+    adminRoles.add("admin");
+    AuthenticationInfo admin = new AuthenticationInfo("operator", adminRoles, null);
+    HashSet<String> adminIdentity = new HashSet<>(adminRoles);
+    adminIdentity.add("operator");
+    guardedService.reloadAllNotes(new ServiceContext(admin, adminIdentity));
+    verify(repo).list(AuthenticationInfo.ANONYMOUS);
   }
 
   @Test
@@ -824,6 +1163,8 @@ class NotebookServiceTest {
     assertEquals("/Untitled Note", notebookService.normalizeNotePath(null));
     assertEquals("/my_note", notebookService.normalizeNotePath("my_note"));
     assertEquals("/my  note", notebookService.normalizeNotePath("my\r\nnote"));
+    assertThrows(IOException.class, () -> notebookService.normalizeNotePath("//folder/note"));
+    assertThrows(IOException.class, () -> notebookService.normalizeNotePath("/%2ffolder/note"));
 
     try {
       String longNoteName = StringUtils.join(
@@ -874,6 +1215,23 @@ class NotebookServiceTest {
     assertEquals("/folder/subfolder", notebookService.normalizeFolderPath("/folder/subfolder"));
 
     assertThrows(IOException.class, () -> notebookService.normalizeFolderPath(null));
+    assertThrows(IOException.class, () -> notebookService.normalizeFolderPath("//folder"));
+  }
+
+  @Test
+  void testRemoveFolderRejectsNotebookRoot() throws IOException {
+    String noteId = notebook.createNote("/folder/note", context.getAutheInfo());
+    assertNull(notebookService.removeFolder("/", context, callback));
+    verify(callback).onFailure(any(IOException.class), eq(context));
+    assertTrue(notebook.containsNoteById(noteId));
+    assertFalse(notebook.processNote(noteId, Note::isRemoved));
+  }
+
+  @Test
+  void testImportRejectsInvalidNameFromJson() throws IOException {
+    assertNull(notebookService.importNote(null, "{\"name\":\"//folder/note\"}", context, callback));
+    verify(callback).onFailure(any(IOException.class), eq(context));
+    assertTrue(notebook.getNoteManager().getNotesInfo().isEmpty());
   }
 
   @Test

@@ -43,7 +43,7 @@ public final class NotebookPathValidator {
    * input is URL-decoded repeatedly first so that variants such as
    * {@code %2e%2e} or {@code %252e%252e} cannot bypass the check.
    *
-   * @throws IOException if the path is null, contains a traversal segment,
+   * @throws IOException if the path is null, has a traversal segment or multiple leading slashes,
    *     or has more URL-encoding layers than {@value #MAX_DECODE_LAYERS}
    */
   public static void rejectTraversalSegments(String notePath) throws IOException {
@@ -65,8 +65,8 @@ public final class NotebookPathValidator {
    * layers of encoding requires {@code N + 1} decode passes — the final pass
    * confirms the result is unchanged — so the loop runs one extra iteration.
    *
-   * @throws IOException if the input is malformed or has more URL-encoding
-   *     layers than {@value #MAX_DECODE_LAYERS}
+   * @throws IOException if the input is malformed, decodes to multiple leading slashes,
+   *     or has more URL-encoding layers than {@value #MAX_DECODE_LAYERS}
    */
   public static String decodeRepeatedly(String encoded) throws IOException {
     String previous = encoded;
@@ -78,6 +78,9 @@ public final class NotebookPathValidator {
         throw new IOException("Malformed URL-encoded path: " + encoded, e);
       }
       if (decoded.equals(previous)) {
+        if (decoded.startsWith("//")) {
+          throw new IOException("Path must not start with multiple slashes");
+        }
         return decoded;
       }
       previous = decoded;
