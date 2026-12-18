@@ -478,7 +478,7 @@ server and start a new one from the shell before capturing again. Review the fil
 | `rest-401-logout.json`                                             | A `401` without `Location` leaves the page as it is. A `401` with `Location` is covered by a synthetic test. | Angular shell | `--mode auth`                  |
 | `ws-global-auth-info.json`, `ws-global-error-info.json`            | A message without msgId is shown by the shell, does not change the sign-in state and is not a Core event. | Angular shell | `--mode auth`                  |
 | `ws-read-correlation.json`                                         | A failure with the read's msgId ends that read; an unrelated global error does not.                       | Core          | `--mode auth`                  |
-| `ws-session-logout.json`, `session-expiry-server-restart.json`     | `SESSION_LOGOUT` is recorded as an invalid-ticket signal that nothing handles yet.                        | Angular shell (session foundation) | `--mode auth`, restart helper |
+| `ws-session-logout.json`, `session-expiry-server-restart.json`     | `SESSION_LOGOUT` shows one prompt to refresh the page or return to sign-in.                                | Angular shell | `--mode auth`, restart helper |
 
 Behavior owner names who handles the behavior, which is not `metadata.owner`, the package that keeps the capture.
 `src/app/app-http.interceptor.spec.ts` and `src/app/app-message.interceptor.spec.ts` replay the shell rows

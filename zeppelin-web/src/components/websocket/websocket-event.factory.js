@@ -53,6 +53,10 @@ function WebsocketEventFactory($rootScope, $websocket, $location, baseUrlSrv, sa
     return (websocketCalls.ws.socket.readyState === 1);
   };
 
+  websocketCalls.reconnect = function() {
+    websocketCalls.ws.reconnect();
+  };
+
   websocketCalls.ws.onMessage(function(event) {
     let payload;
     if (event.data) {

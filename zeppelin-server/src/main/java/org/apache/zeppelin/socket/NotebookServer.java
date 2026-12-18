@@ -167,6 +167,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
   private final Map<String, NotebookSocket> sessionIdNotebookSocketMap = Metrics.gaugeMapSize("zeppelin_session_id_notebook_sockets", Tags.empty(), new ConcurrentHashMap<>());
   private ConnectionManager connectionManager;
   private ZeppelinConfiguration zConf;
+  private TicketContainer ticketContainer = TicketContainer.instance;
   private Provider<Notebook> notebookProvider;
   private Provider<NoteParser> noteParser;
   private Provider<NotebookService> notebookServiceProvider;
@@ -183,6 +184,10 @@ public class NotebookServer implements AngularObjectRegistryListener,
   @Inject
   public void setZeppelinConfiguration(ZeppelinConfiguration zConf) {
     this.zConf = zConf;
+  }
+
+  void setTicketContainer(TicketContainer ticketContainer) {
+    this.ticketContainer = ticketContainer;
   }
 
   @Inject
@@ -405,6 +410,9 @@ public class NotebookServer implements AngularObjectRegistryListener,
   }
 
   public void onMessage(NotebookSocket conn, String msg) {
+    if (conn == null) {
+      return;
+    }
     Message receivedMessage = null;
     try {
       receivedMessage = deserializeMessage(msg);
@@ -415,29 +423,29 @@ public class NotebookServer implements AngularObjectRegistryListener,
       LOGGER.trace("WebSocket message processing started: operation={}, principal={}",
           receivedMessage.op, receivedMessage.principal);
 
-      TicketContainer.Entry ticketEntry = TicketContainer.instance.getTicketEntry(receivedMessage.principal);
-      if (ticketEntry == null || StringUtils.isEmpty(ticketEntry.getTicket())) {
-        LOGGER.debug("{} message: no ticket on file for principal {}",
+      TicketContainer.Entry ticketEntry =
+          ticketContainer.authenticate(receivedMessage.principal, receivedMessage.ticket);
+      if (ticketEntry == null || !conn.acceptsTicket(ticketEntry)) {
+        LOGGER.debug("{} message: invalid ticket for principal {}",
             receivedMessage.op, receivedMessage.principal);
-        return;
-      } else if (!ticketEntry.getTicket().equals(receivedMessage.ticket)) {
-        /* not to pollute logs, log instead of exception */
-        LOGGER.debug("{} message: ticket mismatch for principal {}",
-            receivedMessage.op, receivedMessage.principal);
-        if (!receivedMessage.op.equals(OP.PING)) {
-          conn.send(serializeMessage(new Message(OP.SESSION_LOGOUT).put("info",
-              "Your ticket is invalid possibly due to server restart. Please login again.")));
+        if (receivedMessage.op != OP.PING) {
+          conn.sendSessionLogout(serializeMessage(new Message(OP.SESSION_LOGOUT).put("info",
+              "Your WebSocket session has expired. Refresh the page or sign in again.")));
         }
-
         return;
       }
 
-      boolean allowAnonymous = zConf.isAnonymousAllowed();
-      if (!allowAnonymous && receivedMessage.principal.equals("anonymous")) {
+      if (!zConf.isAnonymousAllowed() && ticketEntry == TicketContainer.ANONYMOUS_ENTRY) {
         LOGGER.warn("Anonymous access not allowed.");
         return;
       }
 
+      if (conn.hasDifferentRoles(ticketEntry)) {
+        authorizationService.setRoles(
+            ticketEntry.getPrincipal(), ticketEntry.getRoles(), false);
+        reauthorizeNoteSubscription(conn, ticketEntry);
+      }
+      conn.bindTicket(ticketEntry);
       if (Message.isDisabledForRunningNotes(receivedMessage.op)) {
         boolean noteRunning = getNotebook().processNote((String) receivedMessage.get("noteId"),
           note -> note != null && note.isRunning());
@@ -631,6 +639,20 @@ public class NotebookServer implements AngularObjectRegistryListener,
       } catch (IOException iox) {
         LOGGER.error("Fail to send error info", iox);
       }
+    }
+  }
+
+  private void reauthorizeNoteSubscription(
+      NotebookSocket conn, TicketContainer.Entry ticketEntry) {
+    String noteId = connectionManager.getAssociatedNoteId(conn);
+    if (noteId == null) {
+      return;
+    }
+    Set<String> userAndRoles = new HashSet<>(ticketEntry.getRoles());
+    userAndRoles.add(ticketEntry.getPrincipal());
+    if (JobManagerServiceType.JOB_MANAGER_PAGE.getKey().equals(noteId)
+        || !authorizationService.hasReadPermission(userAndRoles, noteId)) {
+      connectionManager.removeNoteConnection(noteId, conn);
     }
   }
 
@@ -837,17 +859,18 @@ public class NotebookServer implements AngularObjectRegistryListener,
     inlineBroadcastParagraph(note, p, msgId);
   }
 
-  private void inlineBroadcastParagraphs(Map<String, Paragraph> userParagraphMap, String msgId) {
+  private void inlineBroadcastParagraphs(
+      String noteId, Map<String, Paragraph> userParagraphMap, String msgId) {
     if (null != userParagraphMap) {
       for (String user : userParagraphMap.keySet()) {
         Message message = new Message(OP.PARAGRAPH).withMsgId(msgId).put("paragraph", userParagraphMap.get(user));
-        connectionManager.multicastToUser(user, message);
+        connectionManager.multicastToUser(user, noteId, message);
       }
     }
   }
 
   private void broadcastParagraphs(Map<String, Paragraph> userParagraphMap, Paragraph defaultParagraph, String msgId) {
-    inlineBroadcastParagraphs(userParagraphMap, msgId);
+    inlineBroadcastParagraphs(defaultParagraph.getNote().getId(), userParagraphMap, msgId);
   }
 
   private void inlineBroadcastNewParagraph(Note note, Paragraph para, String msgId) {
@@ -868,13 +891,14 @@ public class NotebookServer implements AngularObjectRegistryListener,
   }
 
   public void broadcastNoteListUpdate() {
-    connectionManager.forAllUsers((user, userAndRoles) -> {
-      List<NoteInfo> notesInfo = getNotebook().getNotesInfo(
-          noteId -> authorizationService.isReader(noteId, userAndRoles));
+    connectionManager.forAllUsersWithTicketGenerations(
+        (user, userAndRoles, ticketGenerations) -> {
+          List<NoteInfo> notesInfo = getNotebook().getNotesInfo(
+              noteId -> authorizationService.isReader(noteId, userAndRoles));
 
-      connectionManager.multicastToUser(user,
-          new Message(OP.NOTES_INFO).put("notes", notesInfo));
-    });
+          connectionManager.multicastToUser(user, ticketGenerations,
+              new Message(OP.NOTES_INFO).put("notes", notesInfo));
+        });
   }
 
   public void broadcastNoteList(AuthenticationInfo subject, Set<String> userAndRoles) {
@@ -1311,15 +1335,18 @@ public class NotebookServer implements AngularObjectRegistryListener,
     String noteId = (String) fromMessage.get("noteId");
     String conversationId = (String) fromMessage.get("conversationId");
     String content = (String) fromMessage.get("content");
+    Long subscriptionGeneration =
+        connectionManager.snapshotNoteSubscription(noteId, conn);
+    if (subscriptionGeneration == null) {
+      LOGGER.debug("Dropping assistant request without an active note subscription: {}", noteId);
+      return;
+    }
     AssistantEventListener sink = (type, payload) -> {
-      try {
-        conn.send(serializeMessage(new Message(OP.ASSISTANT_EVENT)
-            .put("conversationId", conversationId)
-            .put("type", type.wireName)
-            .put("payload", payload)));
-      } catch (IOException e) {
-        LOGGER.warn("Failed to send assistant event to connection", e);
-      }
+      connectionManager.unicastIfNoteSubscriptionCurrent(
+          noteId, conn, subscriptionGeneration, new Message(OP.ASSISTANT_EVENT)
+              .put("conversationId", conversationId)
+              .put("type", type.wireName)
+              .put("payload", payload));
     };
     getAssistant().sendMessage(
         noteId,
@@ -1906,7 +1933,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
         } else if (!note.isPersonalizedMode()) {
           connectionManager.broadcast(noteId, msg);
         } else if (executionOwner != null) {
-          connectionManager.multicastToUser(executionOwner, msg);
+          connectionManager.multicastToUser(executionOwner, noteId, msg);
         } else {
           LOGGER.debug("Dropping ownerless personalized output for note {} paragraph {}",
               noteId, paragraphId);
@@ -1956,7 +1983,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
             if (userParagraph != null) {
               userParagraph.updateOutputBuffer(index, type, output);
             }
-            connectionManager.multicastToUser(executionOwner, msg);
+            connectionManager.multicastToUser(executionOwner, noteId, msg);
             return null;
           }
           note.getParagraph(paragraphId).updateOutputBuffer(index, type, output);
@@ -1996,7 +2023,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
                 .containsKey(executionOwner)) {
               Paragraph userParagraph =
                   note.clearPersonalizedParagraphOutput(paragraphId, executionOwner);
-              connectionManager.multicastToUser(executionOwner, new Message(OP.PARAGRAPH)
+              connectionManager.multicastToUser(executionOwner, noteId, new Message(OP.PARAGRAPH)
                   .withMsgId(MSG_ID_NOT_DEFINED).put("paragraph", userParagraph));
             }
             return null;

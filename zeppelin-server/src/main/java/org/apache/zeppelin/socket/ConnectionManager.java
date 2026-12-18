@@ -42,7 +42,6 @@ import org.slf4j.LoggerFactory;
 
 import jakarta.inject.Inject;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
@@ -114,7 +113,12 @@ public class ConnectionManager {
 
   public void removeNoteConnection(String noteId) {
     synchronized (noteSocketMap) {
-      noteSocketMap.remove(noteId);
+      Set<NotebookSocket> sockets = noteSocketMap.remove(noteId);
+      if (sockets != null) {
+        for (NotebookSocket socket : sockets) {
+          socket.invalidateNoteSubscription();
+        }
+      }
     }
   }
 
@@ -132,7 +136,9 @@ public class ConnectionManager {
 
   private void removeNoteConnection(String noteId, Set<NotebookSocket> sockets,
     NotebookSocket socket) {
-    sockets.remove(socket);
+    if (sockets.remove(socket)) {
+      socket.invalidateNoteSubscription();
+    }
     checkCollaborativeStatus(noteId, sockets);
   }
 
@@ -242,20 +248,20 @@ public class ConnectionManager {
   }
 
   public void broadcast(String noteId, Message m) {
-    List<NotebookSocket> socketsToBroadcast;
+    Map<NotebookSocket, Long> subscriptionsToBroadcast;
     synchronized (noteSocketMap) {
       broadcastToWatchers(noteId, StringUtils.EMPTY, m);
       Set<NotebookSocket> sockets = noteSocketMap.get(noteId);
       if (sockets == null || sockets.isEmpty()) {
         return;
       }
-      socketsToBroadcast = new ArrayList<>(sockets);
+      subscriptionsToBroadcast = snapshotNoteSubscriptions(sockets);
     }
     LOGGER.debug("SEND >> {}", m);
     String serializedMsg = serializeMessage(m);
-    for (NotebookSocket conn : socketsToBroadcast) {
+    for (Entry<NotebookSocket, Long> subscription : subscriptionsToBroadcast.entrySet()) {
       try {
-        conn.send(serializedMsg);
+        sendIfNoteSubscriptionCurrent(subscription, serializedMsg);
       } catch (IOException | RuntimeException e) {
         LOGGER.error("socket error", e);
       }
@@ -283,26 +289,78 @@ public class ConnectionManager {
   }
 
   public void broadcastExcept(String noteId, Message m, NotebookSocket exclude) {
-    List<NotebookSocket> socketsToBroadcast;
+    Map<NotebookSocket, Long> subscriptionsToBroadcast;
     synchronized (noteSocketMap) {
       broadcastToWatchers(noteId, StringUtils.EMPTY, m);
       Set<NotebookSocket> socketSet = noteSocketMap.get(noteId);
       if (socketSet == null || socketSet.isEmpty()) {
         return;
       }
-      socketsToBroadcast = new ArrayList<>(socketSet);
+      subscriptionsToBroadcast = snapshotNoteSubscriptions(socketSet);
     }
 
     LOGGER.debug("SEND >> {}", m);
     String serializedMsg = serializeMessage(m);
-    for (NotebookSocket conn : socketsToBroadcast) {
+    for (Entry<NotebookSocket, Long> subscription : subscriptionsToBroadcast.entrySet()) {
+      NotebookSocket conn = subscription.getKey();
       if (exclude.equals(conn)) {
         continue;
       }
       try {
-        conn.send(serializedMsg);
+        sendIfNoteSubscriptionCurrent(subscription, serializedMsg);
       } catch (IOException | RuntimeException e) {
         LOGGER.error("socket error", e);
+      }
+    }
+  }
+
+  private Map<NotebookSocket, Long> snapshotNoteSubscriptions(Set<NotebookSocket> sockets) {
+    Map<NotebookSocket, Long> subscriptions = new HashMap<>();
+    for (NotebookSocket socket : sockets) {
+      subscriptions.put(socket, socket.getNoteSubscriptionGeneration());
+    }
+    return subscriptions;
+  }
+
+  Long snapshotNoteSubscription(String noteId, NotebookSocket socket) {
+    synchronized (noteSocketMap) {
+      Set<NotebookSocket> sockets = noteSocketMap.get(noteId);
+      if (sockets == null || !sockets.contains(socket)) {
+        return null;
+      }
+      return socket.getNoteSubscriptionGeneration();
+    }
+  }
+
+  void unicastIfNoteSubscriptionCurrent(
+      String noteId, NotebookSocket socket, long subscriptionGeneration, Message message) {
+    synchronized (noteSocketMap) {
+      Set<NotebookSocket> sockets = noteSocketMap.get(noteId);
+      if (sockets == null || !sockets.contains(socket)) {
+        return;
+      }
+    }
+
+    try {
+      sendIfNoteSubscriptionCurrent(
+          socket, subscriptionGeneration, serializeMessage(message));
+    } catch (IOException | RuntimeException e) {
+      LOGGER.error("socket error", e);
+    }
+  }
+
+  private void sendIfNoteSubscriptionCurrent(
+      Entry<NotebookSocket, Long> subscription, String serializedMsg) throws IOException {
+    sendIfNoteSubscriptionCurrent(
+        subscription.getKey(), subscription.getValue(), serializedMsg);
+  }
+
+  private void sendIfNoteSubscriptionCurrent(
+      NotebookSocket socket, long subscriptionGeneration, String serializedMsg)
+      throws IOException {
+    synchronized (socket) {
+      if (socket.getNoteSubscriptionGeneration() == subscriptionGeneration) {
+        socket.send(serializedMsg);
       }
     }
   }
@@ -357,6 +415,37 @@ public class ConnectionManager {
     }
   }
 
+  public void multicastToUser(String user, String noteId, Message m) {
+    Queue<NotebookSocket> connections = userSocketMap.get(user);
+    if (connections == null) {
+      LOGGER.warn("Multicasting to user {} that is not in connections map", user);
+      return;
+    }
+
+    Map<NotebookSocket, Long> subscriptions = new HashMap<>();
+    synchronized (noteSocketMap) {
+      Set<NotebookSocket> noteConnections = noteSocketMap.get(noteId);
+      if (noteConnections == null || noteConnections.isEmpty()) {
+        return;
+      }
+      for (NotebookSocket connection : connections) {
+        if (noteConnections.contains(connection)) {
+          subscriptions.put(connection, connection.getNoteSubscriptionGeneration());
+        }
+      }
+    }
+
+    String serializedMsg = serializeMessage(m);
+    for (Entry<NotebookSocket, Long> subscription : subscriptions.entrySet()) {
+      try {
+        sendIfNoteSubscriptionCurrent(subscription, serializedMsg);
+      } catch (IOException | RuntimeException e) {
+        LOGGER.error("socket error", e);
+      }
+      broadcastToWatchers(noteId, user, m);
+    }
+  }
+
   public void unicast(Message m, NotebookSocket conn) {
     try {
       conn.send(serializeMessage(m));
@@ -371,16 +460,8 @@ public class ConnectionManager {
       return;
     }
 
-    Queue<NotebookSocket> connections = userSocketMap.get(user);
-    if (connections == null) {
-      LOGGER.warn("Failed to send unicast. user {} that is not in connections map", user);
-      return;
-    }
-
-    for (NotebookSocket conn : connections) {
-      Message m = new Message(Message.OP.PARAGRAPH).withMsgId(msgId).put("paragraph", p);
-      unicast(m, conn);
-    }
+    Message m = new Message(Message.OP.PARAGRAPH).withMsgId(msgId).put("paragraph", p);
+    multicastToUser(user, note.getId(), m);
   }
 
   public interface UserIterator {
@@ -389,9 +470,57 @@ public class ConnectionManager {
 
   public void forAllUsers(UserIterator iterator) {
     for (String user : userSocketMap.keySet()) {
-      Set<String> userAndRoles = authorizationService.getRoles(user);
+      Set<String> userAndRoles = new HashSet<>(authorizationService.getRoles(user));
       userAndRoles.add(user);
       iterator.handleUser(user, userAndRoles);
+    }
+  }
+
+  interface UserTicketIterator {
+    void handleUser(
+        String user, Set<String> userAndRoles,
+        Map<NotebookSocket, Long> ticketGenerations);
+  }
+
+  void forAllUsersWithTicketGenerations(UserTicketIterator iterator) {
+    for (String user : userSocketMap.keySet()) {
+      Map<NotebookSocket, Long> ticketGenerations = new HashMap<>();
+      Queue<NotebookSocket> connections = userSocketMap.get(user);
+      if (connections == null) {
+        continue;
+      }
+      for (NotebookSocket connection : connections) {
+        ticketGenerations.put(connection, connection.getTicketGeneration());
+      }
+      Set<String> userAndRoles = new HashSet<>(authorizationService.getRoles(user));
+      userAndRoles.add(user);
+      iterator.handleUser(user, userAndRoles, ticketGenerations);
+    }
+  }
+
+  void multicastToUser(
+      String user, Map<NotebookSocket, Long> ticketGenerations, Message message) {
+    Queue<NotebookSocket> connections = userSocketMap.get(user);
+    if (connections == null) {
+      return;
+    }
+
+    String serializedMsg = serializeMessage(message);
+    for (Entry<NotebookSocket, Long> ticketGeneration : ticketGenerations.entrySet()) {
+      NotebookSocket connection = ticketGeneration.getKey();
+      if (!connections.contains(connection)) {
+        continue;
+      }
+      try {
+        synchronized (connection) {
+          if (connection.getTicketGeneration() == ticketGeneration.getValue()) {
+            connection.send(serializedMsg);
+          }
+        }
+      } catch (IOException | RuntimeException e) {
+        LOGGER.error("socket error", e);
+      }
+      broadcastToWatchers(StringUtils.EMPTY, user, message);
     }
   }
 
@@ -428,8 +557,13 @@ public class ConnectionManager {
   public void broadcastParagraphs(Map<String, Paragraph> userParagraphMap) {
     if (null != userParagraphMap) {
       for (Entry<String, Paragraph> userParagraphEntry : userParagraphMap.entrySet()) {
-        multicastToUser(userParagraphEntry.getKey(),
-            new Message(Message.OP.PARAGRAPH).put("paragraph", userParagraphEntry.getValue()));
+        Paragraph paragraph = userParagraphEntry.getValue();
+        if (paragraph == null || paragraph.getNote() == null) {
+          LOGGER.warn("Skipping personalized paragraph without an owning note");
+          continue;
+        }
+        multicastToUser(userParagraphEntry.getKey(), paragraph.getNote().getId(),
+            new Message(Message.OP.PARAGRAPH).put("paragraph", paragraph));
       }
     }
   }
