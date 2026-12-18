@@ -132,7 +132,9 @@ public class GCSNotebookRepo extends AbstractNotebookRepo {
     Credentials credentials = GoogleCredentials.getApplicationDefault();
     String credentialJsonPath = zConf.getString(ConfVars.ZEPPELIN_NOTEBOOK_GCS_CREDENTIALS_FILE);
     if (credentialJsonPath != null) {
-      credentials = GoogleCredentials.fromStream(new FileInputStream(credentialJsonPath));
+      try (FileInputStream fis = new FileInputStream(credentialJsonPath)) {
+        credentials = GoogleCredentials.fromStream(fis);
+      }
     }
     this.storage = StorageOptions.newBuilder().setCredentials(credentials).build().getService();
   }
