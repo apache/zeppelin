@@ -20,7 +20,7 @@
   <div
     cdkDropList
     id="columns-list"
-    data-testid="Available Fields"
+    data-testid="available-fields"
     [cdkDropListData]="columns"
     [cdkDropListEnterPredicate]="noReturnPredicate"
   >
@@ -35,7 +35,7 @@
       <nz-card nzTitle="XAxis" nzSize="small">
         <div
           class="drag-wrap"
-          data-testid="XAxis"
+          data-testid="x-axis"
           cdkDropList
           (cdkDropListDropped)="drop($event)"
           [cdkDropListData]="field.xAxis"
@@ -59,7 +59,7 @@
       <nz-card nzTitle="YAxis" nzSize="small">
         <div
           class="drag-wrap"
-          data-testid="YAxis"
+          data-testid="y-axis"
           cdkDropList
           (cdkDropListDropped)="drop($event)"
           [cdkDropListData]="field.yAxis"
@@ -83,7 +83,7 @@
       <nz-card nzTitle="Group" nzSize="small">
         <div
           class="drag-wrap"
-          data-testid="Group"
+          data-testid="group"
           cdkDropList
           (cdkDropListDropped)="drop($event)"
           [cdkDropListData]="field.group"
@@ -107,7 +107,7 @@
       <nz-card nzTitle="Size" nzSize="small">
         <div
           class="drag-wrap"
-          data-testid="Size"
+          data-testid="size"
           cdkDropList
           (cdkDropListDropped)="drop($event)"
           [cdkDropListData]="field.size"

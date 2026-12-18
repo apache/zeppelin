@@ -63,10 +63,10 @@ test.beforeEach(async ({ page }) => {
 test.describe('Pivot Settings', () => {
   addPageAnnotationBeforeEach(PAGES.VISUALIZATIONS.COMMON.PIVOT_SETTING);
 
-  for (const slot of ['Keys', 'Groups']) {
+  for (const slot of ['keys', 'groups']) {
     test(`copies a field into ${slot} only once and allows removing it`, async () => {
       const { pivotSetting: panel, barChartMode, settingTrigger } = visualizationPage;
-      const available = visualizationPage.fields(panel, 'Available Fields');
+      const available = visualizationPage.fields(panel, 'available-fields');
       const assigned = panel.getByTestId(slot).getByText('cost', { exact: true });
 
       await test.step('Given the three original columns in Available Fields', async () => {
@@ -86,7 +86,7 @@ test.describe('Pivot Settings', () => {
       });
 
       await test.step('Then dragging back is rejected but the remove control clears the assignment', async () => {
-        await visualizationPage.dragField(panel, 'cost', 'Available Fields', slot);
+        await visualizationPage.dragField(panel, 'cost', 'available-fields', slot);
         await expect(available).toHaveText(['city', 'sales', 'cost']);
         await expect(assigned).toBeVisible();
         await visualizationPage.removeField(panel, slot, 'cost');
@@ -98,7 +98,7 @@ test.describe('Pivot Settings', () => {
 
   test('allows duplicate values and removes individual assignments', async () => {
     const { pivotSetting: panel, barChartMode, settingTrigger } = visualizationPage;
-    const values = visualizationPage.fields(panel, 'Values');
+    const values = visualizationPage.fields(panel, 'values');
 
     await test.step('Given sales as the initial value', async () => {
       await visualizationPage.selectChartMode(barChartMode);
@@ -107,21 +107,21 @@ test.describe('Pivot Settings', () => {
     });
 
     await test.step('When adding and removing cost, sales stays assigned', async () => {
-      await visualizationPage.dragField(panel, 'cost', 'Values');
+      await visualizationPage.dragField(panel, 'cost', 'values');
       await expect(values.filter({ hasText: 'cost' })).toHaveCount(1);
-      await visualizationPage.removeField(panel, 'Values', 'cost');
+      await visualizationPage.removeField(panel, 'values', 'cost');
       await expect(values).toHaveText(['sales SUM']);
     });
 
     await test.step('Then adding sales again keeps two sales values', async () => {
-      await visualizationPage.dragField(panel, 'sales', 'Values');
+      await visualizationPage.dragField(panel, 'sales', 'values');
       await expect(values).toHaveText(['sales SUM', 'sales SUM']);
     });
   });
 
   test('saves the selected aggregation for a bar-chart value', async ({ page }) => {
     const { barChartMode, pivotSetting, settingTrigger } = visualizationPage;
-    const values = visualizationPage.fields(pivotSetting, 'Values');
+    const values = visualizationPage.fields(pivotSetting, 'values');
 
     await test.step('Given a bar chart with sales aggregated by sum', async () => {
       await visualizationPage.selectChartMode(barChartMode);
@@ -165,17 +165,17 @@ test.describe('Scatter Settings', () => {
       await visualizationPage.selectChartMode(scatterChartMode);
       await settingTrigger.click();
       await expect(panel.getByText('Available Fields', { exact: true })).toBeVisible();
-      await expect(visualizationPage.fields(panel, 'Available Fields')).toHaveText(['city', 'sales', 'cost']);
-      await expect(visualizationPage.fields(panel, 'XAxis')).toHaveText(['city']);
-      await expect(visualizationPage.fields(panel, 'YAxis')).toHaveText(['sales']);
-      await expect(visualizationPage.fields(panel, 'Group')).toHaveCount(0);
-      await expect(visualizationPage.fields(panel, 'Size')).toHaveCount(0);
+      await expect(visualizationPage.fields(panel, 'available-fields')).toHaveText(['city', 'sales', 'cost']);
+      await expect(visualizationPage.fields(panel, 'x-axis')).toHaveText(['city']);
+      await expect(visualizationPage.fields(panel, 'y-axis')).toHaveText(['sales']);
+      await expect(visualizationPage.fields(panel, 'group')).toHaveCount(0);
+      await expect(visualizationPage.fields(panel, 'size')).toHaveCount(0);
     });
   });
 
   for (const [axis, defaultField] of [
-    ['XAxis', 'city'],
-    ['YAxis', 'sales']
+    ['x-axis', 'city'],
+    ['y-axis', 'sales']
   ]) {
     test(`removing the replacement from ${axis} restores ${defaultField}`, async () => {
       const panel = visualizationPage.scatterSetting;
@@ -195,8 +195,8 @@ test.describe('Scatter Settings', () => {
   }
 
   for (const [slot, initial] of [
-    ['Group', 'city'],
-    ['Size', 'sales']
+    ['group', 'city'],
+    ['size', 'sales']
   ]) {
     test(`removing the replacement from ${slot} leaves the slot empty`, async () => {
       const panel = visualizationPage.scatterSetting;
@@ -219,25 +219,29 @@ test.describe('Scatter Settings', () => {
 
   test('replaces and saves the assigned Y-axis field', async ({ page }) => {
     const { scatterChartMode, scatterSetting } = visualizationPage;
-    const yAxis = visualizationPage.fields(scatterSetting, 'YAxis');
+    const yAxis = visualizationPage.fields(scatterSetting, 'y-axis');
 
-    await test.step('When dragging cost from Available Fields to YAxis', async () => {
-      await visualizationPage.dragField(scatterSetting, 'cost', 'YAxis');
+    await test.step('When dragging cost from Available Fields to the Y axis', async () => {
+      await visualizationPage.dragField(scatterSetting, 'cost', 'y-axis');
     });
 
-    await test.step('Then cost replaces sales in the panel and the persisted chart config', async () => {
+    await test.step('Then cost is visible and saved before closing the panel', async () => {
       await expect(yAxis).toHaveText(['cost']);
-      // Reloading an open panel leaves it hidden and the first click closes it.
-      // TODO(ZEPPELIN-6799): Remove this workaround and verify the panel stays open after reload.
-      await visualizationPage.settingTrigger.click();
-      await expect(scatterSetting).toBeHidden();
       await expect
         .poll(() => readSavedGraph(page))
         .toMatchObject({
           mode: 'scatterChart',
-          optionOpen: false,
+          optionOpen: true,
           setting: { scatterChart: { yAxis: { name: 'cost', index: 2 } } }
         });
+    });
+
+    await test.step('When closing the panel before reloading', async () => {
+      // Reloading an open panel leaves it hidden and the first click closes it.
+      // TODO(ZEPPELIN-6799): Remove this workaround and verify the panel stays open after reload.
+      await visualizationPage.settingTrigger.click();
+      await expect(scatterSetting).toBeHidden();
+      await expect.poll(() => readSavedGraph(page)).toMatchObject({ optionOpen: false });
     });
 
     await test.step('Then the reloaded scatter chart still uses cost on the Y axis', async () => {

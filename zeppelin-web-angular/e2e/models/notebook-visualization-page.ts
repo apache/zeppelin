@@ -124,7 +124,7 @@ export class NotebookVisualizationPage extends BasePage {
     return this.settingFieldTags(panel.getByTestId(slot));
   }
 
-  async dragField(panel: Locator, name: string, target: string, source = 'Available Fields'): Promise<void> {
+  async dragField(panel: Locator, name: string, target: string, source = 'available-fields'): Promise<void> {
     const field = panel.getByTestId(source).getByText(name, { exact: true });
     const destination = panel.getByTestId(target);
     // CDK needs a second pointer move after crossing its drag threshold.
