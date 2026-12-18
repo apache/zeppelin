@@ -19,12 +19,14 @@ package org.apache.zeppelin.interpreter;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
+import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
 import org.eclipse.aether.RepositoryException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -33,8 +35,18 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 
 class ManagedInterpreterGroupTest {
@@ -95,6 +107,41 @@ class ManagedInterpreterGroupTest {
     // close InterpreterGroup
     interpreterGroup.close();
     assertEquals(0, interpreterGroup.getSessionNum());
+    assertTrue(interpreterGroup.isCloseCompleted());
+    assertThrows(IllegalStateException.class,
+        () -> interpreterGroup.getOrCreateSession("user1", "session_3"));
+    assertThrows(IOException.class,
+        () -> interpreterGroup.getOrCreateInterpreterProcess("user1", new Properties()));
+  }
+
+  @Test
+  void closeRetriesProcessCleanupAfterTheLastSessionWasAlreadyRemoved() throws Exception {
+    ExecutionContext context = new ExecutionContext("user1", "note_1", "test");
+    context.setInterpreterGroupId("group_1");
+    ManagedInterpreterGroup group = interpreterSetting.getOrCreateInterpreterGroup(context);
+    group.sessions.put("session_1", new ArrayList<>());
+    RemoteInterpreterProcess process = mock(RemoteInterpreterProcess.class);
+    doThrow(new IllegalStateException("Temporary stop failure"))
+        .doNothing()
+        .when(process).stop();
+    setRemoteInterpreterProcess(group, process);
+
+    assertThrows(IllegalStateException.class, group::close);
+    assertEquals(0, group.getSessionNum());
+    assertFalse(group.isCloseCompleted());
+    assertSame(process, group.getRemoteInterpreterProcess());
+
+    ManagedInterpreterGroup replacement =
+        interpreterSetting.getOrCreateInterpreterGroup(context);
+    assertNotSame(group, replacement);
+
+    group.close();
+
+    verify(process, times(2)).stop();
+    assertNull(group.getRemoteInterpreterProcess());
+    assertTrue(group.isCloseCompleted());
+    assertSame(replacement, interpreterSetting.getOrCreateInterpreterGroup(context));
+    assertFalse(replacement.isCloseCompleted());
   }
 
   @Test
@@ -197,5 +244,12 @@ class ManagedInterpreterGroupTest {
     public int getProgress(InterpreterContext context) {
       return 0;
     }
+  }
+
+  private static void setRemoteInterpreterProcess(
+      ManagedInterpreterGroup group, RemoteInterpreterProcess process) throws Exception {
+    Field field = ManagedInterpreterGroup.class.getDeclaredField("remoteInterpreterProcess");
+    field.setAccessible(true);
+    field.set(group, process);
   }
 }
