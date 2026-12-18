@@ -84,7 +84,9 @@ public class InterpreterInfoSaving implements JsonSerializable {
       }
     }
     LOGGER.info("Save Interpreter Settings to {}", file);
-    IOUtils.write(this.toJson(), new FileOutputStream(file.toFile()), StandardCharsets.UTF_8);
+    try (FileOutputStream out = new FileOutputStream(file.toFile())) {
+      IOUtils.write(this.toJson(), out, StandardCharsets.UTF_8);
+    }
   }
 
   @Override
@@ -111,3 +113,4 @@ public class InterpreterInfoSaving implements JsonSerializable {
 
   // kept for backward compatibility: no custom serializers are needed currently
 }
+
