@@ -48,11 +48,15 @@ export class PieChartVisualizationComponent extends G2VisualizationComponentBase
     this.pivotSettingComponent.init();
   }
 
-  setScale(_chart: G2.Chart) {
-    // Noop
+  setScale(chart: G2.Chart) {
+    // G2 deduplicates inferred categories in a plain object, losing names such as "constructor".
+    const rows: ReadonlyArray<{ __key__: string }> = this.visualization.transformed.rows;
+    const categories = new Set(rows.map(row => row.__key__));
+    chart.scale('__key__', { type: 'cat', values: [...categories] });
   }
 
   renderBefore(_config: GraphConfig, chart: G2.Chart) {
+    this.setScale(chart);
     chart.tooltip({
       showTitle: false
     });
