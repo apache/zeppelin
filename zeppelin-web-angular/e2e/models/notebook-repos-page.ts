@@ -86,6 +86,8 @@ export class NotebookReposPage extends BasePage {
 
 export const getNotebookRepoSettingRows = (root: Locator): Locator => root.locator('tbody tr:has(td:nth-child(2))');
 
+const SETTING_DROPDOWN = '.ant-select, .zeppelin-react-select';
+
 export class NotebookRepoItemPage extends BasePage {
   readonly repositoryCard: Locator;
   readonly repositoryName: Locator;
@@ -115,12 +117,12 @@ export class NotebookRepoItemPage extends BasePage {
   settingInput(name: string): Locator {
     // A select can contain its own search textbox. It must not satisfy an INPUT setting.
     return this.settingRow(name)
-      .filter({ hasNot: this.page.locator('.ant-select') })
+      .filter({ hasNot: this.page.locator(SETTING_DROPDOWN) })
       .getByRole('textbox');
   }
 
   settingDropdown(name: string): Locator {
-    return this.settingRow(name).locator('.ant-select');
+    return this.settingRow(name).locator(SETTING_DROPDOWN);
   }
 
   async clickEdit(): Promise<void> {

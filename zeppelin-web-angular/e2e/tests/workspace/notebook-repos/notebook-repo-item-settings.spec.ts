@@ -54,19 +54,6 @@ for (const branch of NOTEBOOK_REPOS_BRANCHES) {
       });
     });
 
-    test('should show dropdown controls for DROPDOWN type settings in edit mode', async () => {
-      const dropdowns = repo.settings.filter(setting => setting.type === 'DROPDOWN');
-      test.skip(dropdowns.length === 0, 'The first configured repository has no DROPDOWN settings');
-
-      await test.step('When Edit is clicked', () => repoItemPage.clickEdit());
-
-      await test.step('Then each DROPDOWN setting shows a selector', async () => {
-        for (const setting of dropdowns) {
-          await expect(repoItemPage.settingDropdown(setting.name)).toBeVisible();
-        }
-      });
-    });
-
     test('should update input value in edit mode', async () => {
       expect(inputs.length).toBeGreaterThan(0);
       const input = repoItemPage.settingInput(inputs[0]);
@@ -96,6 +83,35 @@ for (const branch of NOTEBOOK_REPOS_BRANCHES) {
 
         await expect(nameCell).toHaveText(/\S/);
         await expect(valueCell).toHaveText(/\S/);
+      });
+    });
+  });
+
+  test.describe(`Notebook Repository Item - Dropdown (${branch.label})`, () => {
+    addPageAnnotationBeforeEach(PAGES.WORKSPACE.NOTEBOOK_REPOS_ITEM);
+
+    test('shows a selector for a DROPDOWN setting in edit mode', async ({ page }) => {
+      const setting = { name: 'Storage type', type: 'DROPDOWN', value: ['Local', 'Remote'], selected: 'Local' };
+
+      const repoItemPage = await test.step('Given a repository with a DROPDOWN setting', async () => {
+        await page.goto('/#/');
+        await waitForZeppelinReady(page);
+        await page.route('**/api/notebook-repositories', async route => {
+          const response = await route.fetch();
+          const json = await response.json();
+          const [repo]: NotebookRepo[] = json.body;
+          repo.settings.push(setting);
+          await route.fulfill({ response, json });
+        });
+
+        const [repo] = await new NotebookReposPage(page).navigateWithSettings(branch);
+        return new NotebookRepoItemPage(page, repo.name);
+      });
+
+      await test.step('When Edit is clicked', () => repoItemPage.clickEdit());
+
+      await test.step('Then the DROPDOWN setting shows a selector', async () => {
+        await expect(repoItemPage.settingDropdown(setting.name)).toBeVisible();
       });
     });
   });
