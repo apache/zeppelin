@@ -14,8 +14,8 @@ import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, OnIni
 import { ActivatedRoute } from '@angular/router';
 import { NotebookSearchResultItem } from '@zeppelin/interfaces';
 import { NotebookService } from '@zeppelin/services';
-import { Subject } from 'rxjs';
-import { filter, map, switchMap, takeUntil, tap } from 'rxjs/operators';
+import { of, Subject } from 'rxjs';
+import { catchError, filter, map, switchMap, takeUntil, tap } from 'rxjs/operators';
 
 @Component({
   selector: 'zeppelin-notebook-search',
@@ -27,22 +27,25 @@ import { filter, map, switchMap, takeUntil, tap } from 'rxjs/operators';
 export class NotebookSearchComponent implements OnInit, OnDestroy {
   private destroy$ = new Subject<void>();
   private searchAction$ = this.router.params.pipe(
-    takeUntil(this.destroy$),
     map(params => params.queryStr),
     filter(queryStr => typeof queryStr === 'string' && !!queryStr.trim()),
     tap(queryStr => {
       this.searching = true;
+      this.searchFailed = false;
       this.searchTerm = queryStr;
+      this.cdr.markForCheck();
     }),
-    switchMap(queryStr => this.notebookService.search(queryStr))
+    switchMap(queryStr => this.notebookService.search(queryStr).pipe(catchError(() => of(null)))),
+    takeUntil(this.destroy$)
   );
 
   results: NotebookSearchResultItem[] = [];
   searching = false;
+  searchFailed = false;
   searchTerm = '';
 
   get hasNoResults(): boolean {
-    return !this.searching && this.results.length === 0 && this.searchTerm.length > 0;
+    return !this.searching && !this.searchFailed && this.results.length === 0 && this.searchTerm.length > 0;
   }
 
   constructor(
@@ -53,7 +56,8 @@ export class NotebookSearchComponent implements OnInit, OnDestroy {
 
   ngOnInit() {
     this.searchAction$.subscribe(results => {
-      this.results = results;
+      this.searchFailed = results === null;
+      this.results = results ?? [];
       this.searching = false;
       this.cdr.markForCheck();
     });
