@@ -23,8 +23,8 @@ export class FolderRenamePageUtil {
   async openContextMenuOnHoverAndVerifyOptions(folderName: string): Promise<void> {
     await this.folderRenamePage.hoverOverFolder(folderName);
     const folderNode = this.getFolderNode(folderName);
-    await expect(folderNode.locator('.folder .operation a[nz-tooltip][nztooltiptitle="Rename folder"]')).toHaveCount(1);
-    await expect(folderNode.locator('.folder .operation a[nztooltiptitle*="Move folder to Trash"]')).toBeVisible();
+    await expect(folderNode.getByRole('button', { name: 'Rename folder', exact: true })).toHaveCount(1);
+    await expect(folderNode.getByRole('button', { name: 'Move folder to Trash', exact: true })).toBeVisible();
   }
 
   private getFolderNode(folderName: string) {

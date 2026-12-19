@@ -43,27 +43,26 @@ test.describe('Home Page Note Operations', () => {
 
     // Force a note list refresh so the newly created note is guaranteed to appear
     await homePage.clickRefreshNotes();
-    await expect(page.locator('.node .file').filter({ hasText: testNoteName })).toBeVisible({ timeout: 15000 });
+    await expect(homePage.noteRow(testNoteName)).toBeVisible({ timeout: 15000 });
   });
 
   test.describe('Given note operations are available', () => {
-    test('When hovering over note Then should show rename, clear, and delete action buttons', async ({ page }) => {
-      const testNote = page.locator('.node .file').filter({ hasText: testNoteName });
+    test('When hovering over note Then should show rename, clear, and delete action buttons', async () => {
+      const testNote = homePage.noteRow(testNoteName);
       await testNote.hover();
 
       // Scoped to testNote: CSS .node:hover reveals .operation icons only for the hovered node
-      await expect(testNote.locator('.operation a[nztooltiptitle="Rename note"]')).toBeVisible();
-      await expect(testNote.locator('.operation a[nztooltiptitle="Clear output"]')).toBeVisible();
-      await expect(testNote.locator('.operation a[nztooltiptitle="Move note to Trash"]')).toBeVisible();
+      await expect(testNote.getByRole('button', { name: 'Rename note', exact: true })).toBeVisible();
+      await expect(testNote.getByRole('button', { name: 'Clear output', exact: true })).toBeVisible();
+      await expect(testNote.getByRole('button', { name: 'Move note to Trash', exact: true })).toBeVisible();
     });
 
     test('When hovering over note actions Then should show tooltip descriptions', async ({ page }) => {
-      const testNote = page.locator('.node .file').filter({ hasText: testNoteName });
+      const testNote = homePage.noteRow(testNoteName);
       await testNote.hover();
-      // Wait for the buttons to become visible — CSS .node:hover makes <i> display:inline-block
-      const renameBtn = testNote.locator('.operation a[nztooltiptitle="Rename note"]');
-      const clearBtn = testNote.locator('.operation a[nztooltiptitle="Clear output"]');
-      const trashBtn = testNote.locator('.operation a[nztooltiptitle="Move note to Trash"]');
+      const renameBtn = testNote.getByRole('button', { name: 'Rename note', exact: true });
+      const clearBtn = testNote.getByRole('button', { name: 'Clear output', exact: true });
+      const trashBtn = testNote.getByRole('button', { name: 'Move note to Trash', exact: true });
       await renameBtn.waitFor({ state: 'visible' });
 
       // dispatchEvent mouseenter — justified: nz-tooltip listens to mouseenter; direct hover() on a child
@@ -83,14 +82,31 @@ test.describe('Home Page Note Operations', () => {
   });
 
   test.describe('Given rename note functionality', () => {
+    test('opens Rename from the keyboard without hovering', async ({ page }) => {
+      const link = page.getByRole('link', { name: testNoteName, exact: true });
+      await test.step('Given a note link has keyboard focus', async () => {
+        await link.focus();
+        await expect(link).toBeFocused();
+      });
+      await test.step('When the user tabs to Rename and presses Enter', async () => {
+        await page.keyboard.press('Tab');
+        const rename = homePage.noteRow(testNoteName).getByRole('button', { name: 'Rename note', exact: true });
+        await expect(rename).toBeFocused();
+        await rename.press('Enter');
+      });
+      await test.step('Then the rename dialog receives focus', async () => {
+        await expect(homePage.renameNoteInput).toBeFocused();
+      });
+    });
+
     test('When rename button is clicked Then should open rename dialog', async ({ page }) => {
-      const testNote = page.locator('.node .file').filter({ hasText: testNoteName });
+      const testNote = homePage.noteRow(testNoteName);
       // WebSocket note updates re-render the list and can detach a hovered row mid-interaction.
       // Re-confirm the row and re-hover right before revealing the action.
       await expect(testNote).toBeVisible({ timeout: 15000 });
       await testNote.hover();
 
-      const renameButton = testNote.locator('.operation a[nztooltiptitle="Rename note"]');
+      const renameButton = testNote.getByRole('button', { name: 'Rename note', exact: true });
       await expect(renameButton).toBeVisible();
       await testNote.hover();
       await renameButton.click();
@@ -105,10 +121,10 @@ test.describe('Home Page Note Operations', () => {
 
   test.describe('Given clear output functionality', () => {
     test('When clear output button is clicked Then should show and dismiss confirmation dialog', async ({ page }) => {
-      const testNote = page.locator('.node .file').filter({ hasText: testNoteName });
+      const testNote = homePage.noteRow(testNoteName);
       await testNote.hover();
 
-      const clearButton = testNote.locator('.operation a[nztooltiptitle="Clear output"]');
+      const clearButton = testNote.getByRole('button', { name: 'Clear output', exact: true });
       await expect(clearButton).toBeVisible();
       await clearButton.click();
 
@@ -122,10 +138,10 @@ test.describe('Home Page Note Operations', () => {
 
   test.describe('Given move to trash functionality', () => {
     test('When move to trash is confirmed Then should move note to trash folder', async ({ page }) => {
-      const testNote = page.locator('.node .file').filter({ hasText: testNoteName });
+      const testNote = homePage.noteRow(testNoteName);
       await testNote.hover();
 
-      const deleteButton = testNote.locator('.operation a[nztooltiptitle="Move note to Trash"]');
+      const deleteButton = testNote.getByRole('button', { name: 'Move note to Trash', exact: true });
       await expect(deleteButton).toBeVisible();
       await deleteButton.click();
 
@@ -194,11 +210,11 @@ test.describe('Home Page Note Operations', () => {
   test.describe('Given trash folder operations', () => {
     test.beforeEach(async ({ page }) => {
       // Move the test note to trash to put the trash folder into a known state
-      const testNote = page.locator('.node .file').filter({ hasText: testNoteName });
+      const testNote = homePage.noteRow(testNoteName);
       await testNote.hover();
       await testNote.locator('.operation').waitFor({ state: 'visible' });
 
-      const deleteButton = testNote.locator('.operation a[nztooltiptitle="Move note to Trash"]');
+      const deleteButton = testNote.getByRole('button', { name: 'Move note to Trash', exact: true });
       await deleteButton.click();
 
       await expect(page.locator('text=This note will be moved to trash.')).toBeVisible();
@@ -212,8 +228,8 @@ test.describe('Home Page Note Operations', () => {
       await trashFolder.locator('.operation').waitFor({ state: 'visible' });
 
       // Scoped to trashFolder: same CSS hover rule applies to .node:hover for folder nodes
-      await expect(trashFolder.locator('.operation a[nztooltiptitle*="Restore all"]')).toBeVisible();
-      await expect(trashFolder.locator('.operation a[nztooltiptitle*="Empty all"]')).toBeVisible();
+      await expect(trashFolder.getByRole('button', { name: 'Restore all', exact: true })).toBeVisible();
+      await expect(trashFolder.getByRole('button', { name: 'Empty all', exact: true })).toBeVisible();
     });
 
     test('When restore all is clicked Then should show confirmation dialog', async ({ page }) => {
@@ -221,7 +237,7 @@ test.describe('Home Page Note Operations', () => {
       await trashFolder.hover();
       await trashFolder.locator('.operation').waitFor({ state: 'visible' });
 
-      const restoreButton = trashFolder.locator('.operation a[nztooltiptitle*="Restore all"]');
+      const restoreButton = trashFolder.getByRole('button', { name: 'Restore all', exact: true });
       await expect(restoreButton).toBeVisible();
       // JUSTIFIED: hovering restoreButton directly can briefly exit .folder:hover and hide it
       await restoreButton.click({ force: true });
@@ -233,9 +249,9 @@ test.describe('Home Page Note Operations', () => {
 
     test('When empty trash is clicked Then should show permanent deletion warning', async ({ page }) => {
       const trashFolder = page.locator('.node .folder').filter({ hasText: 'Trash' });
-      const emptyButton = trashFolder.locator('.operation a[nztooltiptitle*="Empty all"]');
+      const emptyButton = trashFolder.getByRole('button', { name: 'Empty all', exact: true });
 
-      // The anchor collapses to zero size when the row loses hover, so reveal and click must be one step.
+      // The actions collapse when the row loses hover, so reveal and click must be one step.
       await expect(async () => {
         await trashFolder.hover();
         await emptyButton.click({ timeout: 5000 });

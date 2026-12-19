@@ -76,10 +76,16 @@ export class HomePage extends BasePage {
     };
 
     this.nodeList = {
-      createNewNoteLink: page.locator('zeppelin-node-list a').filter({ hasText: 'Create new Note' }),
-      importNoteLink: page.locator('zeppelin-node-list a').filter({ hasText: 'Import Note' }),
+      createNewNoteLink: this.zeppelinNodeList.getByRole('button', { name: 'Create new Note', exact: true }),
+      importNoteLink: this.zeppelinNodeList.getByRole('button', { name: 'Import Note', exact: true }),
       filterInput: page.locator('zeppelin-node-list input[placeholder*="Filter"]')
     };
+  }
+
+  noteRow(name: string): Locator {
+    return this.zeppelinNodeList
+      .locator('.node .file')
+      .filter({ has: this.page.getByRole('link', { name, exact: true }) });
   }
 
   async navigateToHome(): Promise<void> {
