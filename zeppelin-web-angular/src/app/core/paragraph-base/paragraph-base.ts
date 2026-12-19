@@ -69,6 +69,7 @@ export abstract class ParagraphBase extends MessageListenersManager {
     { sequence: number; originalText?: string; checked: boolean; ownPatches: SentPatch[] }
   >();
   private paragraphSaveSequence = 0;
+  private pendingRunId?: string;
   // Recovery requests are tracked apart from saves: a save acknowledges text this client sent,
   // while a recovery answer carries text it has not seen and must not discard edits made since.
   private readonly pendingParagraphFetches = new Map<string, { ownPatches: SentPatch[] }>();
@@ -94,12 +95,17 @@ export abstract class ParagraphBase extends MessageListenersManager {
     }
   }
 
-  @MessageListener(OP.PARAGRAPH_STATUS)
-  onParagraphStatus(data: MessageReceiveDataTypeMap[OP.PARAGRAPH_STATUS]) {
-    if (data.id === this.paragraph?.id) {
-      this.paragraph.status = data.status;
-      this.cdr.markForCheck();
+  @MessageEnvelopeListener(OP.PARAGRAPH_STATUS)
+  onParagraphStatus({ data, msgId }: WebSocketMessage<MessageReceiveDataTypeMap, OP.PARAGRAPH_STATUS>) {
+    if (!data || data.id !== this.paragraph?.id || (data.noteId && data.noteId !== this.currentNoteId)) {
+      return;
     }
+    if (data.status === 'ERROR' && msgId !== this.pendingRunId) {
+      return;
+    }
+    this.pendingRunId = data.status === 'PENDING' ? msgId : undefined;
+    this.paragraph.status = data.status;
+    this.cdr.markForCheck();
   }
 
   @MessageListener(OP.NOTE_RUNNING_STATUS)
@@ -536,7 +542,8 @@ export abstract class ParagraphBase extends MessageListenersManager {
       this.paragraph.title,
       paragraphText,
       this.paragraph.config,
-      this.paragraph.settings.params
+      this.paragraph.settings.params,
+      this.currentNoteId ?? undefined
     );
   }
 

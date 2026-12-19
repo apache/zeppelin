@@ -1,0 +1,266 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.zeppelin.socket;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anySet;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import jakarta.websocket.RemoteEndpoint;
+import jakarta.websocket.SendHandler;
+import jakarta.websocket.Session;
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import org.apache.zeppelin.common.Message;
+import org.apache.zeppelin.common.Message.OP;
+import org.apache.zeppelin.conf.ZeppelinConfiguration;
+import org.apache.zeppelin.interpreter.InterpreterFactory;
+import org.apache.zeppelin.interpreter.InterpreterSettingManager;
+import org.apache.zeppelin.notebook.AuthorizationService;
+import org.apache.zeppelin.notebook.Note;
+import org.apache.zeppelin.notebook.Notebook;
+import org.apache.zeppelin.notebook.Paragraph;
+import org.apache.zeppelin.service.NotebookService;
+import org.awaitility.Awaitility;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
+
+class NotebookServerReconnectTest {
+  private final NotebookServer server = new NotebookServer();
+  private final NotebookSocket socket = mock(NotebookSocket.class);
+  private final ConnectionManager connections = mock(ConnectionManager.class);
+  private final AuthorizationService permissions = mock(AuthorizationService.class);
+  private Note note;
+
+  @BeforeEach
+  void setUp() throws Exception {
+    ZeppelinConfiguration conf = mock(ZeppelinConfiguration.class);
+    when(conf.isAnonymousAllowed()).thenReturn(true);
+    Notebook notebook = mock(Notebook.class);
+    when(notebook.getConf()).thenReturn(conf);
+    when(conf.getString(ZeppelinConfiguration.ConfVars.ZEPPELIN_NOTEBOOK_HOMESCREEN)).thenReturn("n");
+    when(notebook.processNote(eq("n"), any())).thenAnswer(call ->
+        call.<Notebook.NoteProcessor<?>>getArgument(1).process(note));
+    note = spy(new Note("/queued", "md", mock(InterpreterFactory.class), mock(InterpreterSettingManager.class),
+        null, null, List.of(), conf, null));
+    doReturn(List.of()).when(note).getBindedInterpreterSettings(any());
+    note.setId("n");
+    NotebookService service = new NotebookService(notebook, permissions, conf, null);
+    server.setZeppelinConfiguration(conf);
+    server.setNotebook(() -> notebook);
+    server.setNotebookService(() -> service);
+    server.setConnectionManager(connections);
+  }
+
+  @Test
+  void runsOnceAndRemovesOnlyTheRequestedParagraphBeforeGetNote() {
+    when(permissions.isRunner(eq("n"), anySet())).thenReturn(true);
+    when(permissions.isWriter(eq("n"), anySet())).thenReturn(true);
+    Paragraph run = mock(Paragraph.class);
+    when(run.getId()).thenReturn("run");
+    when(run.getNote()).thenReturn(note);
+    when(run.isEnabled()).thenReturn(true);
+    when(run.execute(null, false)).thenReturn(true);
+    note.getParagraphs().add(run);
+    note.getParagraphs().add(new Paragraph("remove", note, null));
+
+    server.onMessage(socket, new Message(OP.RUN_PARAGRAPH).put("noteId", "n")
+        .put("id", "run").put("paragraph", "%md hello").toJson());
+    server.onMessage(socket, new Message(OP.PARAGRAPH_REMOVE).put("noteId", "n")
+        .put("id", "remove").toJson());
+
+    verify(run).setText("%md hello");
+    verify(run).execute(null, false);
+    assertEquals(List.of(run), note.getParagraphs());
+    ArgumentCaptor<Message> event = ArgumentCaptor.forClass(Message.class);
+    verify(connections).broadcast(eq("n"), event.capture());
+    assertEquals(OP.PARAGRAPH_REMOVED, event.getValue().op);
+    assertEquals("remove", event.getValue().get("id"));
+  }
+
+  @Test
+  void queuedCommitsKeepTheirTargetAndOrderAcrossNoteChanges() {
+    when(connections.getAssociatedNoteId(socket)).thenReturn("other");
+    when(permissions.isWriter(eq("n"), anySet())).thenReturn(true);
+    Paragraph paragraph = new Paragraph("p", note, null);
+    note.getParagraphs().add(paragraph);
+
+    for (String text : List.of("first", "second")) {
+      server.onMessage(socket, new Message(OP.COMMIT_PARAGRAPH).put("noteId", "n")
+          .put("id", "p").put("paragraph", text)
+          .put("config", Map.of()).put("params", Map.of()).toJson());
+      assertEquals(text, paragraph.getText());
+    }
+  }
+
+  @Test
+  void failedSubmissionClearsPendingWithoutReportingSuccess() throws Exception {
+    when(permissions.isRunner(eq("n"), anySet())).thenReturn(true);
+    Paragraph paragraph = mock(Paragraph.class);
+    when(paragraph.getId()).thenReturn("p");
+    when(paragraph.getNote()).thenReturn(note);
+    when(paragraph.execute(null, false)).thenReturn(false);
+    note.getParagraphs().add(paragraph);
+
+    server.onMessage(socket, new Message(OP.RUN_PARAGRAPH).withMsgId("failed")
+        .put("noteId", "n").put("id", "p").put("paragraph", "%missing").toJson());
+
+    verify(paragraph).execute(null, false);
+    ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
+    verify(socket).send(sent.capture());
+    Message status = server.deserializeMessage(sent.getValue());
+    assertEquals(OP.PARAGRAPH_STATUS, status.op);
+    assertEquals("failed", status.msgId);
+    assertEquals("ERROR", status.get("status"));
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = OP.class, names = {"GET_NOTE", "RELOAD_NOTE", "GET_HOME_NOTE"})
+  void terminalUpdateCannotOvertakePendingNoteSnapshot(OP op) throws Exception {
+    Notebook notebook = server.getNotebook();
+    when(notebook.processNote(eq("n"), eq(op == OP.RELOAD_NOTE), any())).thenAnswer(call ->
+        call.<Notebook.NoteProcessor<?>>getArgument(2).process(note));
+    when(permissions.isReader(eq("n"), anySet())).thenReturn(true);
+    Session session = mock(Session.class);
+    RemoteEndpoint.Async remote = mock(RemoteEndpoint.Async.class);
+    when(session.getAsyncRemote()).thenReturn(remote);
+    NotebookSocket client = new NotebookSocket(session, Map.of());
+    List<String> frames = new CopyOnWriteArrayList<>();
+    doAnswer(call -> frames.add(call.getArgument(0))).when(remote)
+        .sendText(any(String.class), any(SendHandler.class));
+
+    NotebookServer reader = spy(server);
+    Thread completion = new Thread(() -> {
+      try {
+        client.send("FINISHED");
+      } catch (IOException e) {
+        throw new AssertionError(e);
+      }
+    });
+    doAnswer(call -> {
+      // The snapshot has captured PENDING. Finish the job before the read can enqueue its reply.
+      completion.start();
+      Awaitility.await().until(() ->
+          completion.getState() == Thread.State.BLOCKED || !completion.isAlive());
+      return "PENDING";
+    }).when(reader).serializeMessage(argThat(m -> m.op == OP.NOTE));
+
+    reader.onMessage(client, new Message(op).put("id", "n").toJson());
+    completion.join(5000);
+    assertEquals(List.of("PENDING", "FINISHED"), frames);
+  }
+
+  @Test
+  void copyWithoutNoteIdPopulatesTheInsertedParagraph() throws Exception {
+    when(connections.getAssociatedNoteId(socket)).thenReturn("n");
+    when(permissions.isWriter(eq("n"), anySet())).thenReturn(true);
+    Paragraph original = new Paragraph("source", note, null);
+    original.setText("%md original");
+    note.getParagraphs().add(original);
+
+    server.onMessage(socket, new Message(OP.COPY_PARAGRAPH).put("index", 1)
+        .put("paragraph", "%md edited").put("title", "Copy")
+        .put("config", Map.of()).put("params", Map.of()).toJson());
+
+    assertEquals(2, note.getParagraphs().size());
+    assertEquals("%md original", original.getText());
+    assertEquals("%md edited", note.getParagraph(1).getText());
+    assertEquals("Copy", note.getParagraph(1).getTitle());
+    verify(socket, never()).send(any(String.class));
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = OP.class, names = {"INSERT_PARAGRAPH", "COPY_PARAGRAPH"})
+  void insertChecksTheRunningStateOfTheAssociatedNote(OP op) {
+    when(connections.getAssociatedNoteId(socket)).thenReturn("n");
+    when(permissions.isWriter(eq("n"), anySet())).thenReturn(true);
+    doReturn(true).when(note).isRunning();
+
+    server.onMessage(socket, new Message(op).put("index", 0).put("noteId", "other").toJson());
+
+    verify(note).isRunning();
+    verify(permissions, never()).isWriter(any(), anySet());
+    assertEquals(0, note.getParagraphs().size());
+  }
+
+  @Test
+  void deniedCopyStopsAfterTheInsertPermissionCheck() throws Exception {
+    when(connections.getAssociatedNoteId(socket)).thenReturn("n");
+
+    server.onMessage(socket, new Message(OP.COPY_PARAGRAPH).put("index", 0)
+        .put("paragraph", "%md denied").toJson());
+
+    assertEquals(0, note.getParagraphs().size());
+    ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
+    verify(socket).send(sent.capture());
+    assertEquals(OP.AUTH_INFO, server.deserializeMessage(sent.getValue()).op);
+  }
+
+  @Test
+  void legacyDeleteUsesTheAssociatedNote() {
+    when(connections.getAssociatedNoteId(socket)).thenReturn("n");
+    when(permissions.isWriter(eq("n"), anySet())).thenReturn(true);
+    note.getParagraphs().add(new Paragraph("p", note, null));
+
+    server.onMessage(socket, new Message(OP.PARAGRAPH_REMOVE).put("id", "p").toJson());
+
+    assertEquals(List.of(), note.getParagraphs());
+  }
+
+  @Test
+  void missingTargetReportsAnErrorInsteadOfSilentlyDroppingTheRun() throws Exception {
+    server.onMessage(socket, new Message(OP.RUN_PARAGRAPH).put("id", "p").toJson());
+
+    ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
+    verify(socket, times(2)).send(sent.capture());
+    Message status = server.deserializeMessage(sent.getAllValues().get(0));
+    assertEquals(OP.PARAGRAPH_STATUS, status.op);
+    assertEquals("ERROR", status.get("status"));
+    assertEquals(OP.ERROR_INFO, server.deserializeMessage(sent.getValue()).op);
+  }
+
+  @Test
+  void rejectedRunReportsFailureAndClearsPendingOnTheRequestingSocket() throws Exception {
+    server.onMessage(socket, new Message(OP.RUN_PARAGRAPH).withMsgId("request")
+        .put("noteId", "n").put("id", "p").toJson());
+
+    ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
+    verify(socket, times(2)).send(sent.capture());
+    assertEquals(OP.AUTH_INFO, server.deserializeMessage(sent.getAllValues().get(0)).op);
+    Message status = server.deserializeMessage(sent.getValue());
+    assertEquals(OP.PARAGRAPH_STATUS, status.op);
+    assertEquals("request", status.msgId);
+    assertEquals("n", status.get("noteId"));
+    assertEquals("p", status.get("id"));
+    assertEquals("ERROR", status.get("status"));
+  }
+}

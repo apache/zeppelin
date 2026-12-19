@@ -41,6 +41,81 @@ test.describe('Notebook offline recovery', () => {
     await view.install();
   });
 
+  test('replays one Run and one Delete on the original paragraphs after reconnect', async ({ page }) => {
+    const marker = randomUUID();
+    const text = `%md queued_${marker}`;
+    const created = await page.request.post('/api/notebook', {
+      data: {
+        notePath: `${E2E_TEST_FOLDER}/QueuedCommands_${marker}`,
+        paragraphs: [{ text }, { text: '%md remove me' }]
+      }
+    });
+    expect(created.ok()).toBe(true);
+    const noteId = (await created.json()).body as string;
+    const commands: string[] = [];
+    let receivedRecoveryNote = false;
+    page.on('websocket', socket => {
+      if (!new URL(socket.url()).pathname.endsWith('/ws')) return;
+      socket.on('framesent', ({ payload }) => {
+        const { op } = JSON.parse(payload.toString());
+        if (op === 'RUN_PARAGRAPH' || op === 'PARAGRAPH_REMOVE') commands.push(op);
+      });
+      socket.on('framereceived', ({ payload }) => {
+        if (!commands.length) return;
+        const { op, data } = JSON.parse(payload.toString());
+        if (op === 'NOTE' && data?.note?.id === noteId) receivedRecoveryNote = true;
+      });
+    });
+
+    try {
+      const paragraph = view.paragraph;
+
+      await test.step('Given two paragraphs and a closed offline socket', async () => {
+        await page.goto(`/#/notebook/${noteId}`);
+        await waitForZeppelinReady(page);
+        await expect(view.editorText).toContainText(text);
+        await expect(paragraph.paragraphContainers).toHaveCount(2);
+        await view.setOffline(true);
+        await expect(view.reconnecting).toBeVisible();
+        await expect.poll(async () => (await view.snapshot()).active).toBe(0);
+      });
+
+      const offline = await view.snapshot();
+
+      await test.step('When the user runs the first paragraph and confirms removal of the second', async () => {
+        await paragraph.runParagraph();
+        await expect(paragraph.status).toHaveText('PENDING');
+        // JUSTIFIED: the second paragraph is the deletion target in this two-paragraph note.
+        await paragraph.openSettingsDropdown(paragraph.settingsDropdowns.last());
+        await paragraph.settingsMenuItem('Remove').click();
+        await paragraph.confirmButton.click();
+        await expect(paragraph.confirmButton).toBeHidden();
+        expect(commands).toEqual([]);
+        await view.setOffline(false);
+      });
+
+      await test.step('Then the original document shows the result and the server retains only the executed paragraph', async () => {
+        // A stale NOTE arriving after FINISHED used to put the paragraph back in PENDING.
+        await expect.poll(() => receivedRecoveryNote).toBe(true);
+        await expect(paragraph.status).toHaveText('FINISHED', { timeout: 60000 });
+        await expect(paragraph.resultDisplay).toContainText(marker);
+        await expect(paragraph.paragraphContainers).toHaveCount(1);
+        const response = await page.request.get(`/api/notebook/${noteId}`);
+        expect(response.ok()).toBe(true);
+        expect((await response.json()).body.paragraphs).toMatchObject([{ text, status: 'FINISHED' }]);
+        expect(commands).toEqual(['RUN_PARAGRAPH', 'PARAGRAPH_REMOVE']);
+        const recovered = await view.snapshot();
+        expect(recovered.documentId).toBe(offline.documentId);
+        expect(recovered.attempts).toHaveLength(offline.attempts.length + 1);
+        expect(recovered).toMatchObject({ open: 1, maxActive: 1 });
+      });
+    } finally {
+      await view.setOffline(false);
+      const removed = await page.request.delete(`/api/notebook/${noteId}`);
+      expect(removed.ok()).toBe(true);
+    }
+  });
+
   test('pauses offline retries and recovers missed and live peer edits without reloading', async ({
     page,
     context,

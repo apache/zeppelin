@@ -225,9 +225,10 @@ export class MessageService extends Message implements OnDestroy {
     paragraphTitle: string | undefined,
     paragraphData: string,
     paragraphConfig: ParagraphConfig,
-    paragraphParams: ParagraphParams
+    paragraphParams: ParagraphParams,
+    noteId?: string
   ): void {
-    super.runParagraph(paragraphId, paragraphTitle, paragraphData, paragraphConfig, paragraphParams);
+    super.runParagraph(paragraphId, paragraphTitle, paragraphData, paragraphConfig, paragraphParams, noteId);
   }
 
   runAllParagraphs(noteId: string, paragraphs: SendParagraph[]): void {
@@ -238,8 +239,8 @@ export class MessageService extends Message implements OnDestroy {
     super.cancelAllParagraphs(noteId);
   }
 
-  paragraphRemove(paragraphId: string): void {
-    super.paragraphRemove(paragraphId);
+  paragraphRemove(paragraphId: string, noteId?: string): void {
+    super.paragraphRemove(paragraphId, noteId);
   }
 
   paragraphClearOutput(paragraphId: string): void {
