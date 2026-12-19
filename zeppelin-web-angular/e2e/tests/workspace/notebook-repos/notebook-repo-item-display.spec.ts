@@ -11,37 +11,45 @@
  */
 
 import { expect, test } from '@playwright/test';
-import { NotebookReposPage, NotebookRepoItemPage } from '../../../models/notebook-repos-page';
+import { NOTEBOOK_REPOS_BRANCHES, NotebookReposPage, NotebookRepoItemPage } from '../../../models/notebook-repos-page';
 import { addPageAnnotationBeforeEach, waitForZeppelinReady, PAGES } from '../../../utils';
 
-test.describe('Notebook Repository Item - Display Mode', () => {
-  addPageAnnotationBeforeEach(PAGES.WORKSPACE.NOTEBOOK_REPOS_ITEM);
+for (const branch of NOTEBOOK_REPOS_BRANCHES) {
+  test.describe(`Notebook Repository Item - Display Mode (${branch.label})`, () => {
+    addPageAnnotationBeforeEach(PAGES.WORKSPACE.NOTEBOOK_REPOS_ITEM);
 
-  let notebookReposPage: NotebookReposPage;
-  let repoItemPage: NotebookRepoItemPage;
-  let firstRepoName: string;
+    let notebookReposPage: NotebookReposPage;
+    let repoItemPage: NotebookRepoItemPage;
+    let firstRepoName: string;
 
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/#/');
-    await waitForZeppelinReady(page);
-    notebookReposPage = new NotebookReposPage(page);
-    await notebookReposPage.navigate();
+    test.beforeEach(async ({ page }) => {
+      await test.step('Given the first configured repository is open in display mode', async () => {
+        await page.goto('/#/');
+        await waitForZeppelinReady(page);
+        notebookReposPage = new NotebookReposPage(page);
+        await notebookReposPage.navigateBranch(branch);
 
-    // JUSTIFIED: .first() picks the first configured repo; tests require at least one repo to be present
-    const firstCard = notebookReposPage.repositoryItems.first();
-    firstRepoName = (await firstCard.getAttribute('data-repo-name')) || '';
-    expect(firstRepoName, 'No repository found — ensure at least one repo is configured').not.toBe('');
-    repoItemPage = new NotebookRepoItemPage(page, firstRepoName);
+        // JUSTIFIED: .first() picks the first configured repo; tests require at least one repo to be present
+        const firstCard = notebookReposPage.repositoryItems.first();
+        await expect(firstCard).toHaveAttribute('data-repo-name', /.+/);
+        firstRepoName = (await firstCard.getAttribute('data-repo-name'))!;
+        repoItemPage = new NotebookRepoItemPage(page, firstRepoName);
+      });
+    });
+
+    test('should display repository card with name', async () => {
+      await test.step('Then the card shows its repository name', async () => {
+        await expect(repoItemPage.repositoryCard).toBeVisible();
+        await expect(repoItemPage.repositoryName).toContainText(firstRepoName);
+      });
+    });
+
+    test('should show edit button in display mode', async () => {
+      await test.step('Then Edit is visible and enabled', async () => {
+        await expect(repoItemPage.editButton).toBeVisible();
+        await expect(repoItemPage.editButton).toBeEnabled();
+        await expect(repoItemPage.editButton).toContainText('Edit');
+      });
+    });
   });
-
-  test('should display repository card with name', async () => {
-    await expect(repoItemPage.repositoryCard).toBeVisible();
-    await expect(repoItemPage.repositoryName).toContainText(firstRepoName);
-  });
-
-  test('should show edit button in display mode', async () => {
-    await expect(repoItemPage.editButton).toBeVisible();
-    await expect(repoItemPage.editButton).toBeEnabled();
-    await expect(repoItemPage.editButton).toContainText('Edit');
-  });
-});
+}
