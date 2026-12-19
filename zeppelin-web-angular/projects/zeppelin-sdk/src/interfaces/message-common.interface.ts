@@ -10,6 +10,8 @@
  * limitations under the License.
  */
 
+import { OP } from './message-operator.interface';
+
 export type EditorMode = 'ace/mode/scala' | 'ace/mode/python' | 'ace/mode/sql' | 'ace/mode/markdown' | 'ace/mode/sh';
 
 export type EditorCompletionKey = 'TAB' | string;
@@ -32,4 +34,7 @@ export interface ErrorInfo {
 
 export interface AuthInfo {
   info?: string;
+  requestOp?: OP.GET_NOTE | OP.NOTE_REVISION | OP.LIST_REVISION_HISTORY;
+  noteId?: string;
+  requestGroupId?: string;
 }

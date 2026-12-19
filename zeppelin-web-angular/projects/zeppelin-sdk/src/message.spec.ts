@@ -201,4 +201,16 @@ describe('Message.send', () => {
     expect(next.mock.calls.map(([sent]) => sent.msgId)).toEqual([noteMsgId, revisionMsgId]);
     expect(noteMsgId).not.toBe(revisionMsgId);
   });
+
+  it('adds request groups to live-note and revision-view history requests', () => {
+    const { message, next } = offlineMessage();
+
+    message.listRevisionHistory('live-note', 'get-note-msg');
+    message.listRevisionHistory('revision-note', 'revision-msg');
+
+    expect(next.mock.calls.map(([sent]) => sent.data)).toEqual([
+      { noteId: 'live-note', requestGroupId: 'get-note-msg' },
+      { noteId: 'revision-note', requestGroupId: 'revision-msg' }
+    ]);
+  });
 });
