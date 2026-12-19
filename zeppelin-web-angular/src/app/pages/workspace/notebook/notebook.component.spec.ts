@@ -302,6 +302,33 @@ describe('NotebookComponent', () => {
     expect(staleOutput.privateValue).toBeUndefined();
   });
 
+  it('keeps a revision and its forms intact until returning to the live note', () => {
+    const { component } = createComponent();
+    const snapshot = {
+      id: 'note-b',
+      name: 'Notebook',
+      config: {},
+      paragraphs: [{ id: 'A', config: {}, text: 'saved' }]
+    } as NonNullable<typeof component.note>;
+    snapshot.noteParams = { city: 'London' };
+    const live = { ...snapshot, paragraphs: [...snapshot.paragraphs, { ...snapshot.paragraphs[0], id: 'B' }] };
+    const formsData = { forms: {}, params: { city: 'Paris' } };
+
+    component.revisionView = true;
+    component.getNoteRevision({ noteId: snapshot.id, revisionId: 'r1', note: snapshot });
+    component.saveNoteForms({ formsData });
+    component.getNote({ op: OP.NOTE, data: { note: live } });
+
+    expect(component.note).toBe(snapshot);
+    expect(component.note?.noteParams).toEqual({ city: 'London' });
+
+    component.revisionView = false;
+    component.getNote({ op: OP.NOTE, data: { note: live } });
+    component.saveNoteForms({ formsData });
+    expect(component.note).toBe(live);
+    expect(component.note?.noteParams).toEqual({ city: 'Paris' });
+  });
+
   it('preserves bindings while viewing a revision and reconciles them only on a live read', () => {
     const { component, ngZService } = createComponent();
     const note = {

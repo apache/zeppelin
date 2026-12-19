@@ -94,6 +94,10 @@ export class NotebookComponent extends MessageListenersManager implements OnInit
 
   @MessageEnvelopeListener(OP.NOTE)
   getNote(message: WebSocketMessage<MessageReceiveDataTypeMap, OP.NOTE>) {
+    // A tab that switches to a revision still receives broadcasts for the live note.
+    if (this.revisionView) {
+      return;
+    }
     const note = message.data?.note;
     if (isNil(note)) {
       this.router.navigate(['/']).then();
@@ -202,7 +206,7 @@ export class NotebookComponent extends MessageListenersManager implements OnInit
 
   @MessageListener(OP.SAVE_NOTE_FORMS)
   saveNoteForms(data: MessageReceiveDataTypeMap[OP.SAVE_NOTE_FORMS]) {
-    if (!this.note) {
+    if (!this.note || this.revisionView) {
       return;
     }
     const definedNote = this.note;

@@ -88,7 +88,7 @@ export abstract class ParagraphBase extends MessageListenersManager {
 
   @MessageListener(OP.PROGRESS)
   onProgress(data: MessageReceiveDataTypeMap[OP.PROGRESS]) {
-    if (data.id === this.paragraph?.id) {
+    if (!this.revisionView && data.id === this.paragraph?.id) {
       this.progress = data.progress;
       this.cdr.markForCheck();
     }
@@ -96,7 +96,7 @@ export abstract class ParagraphBase extends MessageListenersManager {
 
   @MessageListener(OP.PARAGRAPH_STATUS)
   onParagraphStatus(data: MessageReceiveDataTypeMap[OP.PARAGRAPH_STATUS]) {
-    if (data.id === this.paragraph?.id) {
+    if (!this.revisionView && data.id === this.paragraph?.id) {
       this.paragraph.status = data.status;
       this.cdr.markForCheck();
     }
@@ -104,13 +104,16 @@ export abstract class ParagraphBase extends MessageListenersManager {
 
   @MessageListener(OP.NOTE_RUNNING_STATUS)
   noteRunningStatusChange(data: MessageReceiveDataTypeMap[OP.NOTE_RUNNING_STATUS]) {
+    if (this.revisionView) {
+      return;
+    }
     this.isEntireNoteRunning = data.status;
     this.cdr.markForCheck();
   }
 
   @MessageListener(OP.PARAS_INFO)
   updateParaInfos(data: MessageReceiveDataTypeMap[OP.PARAS_INFO]) {
-    if (this.paragraph?.id === data.id) {
+    if (!this.revisionView && this.paragraph?.id === data.id) {
       this.paragraph.runtimeInfos = data.infos;
       this.cdr.markForCheck();
     }
@@ -209,6 +212,9 @@ export abstract class ParagraphBase extends MessageListenersManager {
 
   @MessageListener(OP.PATCH_PARAGRAPH)
   patchParagraph(data: MessageReceiveDataTypeMap[OP.PATCH_PARAGRAPH]) {
+    if (this.revisionView) {
+      return;
+    }
     if (!this.paragraph) {
       throw new Error('paragraph is not defined');
     }
