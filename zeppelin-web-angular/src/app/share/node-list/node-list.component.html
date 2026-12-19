@@ -24,7 +24,14 @@
     </a>
   </h4>
   <nz-input-group [nzPrefixIcon]="'search'" nzSize="small">
-    <input type="text" nz-input placeholder="Filter" nzSize="small" [(ngModel)]="searchValue" />
+    <input
+      type="text"
+      nz-input
+      placeholder="Filter"
+      nzSize="small"
+      ngModel
+      (ngModelChange)="searchInput$.next($event)"
+    />
   </nz-input-group>
   <nz-tree [nzData]="nodes" [nzSearchValue]="searchValue" [nzTreeTemplate]="treeTpl"></nz-tree>
   <ng-template #treeTpl let-node>
