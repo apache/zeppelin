@@ -13,8 +13,6 @@
 import { CdkDragDrop } from '@angular/cdk/drag-drop';
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, OnInit } from '@angular/core';
 
-import { get } from 'lodash';
-
 import { GraphConfig, VisualizationScatterChart } from '@zeppelin/sdk';
 import { TableData, Visualization } from '@zeppelin/visualization';
 
@@ -29,7 +27,7 @@ export class VisualizationScatterSettingComponent implements OnInit {
   @Input() visualization!: Visualization;
 
   config!: GraphConfig;
-  columns: Array<Exclude<VisualizationScatterChart[keyof VisualizationScatterChart], undefined>> = [];
+  columns: Array<NonNullable<VisualizationScatterChart['xAxis']>> = [];
 
   field: {
     xAxis: Array<Exclude<VisualizationScatterChart['xAxis'], undefined>>;
@@ -74,6 +72,7 @@ export class VisualizationScatterSettingComponent implements OnInit {
       this.config.setting.scatterChart = {};
     }
     const scatterSetting = this.config.setting.scatterChart;
+    scatterSetting.axesInitialized = true;
     scatterSetting.xAxis = this.field.xAxis[0];
     scatterSetting.yAxis = this.field.yAxis[0];
     scatterSetting.size = this.field.size[0];
@@ -92,16 +91,14 @@ export class VisualizationScatterSettingComponent implements OnInit {
       aggr: 'sum'
     }));
 
-    const xAxis = get(this.config.setting, 'scatterChart.xAxis', this.columns[0]);
-    const yAxis = get(this.config.setting, 'scatterChart.yAxis', this.columns[1]);
-    const group = get(this.config.setting, 'scatterChart.group');
-    const size = get(this.config.setting, 'scatterChart.size');
-    const arrayWrapper = <T extends VisualizationScatterChart[keyof VisualizationScatterChart]>(value: T) =>
-      value ? [value] : [];
-    this.field.xAxis = arrayWrapper(xAxis);
-    this.field.yAxis = arrayWrapper(yAxis);
-    this.field.group = arrayWrapper(group);
-    this.field.size = arrayWrapper(size);
+    const scatter = this.config.setting.scatterChart;
+    const defaults = scatter?.axesInitialized ? [] : this.columns;
+    const xAxis = scatter?.xAxis ?? defaults[0];
+    const yAxis = scatter?.yAxis ?? defaults[1];
+    this.field.xAxis = xAxis ? [xAxis] : [];
+    this.field.yAxis = yAxis ? [yAxis] : [];
+    this.field.group = scatter?.group ? [scatter.group] : [];
+    this.field.size = scatter?.size ? [scatter.size] : [];
     this.cdr.markForCheck();
   }
 
