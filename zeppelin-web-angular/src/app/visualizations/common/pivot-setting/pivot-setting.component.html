@@ -10,16 +10,17 @@
 ~ limitations under the License.
 -->
 
-<nz-card id="fields-drop-group" nzTitle="Available Fields" nzSize="small" cdkDropListGroup>
+<nz-card data-testid="pivot-settings" id="fields-drop-group" nzTitle="Available Fields" nzSize="small" cdkDropListGroup>
   <div
     cdkDropList
     id="columns-list"
+    data-testid="available-fields"
     [cdkDropListData]="columns"
     [cdkDropListEnterPredicate]="noReturnPredicate"
     (cdkDropListDropped)="drop($event)"
   >
     @for (item of columns; track item) {
-      <span class="drag-tag field-item" cdkDrag cdkDragBoundary="#fields-drop-group">
+      <span class="drag-tag field-item" data-testid="field-tag" cdkDrag cdkDragBoundary="#fields-drop-group">
         {{ item.name }}
       </span>
     }
@@ -27,11 +28,17 @@
   <div class="field-setting-wrap" nz-row [nzGutter]="8">
     <div nz-col [nzSpan]="8">
       <nz-card nzTitle="Keys" nzSize="small">
-        <div class="drag-wrap" cdkDropList [cdkDropListData]="config.keys" (cdkDropListDropped)="drop($event)">
+        <div
+          class="drag-wrap"
+          data-testid="keys"
+          cdkDropList
+          [cdkDropListData]="config.keys"
+          (cdkDropListDropped)="drop($event)"
+        >
           @for (item of config.keys; track item; let i = $index) {
-            <span class="drag-tag field-item" cdkDrag cdkDragBoundary="#fields-drop-group">
+            <span class="drag-tag field-item" data-testid="field-tag" cdkDrag cdkDragBoundary="#fields-drop-group">
               {{ item.name }}
-              <i nz-icon nzType="close" (click)="removeFieldAt(config.keys, i)"></i>
+              <i nz-icon nzType="close" data-testid="remove-field" (click)="removeFieldAt(config.keys, i)"></i>
             </span>
           }
         </div>
@@ -39,11 +46,17 @@
     </div>
     <div nz-col [nzSpan]="8">
       <nz-card nzTitle="Groups" nzSize="small">
-        <div class="drag-wrap" cdkDropList [cdkDropListData]="config.groups" (cdkDropListDropped)="drop($event)">
+        <div
+          class="drag-wrap"
+          data-testid="groups"
+          cdkDropList
+          [cdkDropListData]="config.groups"
+          (cdkDropListDropped)="drop($event)"
+        >
           @for (item of config.groups; track item; let i = $index) {
-            <span class="drag-tag field-item" cdkDrag cdkDragBoundary="#fields-drop-group">
+            <span class="drag-tag field-item" data-testid="field-tag" cdkDrag cdkDragBoundary="#fields-drop-group">
               {{ item.name }}
-              <i nz-icon nzType="close" (click)="removeFieldAt(config.groups, i)"></i>
+              <i nz-icon nzType="close" data-testid="remove-field" (click)="removeFieldAt(config.groups, i)"></i>
             </span>
           }
         </div>
@@ -53,21 +66,22 @@
       <nz-card nzTitle="Values" nzSize="small">
         <div
           class="drag-wrap"
+          data-testid="values"
           cdkDropList
           id="value-list"
           [cdkDropListData]="config.values"
           (cdkDropListDropped)="drop($event)"
         >
           @for (item of config.values; track item; let i = $index) {
-            <span class="drag-tag field-item" cdkDrag cdkDragBoundary="#fields-drop-group">
+            <span class="drag-tag field-item" data-testid="field-tag" cdkDrag cdkDragBoundary="#fields-drop-group">
               {{ item.name }}
-              <strong nz-dropdown [nzDropdownMenu]="menu">{{ item.aggr | uppercase }}</strong>
+              <strong data-testid="aggregation" nz-dropdown [nzDropdownMenu]="menu">{{ item.aggr | uppercase }}</strong>
               &nbsp;
-              <i nz-icon nzType="close" (click)="removeFieldAt(config.values, i)"></i>
+              <i nz-icon nzType="close" data-testid="remove-field" (click)="removeFieldAt(config.values, i)"></i>
               <nz-dropdown-menu #menu="nzDropdownMenu">
-                <ul nz-menu>
+                <ul nz-menu data-testid="aggregation-menu">
                   @for (aggregate of aggregates; track aggregate) {
-                    <li nz-menu-item (click)="changeAggregate(aggregate, i)">
+                    <li nz-menu-item role="menuitem" (click)="changeAggregate(aggregate, i)">
                       {{ aggregate }}
                     </li>
                   }
