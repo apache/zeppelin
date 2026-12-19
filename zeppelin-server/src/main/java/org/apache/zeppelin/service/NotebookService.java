@@ -265,7 +265,7 @@ public class NotebookService {
     if (!checkPermission(noteId, Permission.OWNER, Message.OP.DEL_NOTE, context, callback)) {
       return;
     }
-    if (notebook.containsNoteById(noteId)) {
+    if (notebook.containsNoteById(noteId) || authorizationService.hasNoteAuth(noteId)) {
       try {
         notebook.removeNote(noteId, context.getAutheInfo());
         callback.onSuccess("Delete note successfully", context);
