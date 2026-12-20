@@ -83,6 +83,7 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-${{ runner.arch }}-playwright-v2-ubuntu-24.04-${{ steps.playwright-version.outputs.version }}
+      # Keep these Maven cache paths in sync with core.yml, which saves the shared cache.
       - &restore-maven
         name: Restore Maven dependencies
         uses: actions/cache/restore@v5
