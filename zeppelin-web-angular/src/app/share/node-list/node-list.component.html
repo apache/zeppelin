@@ -69,6 +69,8 @@
                 </button>
                 <span
                   nz-popconfirm
+                  nzAutofocus="cancel"
+                  nzAutofocus="cancel"
                   nzPopconfirmTitle="This folder will be moved to trash."
                   (nzOnConfirm)="moveFolderToTrash(node.origin.id)"
                 >
@@ -93,6 +95,8 @@
                 </button>
                 <span
                   nz-popconfirm
+                  nzAutofocus="cancel"
+                  nzAutofocus="cancel"
                   nzPopconfirmTitle="This cannot be undone. Are you sure?"
                   (nzOnConfirm)="removeFolder(node.origin.id)"
                 >
@@ -130,6 +134,8 @@
                 </button>
                 <span
                   nz-popconfirm
+                  nzAutofocus="cancel"
+                  nzAutofocus="cancel"
                   nzPopconfirmTitle="Do you want to clear all output?"
                   (nzOnConfirm)="paragraphClearAllOutput(node.origin.id)"
                 >
@@ -139,6 +145,8 @@
                 </span>
                 <span
                   nz-popconfirm
+                  nzAutofocus="cancel"
+                  nzAutofocus="cancel"
                   nzPopconfirmTitle="This note will be moved to trash."
                   (nzOnConfirm)="moveNoteToTrash(node.origin.id)"
                 >
@@ -158,6 +166,8 @@
                 </button>
                 <span
                   nz-popconfirm
+                  nzAutofocus="cancel"
+                  nzAutofocus="cancel"
                   nzPopconfirmTitle="This cannot be undone. Are you sure?"
                   (nzOnConfirm)="deleteNote(node.origin.id)"
                 >
@@ -189,6 +199,8 @@
             <span class="operation">
               <span
                 nz-popconfirm
+                nzAutofocus="cancel"
+                nzAutofocus="cancel"
                 nzPopconfirmTitle="Folders and notes in the trash will be merged into their original position."
                 (nzOnConfirm)="restoreAll()"
               >
@@ -196,7 +208,13 @@
                   <i nz-icon nzType="undo"></i>
                 </button>
               </span>
-              <span nz-popconfirm nzPopconfirmTitle="This cannot be undone. Are you sure?" (nzOnConfirm)="emptyTrash()">
+              <span
+                nz-popconfirm
+                nzAutofocus="cancel"
+                nzAutofocus="cancel"
+                nzPopconfirmTitle="This cannot be undone. Are you sure?"
+                (nzOnConfirm)="emptyTrash()"
+              >
                 <button type="button" nz-tooltip nzTooltipTitle="Empty all" aria-label="Empty all">
                   <i nz-icon nzType="delete"></i>
                 </button>

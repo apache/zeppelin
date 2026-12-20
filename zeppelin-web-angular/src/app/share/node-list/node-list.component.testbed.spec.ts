@@ -13,9 +13,11 @@
 import { NO_ERRORS_SCHEMA, provideZoneChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { FormsModule } from '@angular/forms';
+import { en_US, provideNzI18n } from 'ng-zorro-antd/i18n';
+import { NzPopconfirmModule } from 'ng-zorro-antd/popconfirm';
 import { NzTreeModule } from 'ng-zorro-antd/tree';
 import { EMPTY } from 'rxjs';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { TRASH_FOLDER_ID_TOKEN } from '@zeppelin/interfaces';
 import { MessageService, NoteListService } from '@zeppelin/services';
@@ -24,13 +26,18 @@ import template from './node-list.component.html?raw';
 import { NoteActionService } from './note-action.service';
 
 describe('NodeListComponent keyboard actions', () => {
-  it('exposes named buttons for notes, folders and trash and routes activation to the selected item', async () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const mount = async () => {
     const renameFolder = vi.fn();
     await TestBed.configureTestingModule({
       declarations: [NodeListComponent],
-      imports: [FormsModule, NzTreeModule],
+      imports: [FormsModule, NzPopconfirmModule, NzTreeModule],
       providers: [
         provideZoneChangeDetection(),
+        provideNzI18n(en_US),
         {
           provide: MessageService,
           useValue: { receive: () => EMPTY, receiveEnvelope: () => EMPTY, listNodes: vi.fn() }
@@ -62,6 +69,11 @@ describe('NodeListComponent keyboard actions', () => {
     await fixture.whenStable();
     fixture.detectChanges();
 
+    return { fixture, renameFolder };
+  };
+
+  it('exposes named buttons for notes, folders and trash and routes activation to the selected item', async () => {
+    const { fixture, renameFolder } = await mount();
     const actions = (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLButtonElement>('.operation button');
     expect(Array.from(actions, button => button.getAttribute('aria-label'))).toEqual([
       'Create new note',
@@ -77,9 +89,36 @@ describe('NodeListComponent keyboard actions', () => {
       'Restore note',
       'Remove note permanently'
     ]);
+    const confirmations = (fixture.nativeElement as HTMLElement).querySelectorAll('[nz-popconfirm]');
+    expect(confirmations.length).toBe(7);
+    for (const confirmation of Array.from(confirmations)) {
+      expect(confirmation.getAttribute('nzAutofocus')).toBe('cancel');
+    }
     actions[1].focus();
     expect(document.activeElement).toBe(actions[1]);
     actions[1].click();
     expect(renameFolder).toHaveBeenCalledWith('f');
+  });
+
+  it.each([
+    'Move folder to Trash',
+    'Remove folder permanently',
+    'Clear output',
+    'Move note to Trash',
+    'Remove note permanently',
+    'Restore all',
+    'Empty all'
+  ])('focuses Cancel when opening the %s confirmation', async label => {
+    const { fixture } = await mount();
+    const trigger = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(
+      `button[aria-label="${label}"]`
+    )!;
+    // jsdom has no layout, so the CDK sees every button as hidden.
+    vi.spyOn(HTMLButtonElement.prototype, 'offsetWidth', 'get').mockReturnValue(1);
+    trigger.focus();
+    trigger.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(document.activeElement?.textContent?.trim()).toBe('Cancel');
   });
 });
