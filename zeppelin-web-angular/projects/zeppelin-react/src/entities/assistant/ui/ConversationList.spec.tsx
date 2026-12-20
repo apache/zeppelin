@@ -114,6 +114,37 @@ describe('ConversationList', () => {
     expect(screen.getByText('No conversations match your search.')).toBeTruthy();
   });
 
+  it('lets users expand and collapse a clipped title without selecting the conversation', () => {
+    const onSelect = vi.fn();
+    const width = vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockImplementation(function (this: Element) {
+      return this.textContent === 'Shared analysis' ? 200 : 0;
+    });
+    try {
+      render(
+        <ConversationList
+          listState={resolvedList(conversations)}
+          onRetry={noop}
+          onSelect={onSelect}
+          onCreate={noop}
+          onDelete={noop}
+          onSearchTermChange={noop}
+          now={NOW}
+        />
+      );
+      expect(screen.queryByRole('button', { name: 'Show full title for Draft a query' })).toBeNull();
+      const toggle = screen.getByRole('button', { name: 'Show full title for Shared analysis' });
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByRole('button', { name: 'Collapse title for Shared analysis' })).toBe(toggle);
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(onSelect).not.toHaveBeenCalled();
+    } finally {
+      width.mockRestore();
+    }
+  });
+
   it('filters by title, case-insensitively and trimmed', () => {
     render(
       <ConversationList

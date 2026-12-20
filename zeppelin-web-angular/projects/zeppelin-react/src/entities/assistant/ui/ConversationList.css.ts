@@ -91,6 +91,12 @@ export const rowTitle = style({
   width: '100%'
 });
 
+export const fullTitle = style({
+  whiteSpace: 'normal',
+  overflowWrap: 'anywhere',
+  width: '100%'
+});
+
 export const rowMeta = style({
   display: 'flex',
   alignItems: 'center',

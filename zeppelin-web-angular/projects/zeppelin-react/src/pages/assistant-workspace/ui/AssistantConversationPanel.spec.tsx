@@ -146,6 +146,45 @@ describe('AssistantConversationPanel', () => {
     expect(within(messages()).queryByRole('table')).toBeNull();
   });
 
+  it('restores the conversation filter after selecting a result and lets the user clear it', async () => {
+    const source = fixture();
+    await mountPanel(source);
+    const search = () => screen.getByRole('textbox', { name: 'Search conversations' }) as HTMLInputElement;
+    fireEvent.click(listTrigger());
+    fireEvent.change(search(), { target: { value: 'Revenue' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Revenue analysis' }));
+    await flush();
+
+    vi.spyOn(source.api, 'listConversations').mockResolvedValueOnce([
+      ...ASSISTANT_HISTORY_CONVERSATIONS.map(item => item.conversation),
+      { ...ASSISTANT_HISTORY_CONVERSATIONS[0].conversation, id: 'new', title: 'Revenue forecast' }
+    ]);
+    fireEvent.click(listTrigger());
+    await flush();
+    expect(search().value).toBe('Revenue');
+    expect(screen.getByRole('button', { name: 'Revenue forecast' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Revenue analysis' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Notebook summary/ })).toBeNull();
+
+    fireEvent.change(search(), { target: { value: '' } });
+    expect(screen.getByRole('button', { name: /^Notebook summary/ })).toBeTruthy();
+  });
+
+  it('forgets the conversation filter when the notebook changes', async () => {
+    const { rerender } = render(<AssistantConversationPanel source={fixture()} now={FIXTURE_NOW} />);
+    await flush();
+    fireEvent.click(listTrigger());
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search conversations' }), { target: { value: 'Revenue' } });
+
+    rerender(<AssistantConversationPanel source={fixture()} now={FIXTURE_NOW} />);
+    await flush();
+    fireEvent.click(listTrigger());
+    await flush();
+    const search = screen.getByRole('textbox', { name: 'Search conversations' }) as HTMLInputElement;
+    expect(search.value).toBe('');
+    expect(screen.getByRole('button', { name: /^Notebook summary/ })).toBeTruthy();
+  });
+
   it('opens saved conversations and restores the trigger after select, Back and Escape without closing the shell', async () => {
     const source = fixture();
     const getMessages = vi.spyOn(source.api, 'getMessages');
