@@ -177,7 +177,7 @@ test.describe('Scatter Settings', () => {
     ['x-axis', 'city'],
     ['y-axis', 'sales']
   ]) {
-    test(`removing the replacement from ${axis} restores ${defaultField}`, async () => {
+    test(`clearing ${axis} keeps it empty after reload until reassigned`, async ({ page }) => {
       const panel = visualizationPage.scatterSetting;
       const fields = visualizationPage.fields(panel, axis);
 
@@ -186,9 +186,23 @@ test.describe('Scatter Settings', () => {
         await expect(fields).toHaveText(['cost']);
       });
 
-      await test.step(`Then removing cost restores ${defaultField}`, async () => {
+      await test.step(`Then removing cost leaves ${axis} empty`, async () => {
         await visualizationPage.removeField(panel, axis, 'cost');
         await expect(panel.getByTestId(axis)).toBeVisible();
+        await expect(fields).toHaveCount(0);
+      });
+
+      await test.step(`When the saved chart is reloaded, ${axis} stays empty`, async () => {
+        await visualizationPage.settingTrigger.click();
+        await expect(panel).toBeHidden();
+        await expect.poll(() => readSavedGraph(page)).toMatchObject({ mode: 'scatterChart', optionOpen: false });
+        await reloadChart(page, visualizationPage.scatterChartMode, panel);
+        await expect(panel.getByTestId(axis)).toBeVisible();
+        await expect(fields).toHaveCount(0);
+      });
+
+      await test.step(`Then ${defaultField} can be assigned to ${axis} again`, async () => {
+        await visualizationPage.dragField(panel, defaultField, axis);
         await expect(fields).toHaveText([defaultField]);
       });
     });
