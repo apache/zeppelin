@@ -45,11 +45,19 @@ export class MessageService extends Message implements OnDestroy {
     @Optional() @Inject(MESSAGE_INTERCEPTOR) private messageInterceptor: MessageInterceptor
   ) {
     super();
+    this.opened().subscribe(() => {
+      this.messageInterceptor?.connected?.();
+    });
   }
 
   interceptReceived(data: WebSocketMessage<MessageReceiveDataTypeMap>): WebSocketMessage<MessageReceiveDataTypeMap> {
     const received = this.messageInterceptor ? this.messageInterceptor.received(data) : super.interceptReceived(data);
     return received;
+  }
+
+  connect(): void {
+    this.messageInterceptor?.connected?.();
+    super.connect();
   }
 
   bootstrap(): void {
@@ -300,8 +308,8 @@ export class MessageService extends Message implements OnDestroy {
     super.setNoteRevision(noteId, revisionId);
   }
 
-  listRevisionHistory(noteId: string): void {
-    super.listRevisionHistory(noteId);
+  listRevisionHistory(noteId: string, requestGroupId?: string): void {
+    super.listRevisionHistory(noteId, requestGroupId);
   }
 
   noteRevision(noteId: string, revisionId: string): string {

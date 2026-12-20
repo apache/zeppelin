@@ -101,6 +101,7 @@ export interface MessageReceiveDataTypeMap {
   [OP.CONVERTED_NOTE_NBFORMAT]: ConvertedNote;
   [OP.NOTE_REVISION]: NoteRevision;
   [OP.ERROR_INFO]: ErrorInfo;
+  [OP.SESSION_LOGOUT]: ErrorInfo;
   [OP.LIST_NOTE_JOBS]: ListNoteJobs;
   [OP.LIST_UPDATE_NOTE_JOBS]: ListUpdateNoteJobs;
   [OP.JOB_MANAGER_DISABLED]: JobManagerDisabled;

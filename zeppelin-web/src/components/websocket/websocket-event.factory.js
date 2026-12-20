@@ -21,11 +21,50 @@ function WebsocketEventFactory($rootScope, $websocket, $location, baseUrlSrv, sa
   let pingIntervalId;
   const uniqueClientId = Math.random().toString(36).substring(2, 7);
   let lastMsgIdSeqSent = 0;
+  let recentAuthGroups = [];
+  const authPairTtlMs = 1000;
+  const maxRecentAuthGroups = 64;
+
+  let clearRecentAuthGroups = function() {
+    recentAuthGroups = [];
+  };
+
+  let shouldSuppressAuthPair = function(data) {
+    const now = Date.now();
+    recentAuthGroups = recentAuthGroups.filter(function(entry) {
+      return now - entry.receivedAt < authPairTtlMs;
+    });
+
+    const info = typeof data.info === 'string' ? data.info.trim() : '';
+    const noteId = typeof data.noteId === 'string' ? data.noteId.trim() : '';
+    const requestGroupId = typeof data.requestGroupId === 'string' ?
+      data.requestGroupId.trim() : '';
+    const requestOp = data.requestOp;
+    if (info === '' || noteId === '' || requestGroupId === '' ||
+        (requestOp !== 'GET_NOTE' && requestOp !== 'NOTE_REVISION' &&
+          requestOp !== 'LIST_REVISION_HISTORY')) {
+      return false;
+    }
+    if (recentAuthGroups.some(function(entry) {
+      return entry.requestGroupId === requestGroupId;
+    })) {
+      return true;
+    }
+    if (recentAuthGroups.length >= maxRecentAuthGroups) {
+      recentAuthGroups.shift();
+    }
+    recentAuthGroups.push({
+      receivedAt: now,
+      requestGroupId: requestGroupId,
+    });
+    return false;
+  };
 
   websocketCalls.ws = $websocket(baseUrlSrv.getWebsocketUrl());
   websocketCalls.ws.reconnectIfNotNormalClose = true;
 
   websocketCalls.ws.onOpen(function() {
+    clearRecentAuthGroups();
     console.log('Websocket created');
     $rootScope.$broadcast('setConnectedStatus', true);
     pingIntervalId = setInterval(function() {
@@ -85,6 +124,10 @@ function WebsocketEventFactory($rootScope, $websocket, $location, baseUrlSrv, sa
     } else if (op === 'JOB_MANAGER_DISABLED') {
       $rootScope.$broadcast('jobManagerDisabled', data.errorMessage);
     } else if (op === 'AUTH_INFO') {
+      const authInfo = typeof data.info === 'string' ? data.info : '';
+      if (shouldSuppressAuthPair(data)) {
+        return;
+      }
       let btn = [];
       if ($rootScope.ticket.roles === '[]') {
         btn = [{
@@ -120,7 +163,7 @@ function WebsocketEventFactory($rootScope, $websocket, $location, baseUrlSrv, sa
         closeByBackdrop: false,
         closeByKeyboard: false,
         title: 'Insufficient privileges',
-        message: _.escape(data.info.toString()),
+        message: _.escape(authInfo),
         buttons: btn,
       });
     } else if (op === 'PARAGRAPH') {
@@ -176,6 +219,7 @@ function WebsocketEventFactory($rootScope, $websocket, $location, baseUrlSrv, sa
         }],
       });
     } else if (op === 'SESSION_LOGOUT') {
+      clearRecentAuthGroups();
       $rootScope.$broadcast('session_logout', data);
     } else if (op === 'INTERPRETER_SETTINGS') {
       $rootScope.$broadcast('interpreterSettings', data);
@@ -205,11 +249,13 @@ function WebsocketEventFactory($rootScope, $websocket, $location, baseUrlSrv, sa
   });
 
   websocketCalls.ws.onError(function(event) {
+    clearRecentAuthGroups();
     console.log('error message: ', event);
     $rootScope.$broadcast('setConnectedStatus', false);
   });
 
   websocketCalls.ws.onClose(function(event) {
+    clearRecentAuthGroups();
     console.log('close message: ', event);
     if (pingIntervalId !== undefined) {
       clearInterval(pingIntervalId);

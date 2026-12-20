@@ -12,6 +12,7 @@
 
 import { assertType, expectTypeOf, it } from 'vitest';
 
+import { ErrorInfo } from './message-common.interface';
 import { MessageReceiveDataTypeMap, MessageSendDataTypeMap } from './message-data-type-map.interface';
 import { ConvertNote, ConvertedNote } from './message-notebook.interface';
 import { OP } from './message-operator.interface';
@@ -57,4 +58,11 @@ it('requires the notebook conversion request fields and a serialized response', 
   }>();
   expectTypeOf<{ noteId: string }>().not.toMatchTypeOf<ConvertNote>();
   expectTypeOf<{ nbformat: { cells: [] }; noteName: string }>().not.toMatchTypeOf<ConvertedNote>();
+});
+
+it('declares the session logout instruction sent by the server', () => {
+  assertType<MessageReceiveDataTypeMap[OP.SESSION_LOGOUT]>({
+    info: 'Refresh the page or sign in again.'
+  });
+  expectTypeOf<MessageReceiveDataTypeMap[OP.SESSION_LOGOUT]>().toEqualTypeOf<ErrorInfo>();
 });

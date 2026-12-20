@@ -219,6 +219,7 @@ export interface NoteRevision {
 
 export interface ListRevisionHistory {
   noteId: string;
+  requestGroupId?: string;
 }
 
 export interface SetNoteRevision {

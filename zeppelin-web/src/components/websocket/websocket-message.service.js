@@ -78,7 +78,9 @@ function WebsocketMessageService($rootScope, websocketEvents) {
     },
 
     getNote: function(noteId) {
-      websocketEvents.sendNewEvent({op: 'GET_NOTE', data: {id: noteId}});
+      const event = {op: 'GET_NOTE', data: {id: noteId}};
+      websocketEvents.sendNewEvent(event);
+      return event.msgId;
     },
 
     reloadNote: function(noteId) {
@@ -292,23 +294,27 @@ function WebsocketMessageService($rootScope, websocketEvents) {
       });
     },
 
-    listRevisionHistory: function(noteId) {
+    listRevisionHistory: function(noteId, requestGroupId) {
+      const data = {noteId: noteId};
+      if (requestGroupId) {
+        data.requestGroupId = requestGroupId;
+      }
       websocketEvents.sendNewEvent({
         op: 'LIST_REVISION_HISTORY',
-        data: {
-          noteId: noteId,
-        },
+        data: data,
       });
     },
 
     getNoteByRevision: function(noteId, revisionId) {
-      websocketEvents.sendNewEvent({
+      const event = {
         op: 'NOTE_REVISION',
         data: {
           noteId: noteId,
           revisionId: revisionId,
         },
-      });
+      };
+      websocketEvents.sendNewEvent(event);
+      return event.msgId;
     },
 
     getNoteByRevisionForCompare: function(noteId, revisionId, position) {
