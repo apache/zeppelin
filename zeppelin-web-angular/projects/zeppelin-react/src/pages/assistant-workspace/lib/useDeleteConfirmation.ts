@@ -85,18 +85,21 @@ export const useDeleteConfirmation = ({
     target?.focus();
   }, [interaction, scope, fallbackFocus, transition]);
 
-  const request = (id: string) => {
-    const conversation = conversations.find(item => item.id === id);
-    if (!conversation || conversation.canSendMessage === false) return;
+  const request = useCallback(
+    (id: string) => {
+      const conversation = conversations.find(item => item.id === id);
+      if (!conversation || conversation.canSendMessage === false) return;
 
-    transition({
-      kind: 'open',
-      scope,
-      target: { id, title: conversationTitle(conversation) },
-      trigger: document.activeElement instanceof HTMLElement ? document.activeElement : null,
-      status: 'ready'
-    });
-  };
+      transition({
+        kind: 'open',
+        scope,
+        target: { id, title: conversationTitle(conversation) },
+        trigger: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+        status: 'ready'
+      });
+    },
+    [conversations, scope, transition]
+  );
 
   const cancel = () => {
     const active = current.current;
