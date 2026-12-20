@@ -12,6 +12,8 @@
 
 import { expect, Page, test } from '@playwright/test';
 import { CollaborationPage } from 'e2e/models/collaboration-page';
+import { NotebookKeyboardPage } from 'e2e/models/notebook-keyboard-page';
+import { installCommitParagraphProbe } from 'e2e/models/notebook-save-timing.util';
 import {
   addPageAnnotationBeforeEach,
   createTestNotebook,
@@ -64,6 +66,41 @@ test.describe('Collaborative mode', () => {
     } finally {
       await collaboratorContext.close();
     }
+  });
+
+  test('keeps typing in the active paragraph after a REST insert', async ({ page }) => {
+    const workspace = new CollaborationPage(page);
+    const keyboard = new NotebookKeyboardPage(page);
+    const commits = await installCommitParagraphProbe(page);
+    await prepareWorkspace(page);
+    const { noteId } = await createTestNotebook(page);
+    const append = async (text: string) => {
+      const response = await page.request.post(`/api/notebook/${noteId}/paragraph`, { data: { text } });
+      await expect(response).toBeOK();
+      return (await response.json()).body as string;
+    };
+
+    const secondId = await append('%sh echo second');
+    const editor = page.getByTestId(secondId).getByRole('textbox', { name: 'Editor content', exact: true });
+    await test.step('Given the cursor is at the end of the second paragraph', async () => {
+      await workspace.openNotebook(noteId);
+      await keyboard.waitForEditorRendered(1);
+      await keyboard.tryFocusCodeEditor(1);
+      await expect(editor).toBeFocused();
+      await page.keyboard.press('End');
+    });
+
+    await test.step('When a REST client adds another paragraph', async () => {
+      const addedId = await append('%sh echo added');
+      await expect(page.getByTestId(addedId)).toContainText('added');
+    });
+
+    await test.step('Then typing continues at the original cursor without clicking again', async () => {
+      await expect(editor).toBeFocused();
+      expect(commits.commitCount()).toBe(0);
+      await page.keyboard.insertText('Q');
+      await expect.poll(() => keyboard.getCodeEditorContentByIndex(1)).toBe('%sh echo secondQ');
+    });
   });
 
   test('toggles between personal and collaboration mode from the action bar', async ({ page }) => {

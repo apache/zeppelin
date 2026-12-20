@@ -13,9 +13,10 @@
 import { BehaviorSubject, NEVER, Subject } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { QueryList, type ChangeDetectorRef } from '@angular/core';
+import { ElementRef, QueryList, type ChangeDetectorRef } from '@angular/core';
 import type { Title } from '@angular/platform-browser';
 import { convertToParamMap, type ActivatedRoute, type Router } from '@angular/router';
+import type { NzModalService } from 'ng-zorro-antd/modal';
 import { OP, type MessageReceiveDataTypeMap, type WebSocketMessage } from '@zeppelin/sdk';
 
 import type {
@@ -24,6 +25,7 @@ import type {
   NoteVarShareService,
   ReactFeatureService,
   SecurityService,
+  ShortcutService,
   ThemeService,
   TicketService
 } from '@zeppelin/services';
@@ -36,6 +38,24 @@ vi.mock('./paragraph/paragraph.component', () => ({
 }));
 
 import { NotebookComponent } from './notebook.component';
+
+const createNote = (): NonNullable<MessageReceiveDataTypeMap[OP.NOTE]['note']> => ({
+  id: 'note-b',
+  name: 'Notebook',
+  path: '/Notebook',
+  defaultInterpreterGroup: 'spark',
+  paragraphs: [],
+  noteParams: {},
+  noteForms: {},
+  angularObjects: {},
+  config: {
+    releaseresource: false,
+    isZeppelinNotebookCronEnable: false,
+    looknfeel: 'default',
+    personalizedMode: 'false'
+  },
+  info: {}
+});
 
 const createComponent = () => {
   const messageService = {
@@ -218,23 +238,7 @@ describe('NotebookComponent', () => {
   it('uses the paragraph added envelope msgId for local focus', () => {
     const { component, messageService } = createComponent();
 
-    component.note = {
-      id: 'note-b',
-      name: 'Notebook',
-      path: '/Notebook',
-      defaultInterpreterGroup: 'spark',
-      paragraphs: [],
-      noteParams: {},
-      noteForms: {},
-      angularObjects: {},
-      config: {
-        releaseresource: false,
-        isZeppelinNotebookCronEnable: false,
-        looknfeel: 'default',
-        personalizedMode: 'false'
-      },
-      info: {}
-    };
+    component.note = createNote();
 
     const message: WebSocketMessage<MessageReceiveDataTypeMap, OP.PARAGRAPH_ADDED> = {
       op: OP.PARAGRAPH_ADDED,
@@ -247,9 +251,99 @@ describe('NotebookComponent', () => {
       }
     };
 
-    component.addParagraph(message);
+    const focusEditor = vi.fn();
+    const setRestorePosition = vi.fn();
+    component.listOfNotebookParagraphComponent = new QueryList<NotebookParagraphComponent>();
+    messageService.consumeLocalAddFocusMsgId.mockReturnValue(true);
+    vi.useFakeTimers();
+    try {
+      component.addParagraph(message);
+      component.listOfNotebookParagraphComponent.reset([
+        {
+          paragraph: message.data!.paragraph,
+          focusEditor,
+          notebookParagraphCodeEditorComponent: { setRestorePosition }
+        } as unknown as NotebookParagraphComponent
+      ]);
+      vi.runOnlyPendingTimers();
+      expect(messageService.consumeLocalAddFocusMsgId).toHaveBeenCalledWith('local-add-msg');
+      expect(focusEditor).toHaveBeenCalledOnce();
+      expect(setRestorePosition).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
-    expect(messageService.consumeLocalAddFocusMsgId).toHaveBeenCalledWith('local-add-msg');
+  it('does not refocus the first paragraph when note metadata changes', () => {
+    const { component } = createComponent();
+    const note = createNote();
+    note.paragraphs = [{ id: 'A', focus: false } as (typeof note.paragraphs)[number]];
+    component.note = note;
+    component.noteUpdated({ name: 'Renamed', config: note.config, info: note.info });
+    expect(note.name).toBe('Renamed');
+    expect(note.paragraphs[0].focus).toBe(false);
+  });
+
+  it('retains the active editor and its unsaved text when a NOTE adds another paragraph', async () => {
+    const { component, messageService, ngZService } = createComponent();
+    const { NotebookParagraphComponent } = await vi.importActual<typeof import('./paragraph/paragraph.component')>(
+      './paragraph/paragraph.component'
+    );
+    const makeNote = (text: string) =>
+      ({
+        ...createNote(),
+        paragraphs: ['first', text].map((value, index) => ({
+          id: String(index),
+          text: value,
+          config: {},
+          settings: { params: {}, forms: {} }
+        }))
+      }) as NonNullable<typeof component.note>;
+    const initial = makeNote('saved');
+    component.getNote({ op: OP.NOTE, msgId: 'initial-read', data: { note: initial } });
+    expect(initial.paragraphs[0].focus).toBe(true);
+
+    const editor = new NotebookParagraphComponent(
+      messageService as unknown as MessageService,
+      new ElementRef(document.createElement('div')),
+      {} as NoteVarShareService,
+      {} as NzModalService,
+      {} as ShortcutService,
+      { isParagraphRunning: () => false } as unknown as NoteStatusService,
+      { markForCheck: vi.fn() } as unknown as ChangeDetectorRef,
+      ngZService
+    );
+    editor.notebookParagraphResultComponents = new QueryList();
+    editor.note = initial;
+    editor.paragraph = initial.paragraphs[1];
+    editor.originalText = 'saved';
+    editor.paragraph.focus = true;
+    const commit = vi.spyOn(editor, 'commitParagraph');
+    editor.textChanged('draft');
+    component.listOfNotebookParagraphComponent = new QueryList<NotebookParagraphComponent>();
+    component.listOfNotebookParagraphComponent.reset([editor]);
+
+    const update = makeNote('saved');
+    const added = { ...update.paragraphs[0], id: 'new', text: 'added' };
+    update.paragraphs.unshift(added);
+    component.getNote({ op: OP.NOTE, data: { note: update } });
+
+    expect(component.note?.paragraphs[0].focus).toBeFalsy();
+    expect(component.note?.paragraphs[2]).toBe(editor.paragraph);
+    expect(editor.paragraph.text).toBe('draft');
+    expect(editor.paragraph.focus).toBe(true);
+    expect(editor.dirtyText).toBe('draft');
+
+    component.getNote({ op: OP.NOTE, data: { note: makeNote('remote') } });
+    expect(editor.paragraph.text).toBe('remote');
+    expect(editor.originalText).toBe('remote');
+    expect(editor.dirtyText).toBeUndefined();
+    const read = makeNote('reloaded');
+    component.getNote({ op: OP.NOTE, msgId: 'reload', data: { note: read } });
+    expect(component.note).toBe(read);
+    expect(read.paragraphs[0].focus).toBe(true);
+    expect(commit).not.toHaveBeenCalled();
+    editor.ngOnDestroy();
   });
 
   it('clears models missing from a reconnected NOTE snapshot without disconnecting existing outputs', () => {
@@ -384,11 +478,7 @@ describe('NotebookComponent', () => {
 
   it('retires the assistant before the next route note loads and ignores old NOTE replies', () => {
     const { component, params, routeParams, messageService } = createComponent();
-    const oldNote = {
-      id: 'note-b',
-      config: {},
-      paragraphs: []
-    } as NonNullable<typeof component.note>;
+    const oldNote = createNote();
     component.note = oldNote;
     const retire = vi.fn();
     component.assistantHost = { retire } as unknown as AssistantHostComponent;
