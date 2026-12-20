@@ -11,94 +11,108 @@
  */
 
 import { expect, test } from '@playwright/test';
-import { NotebookReposPage, NotebookRepoItemPage } from '../../../models/notebook-repos-page';
+import type { NotebookRepo } from '../../../../src/app/interfaces/notebook-repo';
+import { NOTEBOOK_REPOS_BRANCHES, NotebookReposPage, NotebookRepoItemPage } from '../../../models/notebook-repos-page';
 import { addPageAnnotationBeforeEach, waitForZeppelinReady, PAGES } from '../../../utils';
 
-test.describe('Notebook Repository Item - Settings', () => {
-  addPageAnnotationBeforeEach(PAGES.WORKSPACE.NOTEBOOK_REPOS_ITEM);
+for (const branch of NOTEBOOK_REPOS_BRANCHES) {
+  test.describe(`Notebook Repository Item - Settings (${branch.label})`, () => {
+    addPageAnnotationBeforeEach(PAGES.WORKSPACE.NOTEBOOK_REPOS_ITEM);
 
-  let notebookReposPage: NotebookReposPage;
-  let repoItemPage: NotebookRepoItemPage;
-  let firstRepoName: string;
+    let repo: NotebookRepo;
+    let inputs: string[];
+    let repoItemPage: NotebookRepoItemPage;
 
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/#/');
-    await waitForZeppelinReady(page);
-    notebookReposPage = new NotebookReposPage(page);
-    await notebookReposPage.navigate();
+    test.beforeEach(async ({ page }) => {
+      await test.step('Given the configured repository settings are available', async () => {
+        await page.goto('/#/');
+        await waitForZeppelinReady(page);
+        [repo] = await new NotebookReposPage(page).navigateWithSettings(branch);
+        inputs = repo.settings.filter(setting => setting.type === 'INPUT').map(setting => setting.name);
+        repoItemPage = new NotebookRepoItemPage(page, repo.name);
+      });
+    });
 
-    // JUSTIFIED: .first() picks the first configured repo; tests require at least one repo to be present
-    const firstCard = notebookReposPage.repositoryItems.first();
-    firstRepoName = (await firstCard.getAttribute('data-repo-name')) || '';
-    expect(firstRepoName, 'No repository found — ensure at least one repo is configured').not.toBe('');
-    repoItemPage = new NotebookRepoItemPage(page, firstRepoName);
+    test('should display settings table with headers', async () => {
+      await test.step('Then the settings table has Name and Value columns', async () => {
+        await expect(repoItemPage.settingTable).toBeVisible();
+
+        await expect(repoItemPage.settingHeaders).toHaveText(['Name', 'Value']);
+      });
+    });
+
+    test('shows all settings and a text box for each INPUT in edit mode', async () => {
+      expect(inputs.length).toBeGreaterThan(0);
+
+      await test.step('When Edit is clicked', () => repoItemPage.clickEdit());
+
+      await test.step('Then every setting has a row and each INPUT shows a text box', async () => {
+        await expect(repoItemPage.settingRows).toHaveCount(repo.settings.length);
+        for (const setting of inputs) {
+          await expect(repoItemPage.settingInput(setting)).toBeVisible();
+        }
+      });
+    });
+
+    test('should update input value in edit mode', async () => {
+      expect(inputs.length).toBeGreaterThan(0);
+      const input = repoItemPage.settingInput(inputs[0]);
+      const testValue = 'test-value';
+
+      await test.step('When the first input is edited', async () => {
+        await repoItemPage.clickEdit();
+        await input.fill(testValue);
+      });
+
+      await test.step('Then the input displays the new value', async () => {
+        await expect(input).toHaveValue(testValue);
+      });
+    });
+
+    test('should display setting name and value in display mode', async () => {
+      await test.step('Then the first setting shows both its name and its value', async () => {
+        // JUSTIFIED: any row is sufficient — testing Name/Value column structure shared by all rows
+        const firstRow = repoItemPage.settingRows.first();
+        // JUSTIFIED: td.first() = Name column in the fixed 2-column settings table
+        const nameCell = firstRow.getByRole('cell').first();
+        // JUSTIFIED: td.nth(1) = Value column in the fixed 2-column settings table
+        const valueCell = firstRow.getByRole('cell').nth(1);
+
+        await expect(nameCell).toBeVisible();
+        await expect(valueCell).toBeVisible();
+
+        await expect(nameCell).toHaveText(/\S/);
+        await expect(valueCell).toHaveText(/\S/);
+      });
+    });
   });
 
-  test('should display settings table with headers', async () => {
-    await expect(repoItemPage.settingTable).toBeVisible();
+  test.describe(`Notebook Repository Item - Dropdown (${branch.label})`, () => {
+    addPageAnnotationBeforeEach(PAGES.WORKSPACE.NOTEBOOK_REPOS_ITEM);
 
-    const headers = repoItemPage.settingTable.locator('thead th');
-    await expect(headers.filter({ hasText: 'Name' })).toBeVisible();
-    await expect(headers.filter({ hasText: 'Value' })).toBeVisible();
+    test('shows a selector for a DROPDOWN setting in edit mode', async ({ page }) => {
+      const setting = { name: 'Storage type', type: 'DROPDOWN', value: ['Local', 'Remote'], selected: 'Local' };
+
+      const repoItemPage = await test.step('Given a repository with a DROPDOWN setting', async () => {
+        await page.goto('/#/');
+        await waitForZeppelinReady(page);
+        await page.route('**/api/notebook-repositories', async route => {
+          const response = await route.fetch();
+          const json = await response.json();
+          const [repo]: NotebookRepo[] = json.body;
+          repo.settings.push(setting);
+          await route.fulfill({ response, json });
+        });
+
+        const [repo] = await new NotebookReposPage(page).navigateWithSettings(branch);
+        return new NotebookRepoItemPage(page, repo.name);
+      });
+
+      await test.step('When Edit is clicked', () => repoItemPage.clickEdit());
+
+      await test.step('Then the DROPDOWN setting shows a selector', async () => {
+        await expect(repoItemPage.settingDropdown(setting.name)).toBeVisible();
+      });
+    });
   });
-
-  test('should show input controls for INPUT type settings in edit mode', async ({ page }) => {
-    await repoItemPage.clickEdit();
-
-    const inputRows = repoItemPage.settingRows.filter({ has: page.locator('input[nz-input]') });
-    await expect(inputRows).not.toHaveCount(0); // repo must have at least one INPUT-type setting
-
-    const count = await inputRows.count();
-    for (let i = 0; i < count; i++) {
-      // JUSTIFIED: nth(i) iterates all INPUT-type rows deterministically; order matches server-defined settings
-      const input = inputRows.nth(i).locator('input[nz-input]');
-      await expect(input).toBeVisible();
-      await expect(input).toHaveAttribute('nz-input');
-    }
-  });
-
-  test('should show dropdown controls for DROPDOWN type settings in edit mode', async ({ page }) => {
-    await repoItemPage.clickEdit();
-
-    const dropdownRows = repoItemPage.settingRows.filter({ has: page.locator('nz-select') });
-    const count = await dropdownRows.count();
-    test.skip(count === 0, 'VFSNotebookRepo has no DROPDOWN-type settings in this environment');
-
-    for (let i = 0; i < count; i++) {
-      // JUSTIFIED: nth(i) iterates all DROPDOWN-type rows deterministically; order matches server-defined settings
-      await expect(dropdownRows.nth(i).locator('nz-select')).toBeVisible();
-    }
-  });
-
-  test('should update input value in edit mode', async ({ page }) => {
-    await repoItemPage.clickEdit();
-
-    const inputRows = repoItemPage.settingRows.filter({ has: page.locator('input[nz-input]') });
-    await expect(inputRows).not.toHaveCount(0); // repo must have at least one INPUT-type setting
-
-    // JUSTIFIED: any INPUT-type row works — all share the same input control structure
-    const firstRow = inputRows.first();
-    // JUSTIFIED: td.first() is the Name column in the fixed 2-column settings table
-    const settingName = (await firstRow.locator('td').first().textContent()) || '';
-    const testValue = 'test-value';
-    await repoItemPage.fillSettingInput(settingName, testValue);
-    expect(await repoItemPage.getSettingInputValue(settingName)).toBe(testValue);
-  });
-
-  test('should display setting name and value in display mode', async () => {
-    // JUSTIFIED: any row is sufficient — testing Name/Value column structure shared by all rows
-    const firstRow = repoItemPage.settingRows.first();
-    // JUSTIFIED: td.first() = Name column in the fixed 2-column settings table
-    const nameCell = firstRow.locator('td').first();
-    // JUSTIFIED: td.nth(1) = Value column in the fixed 2-column settings table
-    const valueCell = firstRow.locator('td').nth(1);
-
-    await expect(nameCell).toBeVisible();
-    await expect(valueCell).toBeVisible();
-
-    const nameText = await nameCell.textContent();
-    expect(nameText).not.toBe('');
-    const valueText = await valueCell.textContent();
-    expect(valueText).not.toBe('');
-  });
-});
+}

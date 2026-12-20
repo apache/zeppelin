@@ -11,72 +11,45 @@
  */
 
 import { expect, test } from '@playwright/test';
-import { NotebookReposPage, NotebookRepoItemPage } from '../../../models/notebook-repos-page';
+import type { NotebookRepo } from '../../../../src/app/interfaces/notebook-repo';
+import { NOTEBOOK_REPOS_BRANCHES, NotebookReposPage, NotebookRepoItemPage } from '../../../models/notebook-repos-page';
 import { addPageAnnotationBeforeEach, waitForZeppelinReady, PAGES } from '../../../utils';
 
-test.describe('Notebook Repository Item - Form Validation', () => {
-  addPageAnnotationBeforeEach(PAGES.WORKSPACE.NOTEBOOK_REPOS_ITEM);
+for (const branch of NOTEBOOK_REPOS_BRANCHES) {
+  test.describe(`Notebook Repository Item - Form Validation (${branch.label})`, () => {
+    addPageAnnotationBeforeEach(PAGES.WORKSPACE.NOTEBOOK_REPOS_ITEM);
 
-  let notebookReposPage: NotebookReposPage;
-  let repoItemPage: NotebookRepoItemPage;
-  let firstRepoName: string;
+    let repo: NotebookRepo;
+    let repoItemPage: NotebookRepoItemPage;
 
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/#/');
-    await waitForZeppelinReady(page);
-    notebookReposPage = new NotebookReposPage(page);
-    await notebookReposPage.navigate();
+    test.beforeEach(async ({ page }) => {
+      await test.step('Given the repository settings have loaded', async () => {
+        await page.goto('/#/');
+        await waitForZeppelinReady(page);
+        [repo] = await new NotebookReposPage(page).navigateWithSettings(branch);
+        repoItemPage = new NotebookRepoItemPage(page, repo.name);
+      });
+    });
 
-    // JUSTIFIED: .first() picks the first configured repo; tests require at least one repo to be present
-    const firstCard = notebookReposPage.repositoryItems.first();
-    firstRepoName = (await firstCard.getAttribute('data-repo-name')) || '';
-    expect(firstRepoName, 'No repository found — ensure at least one repo is configured').not.toBe('');
-    repoItemPage = new NotebookRepoItemPage(page, firstRepoName);
+    test('disables Save for an empty input and enables it after correction', async () => {
+      const inputs = repo.settings.filter(setting => setting.type === 'INPUT');
+      expect(inputs.length).toBeGreaterThan(0);
+      const input = repoItemPage.settingInput(inputs[0].name);
+
+      await test.step('When a required setting is cleared', async () => {
+        await repoItemPage.clickEdit();
+        await input.clear();
+      });
+
+      await test.step('Then Save is disabled', async () => {
+        await expect(repoItemPage.saveButton).toBeDisabled();
+      });
+
+      await test.step('When the setting is corrected', () => input.fill('valid-value'));
+
+      await test.step('Then Save is enabled', async () => {
+        await expect(repoItemPage.saveButton).toBeEnabled();
+      });
+    });
   });
-
-  test('should disable save button when form is invalid', async () => {
-    await repoItemPage.clickEdit();
-
-    // JUSTIFIED: any row is sufficient — all rows share the same save-disable-on-empty behavior
-    const firstRow = repoItemPage.settingRows.first();
-    // JUSTIFIED: td.first() is the Name column in the fixed 2-column settings table
-    const settingName = (await firstRow.locator('td').first().textContent()) || '';
-
-    await repoItemPage.fillSettingInput(settingName, '');
-
-    await expect(repoItemPage.saveButton).not.toBeEnabled();
-  });
-
-  test('should enable save button when form is valid', async () => {
-    await repoItemPage.clickEdit();
-
-    // JUSTIFIED: any row is sufficient — all rows share the same save-enable-on-valid behavior
-    const firstRow = repoItemPage.settingRows.first();
-    // JUSTIFIED: td.first() is the Name column in the fixed 2-column settings table
-    const settingName = (await firstRow.locator('td').first().textContent()) || '';
-
-    const originalValue = await repoItemPage.getSettingInputValue(settingName);
-    await repoItemPage.fillSettingInput(settingName, originalValue || 'valid-value');
-
-    await expect(repoItemPage.saveButton).toBeEnabled();
-  });
-
-  test('should have editable controls for every setting row in edit mode', async () => {
-    const settingRows = await repoItemPage.settingRows.count();
-
-    await repoItemPage.clickEdit();
-
-    for (let i = 0; i < settingRows; i++) {
-      // JUSTIFIED: nth(i) iterates all rows deterministically; order matches server-defined settings
-      const row = repoItemPage.settingRows.nth(i);
-      const input = row.locator('input[nz-input]');
-      const select = row.locator('nz-select');
-      await expect(input.or(select), `Row ${i} must have an editable control in edit mode`).toBeVisible();
-      const isInputRow = await input.isVisible();
-      if (isInputRow) {
-        // JUSTIFIED: attribute check only applies to INPUT-type rows; DROPDOWN-type rows use nz-select and have no nz-input
-        await expect(input).toHaveAttribute('nz-input');
-      }
-    }
-  });
-});
+}

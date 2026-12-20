@@ -10,13 +10,19 @@
  * limitations under the License.
  */
 
-import { Locator, Page } from '@playwright/test';
+import { expect, Locator, Page } from '@playwright/test';
 import { waitForZeppelinReady } from '../utils';
 import { BasePage } from './base-page';
+
+export const CONFIGURATION_BRANCHES = [
+  { label: 'Angular table', query: '', mount: false },
+  { label: 'React table', query: '?reactConfiguration=true', mount: true }
+] as const;
 
 export class ConfigurationPage extends BasePage {
   readonly pageDescription: Locator;
   readonly table: Locator;
+  readonly reactMountedTable: Locator;
   readonly headerCells: Locator;
   readonly rows: Locator;
 
@@ -26,17 +32,23 @@ export class ConfigurationPage extends BasePage {
     // A shared id, not the ng-zorro element: this page is a migration seam and
     // these tests have to survive the flip.
     this.table = page.locator('[data-testid="configuration-table"]');
+    this.reactMountedTable = page.getByTestId('react-configuration-table').getByTestId('configuration-table');
     this.headerCells = this.table.locator('thead th');
     // Both antd and ng-zorro render the "no data" state as a row, so exclude it
     // to keep the counts about actual configuration entries.
     this.rows = this.table.locator('tbody tr:has(td:nth-child(2))');
   }
 
-  async navigate(): Promise<void> {
-    await this.navigateToRoute('/configuration', { timeout: 60000 });
-    await this.page.waitForURL('**/#/configuration', { timeout: 60000 });
+  async navigate(query = ''): Promise<void> {
+    await this.navigateToRoute(`/configuration${query}`, { timeout: 60000 });
+    await this.page.waitForURL(url => url.hash === `#/configuration${query}`, { timeout: 60000 });
     await waitForZeppelinReady(this.page);
     await this.zeppelinPageHeader.filter({ hasText: 'Configurations' }).waitFor({ state: 'visible' });
+  }
+
+  async expectBranch(branch: (typeof CONFIGURATION_BRANCHES)[number]): Promise<void> {
+    await expect(this.table).toBeVisible({ timeout: 15000 });
+    await expect(this.reactMountedTable).toHaveCount(branch.mount ? 1 : 0, { timeout: 15000 });
   }
 
   /** `[name, value]` for every rendered entry, in the order the page shows them. */

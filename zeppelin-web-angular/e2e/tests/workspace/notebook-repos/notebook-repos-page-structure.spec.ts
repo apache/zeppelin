@@ -11,33 +11,42 @@
  */
 
 import { expect, test } from '@playwright/test';
-import { NotebookReposPage } from '../../../models/notebook-repos-page';
+import { NOTEBOOK_REPOS_BRANCHES, NotebookReposPage, NotebookRepoItemPage } from '../../../models/notebook-repos-page';
 import { addPageAnnotationBeforeEach, waitForZeppelinReady, PAGES } from '../../../utils';
 
-test.describe('Notebook Repository Page - Structure', () => {
-  addPageAnnotationBeforeEach(PAGES.WORKSPACE.NOTEBOOK_REPOS);
+for (const branch of NOTEBOOK_REPOS_BRANCHES) {
+  test.describe(`Notebook Repository Page - Structure (${branch.label})`, () => {
+    addPageAnnotationBeforeEach(PAGES.WORKSPACE.NOTEBOOK_REPOS);
 
-  let notebookReposPage: NotebookReposPage;
+    let notebookReposPage: NotebookReposPage;
+    let repoNames: string[];
 
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/#/');
-    await waitForZeppelinReady(page);
-    notebookReposPage = new NotebookReposPage(page);
-    await notebookReposPage.navigate();
+    test.beforeEach(async ({ page }) => {
+      await test.step('Given the repository list has loaded', async () => {
+        await page.goto('/#/');
+        await waitForZeppelinReady(page);
+        notebookReposPage = new NotebookReposPage(page);
+        const repositories = await notebookReposPage.navigateWithSettings(branch);
+        repoNames = repositories.map(repo => repo.name);
+      });
+    });
+
+    test('should display page header with correct title and description', async () => {
+      await test.step('Then the header explains repository management', async () => {
+        await expect(notebookReposPage.zeppelinPageHeader).toBeVisible();
+        await expect(notebookReposPage.zeppelinPageHeader).toContainText('Notebook Repository');
+        await expect(notebookReposPage.pageDescription).toContainText("Manage your Notebook Repositories' settings.");
+      });
+    });
+
+    test('should display all repository items with names', async ({ page }) => {
+      await test.step('Then each configured repository has a named card', async () => {
+        await expect(notebookReposPage.repositoryItems).toHaveCount(repoNames.length);
+        for (const name of repoNames) {
+          const item = new NotebookRepoItemPage(page, name);
+          await expect(item.repositoryName).toBeVisible();
+        }
+      });
+    });
   });
-
-  test('should display page header with correct title and description', async () => {
-    await expect(notebookReposPage.zeppelinPageHeader).toBeVisible();
-    await expect(notebookReposPage.zeppelinPageHeader).toContainText('Notebook Repository');
-    await expect(notebookReposPage.pageDescription).toContainText("Manage your Notebook Repositories' settings.");
-  });
-
-  test('should display all repository items with names', async () => {
-    await expect(notebookReposPage.repositoryItems).not.toHaveCount(0);
-    // JUSTIFIED: .first() samples the first repo card; all cards share the same title structure
-    const firstCard = notebookReposPage.repositoryItems.first();
-    await expect(firstCard).toHaveAttribute('data-repo-name', /.+/);
-    const repoName = (await firstCard.getAttribute('data-repo-name'))!;
-    await expect(firstCard.getByText(repoName, { exact: true })).toBeVisible();
-  });
-});
+}

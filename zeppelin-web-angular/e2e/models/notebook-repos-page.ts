@@ -11,6 +11,7 @@
  */
 
 import { expect, JSHandle, Locator, Page } from '@playwright/test';
+import type { NotebookRepo } from '../../src/app/interfaces/notebook-repo';
 import { waitForZeppelinReady } from '../utils';
 import { BasePage } from './base-page';
 
@@ -64,11 +65,28 @@ export class NotebookReposPage extends BasePage {
   // found and fixed; this method exists so a future branch-parametrized spec can't reopen it by omission.
   async navigateBranch(branch: (typeof NOTEBOOK_REPOS_BRANCHES)[number]): Promise<void> {
     await this.navigate(branch.query);
+    // JUSTIFIED: any visible card confirms the list has rendered before checking the branch.
+    await expect(this.repositoryItems.first()).toBeVisible({ timeout: 15000 });
     await expect(this.reactMountedList).toHaveCount(branch.mount ? 1 : 0);
+  }
+
+  async navigateWithSettings(branch: (typeof NOTEBOOK_REPOS_BRANCHES)[number]): Promise<NotebookRepo[]> {
+    const [response] = await Promise.all([
+      this.page.waitForResponse(
+        res => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/notebook-repositories'
+      ),
+      this.navigateBranch(branch)
+    ]);
+    expect(response.ok()).toBe(true);
+    const repositories: NotebookRepo[] = (await response.json()).body;
+    expect(repositories.length).toBeGreaterThan(0);
+    return repositories;
   }
 }
 
 export const getNotebookRepoSettingRows = (root: Locator): Locator => root.locator('tbody tr:has(td:nth-child(2))');
+
+const SETTING_DROPDOWN = '.ant-select, .zeppelin-react-select';
 
 export class NotebookRepoItemPage extends BasePage {
   readonly repositoryCard: Locator;
@@ -77,6 +95,7 @@ export class NotebookRepoItemPage extends BasePage {
   readonly saveButton: Locator;
   readonly cancelButton: Locator;
   readonly settingTable: Locator;
+  readonly settingHeaders: Locator;
   readonly settingRows: Locator;
 
   constructor(page: Page, repoName: string) {
@@ -87,12 +106,28 @@ export class NotebookRepoItemPage extends BasePage {
     this.saveButton = this.repositoryCard.locator('button:has-text("Save")');
     this.cancelButton = this.repositoryCard.locator('button:has-text("Cancel")');
     this.settingTable = this.repositoryCard.getByRole('table');
+    this.settingHeaders = this.settingTable.locator('thead th');
     this.settingRows = getNotebookRepoSettingRows(this.repositoryCard);
+  }
+
+  settingRow(name: string): Locator {
+    return this.settingRows.filter({ has: this.page.getByRole('cell', { name, exact: true }) });
+  }
+
+  settingInput(name: string): Locator {
+    // A select can contain its own search textbox. It must not satisfy an INPUT setting.
+    return this.settingRow(name)
+      .filter({ hasNot: this.page.locator(SETTING_DROPDOWN) })
+      .getByRole('textbox');
+  }
+
+  settingDropdown(name: string): Locator {
+    return this.settingRow(name).locator(SETTING_DROPDOWN);
   }
 
   async clickEdit(): Promise<void> {
     await this.editButton.click({ timeout: 15000 });
-    // Wait for Angular to swap to edit mode before returning. Without this,
+    // Wait for the repository card to swap to edit mode before returning. Without this,
     // a follow-up assertion like `expect(editButton).not.toBeVisible()` races
     // against the re-render and intermittently sees the button still present.
     await this.saveButton.waitFor({ state: 'visible', timeout: 10000 });
@@ -109,8 +144,7 @@ export class NotebookRepoItemPage extends BasePage {
   }
 
   async fillSettingInput(settingName: string, value: string): Promise<void> {
-    const row = this.repositoryCard.locator('tbody tr').filter({ hasText: settingName });
-    const input = row.getByRole('textbox');
+    const input = this.settingInput(settingName);
     await this.fillAndVerifyInput(input, value);
   }
 
@@ -147,8 +181,7 @@ export class NotebookRepoItemPage extends BasePage {
   }
 
   async getSettingInputValue(settingName: string): Promise<string> {
-    const row = this.repositoryCard.locator('tbody tr').filter({ hasText: settingName });
-    const input = row.getByRole('textbox');
+    const input = this.settingInput(settingName);
     return await input.inputValue();
   }
 
