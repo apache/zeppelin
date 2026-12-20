@@ -52,6 +52,8 @@ export const ParagraphStatus = ParagraphStates;
 export abstract class ParagraphBase extends MessageListenersManager {
   paragraph?: ParagraphItem;
   dirtyText?: string;
+  // A run echoes its text, while an explicit save has a correlated reply.
+  protected pendingEdit?: { text: string; msgId?: string };
   originalText?: string;
   isEntireNoteRunning = false;
   revisionView = false;
@@ -389,6 +391,20 @@ export abstract class ParagraphBase extends MessageListenersManager {
     savedText: string
   ): { acknowledged: boolean; hasNewerSave: boolean; rebased: boolean } {
     const pendingSave = msgId === undefined ? undefined : this.pendingParagraphSaves.get(msgId);
+    if (
+      this.pendingEdit &&
+      this.pendingEdit.text === savedText &&
+      (this.pendingEdit.msgId === undefined || this.pendingEdit.msgId === msgId)
+    ) {
+      this.pendingEdit = undefined;
+      this.originalText = savedText;
+      if (this.dirtyText === savedText) {
+        this.dirtyText = undefined;
+      }
+      if (!pendingSave) {
+        return { acknowledged: true, hasNewerSave: false, rebased: false };
+      }
+    }
     if (pendingSave === undefined) {
       return { acknowledged: false, hasNewerSave: false, rebased: false };
     }
@@ -428,6 +444,7 @@ export abstract class ParagraphBase extends MessageListenersManager {
       const staleBroadcastOfSavedText = hasLocalEdit && this.originalText === newPara.text;
       if (!staleSaveAcknowledgement && !staleBroadcastOfSavedText) {
         this.paragraph.text = newPara.text;
+        this.pendingEdit = undefined;
         this.dirtyText = undefined;
         this.originalText = newPara.text;
       }

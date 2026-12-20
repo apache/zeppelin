@@ -1,0 +1,107 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { ElementRef } from '@angular/core';
+import { OP, type ParagraphItem } from '@zeppelin/sdk';
+import { NEVER } from 'rxjs';
+import { describe, expect, it, vi } from 'vitest';
+
+import { NotebookParagraphComponent } from './paragraph.component';
+
+vi.mock('../../share/result/result.component', () => ({
+  NotebookParagraphResultComponent: class NotebookParagraphResultComponent {}
+}));
+
+const createEditor = () => {
+  const service = {
+    receive: () => NEVER,
+    receiveEnvelope: () => NEVER,
+    runParagraph: vi.fn(),
+    commitParagraph: vi.fn(() => 'save-1')
+  };
+  const editor = new NotebookParagraphComponent(
+    ...([
+      service,
+      new ElementRef(document.createElement('div')),
+      {},
+      {},
+      {},
+      { isParagraphRunning: () => false },
+      { markForCheck: vi.fn() },
+      {}
+    ] as unknown as ConstructorParameters<typeof NotebookParagraphComponent>)
+  );
+  editor.note = { id: 'note' } as typeof editor.note;
+  editor.paragraph = {
+    id: 'A',
+    text: 'old',
+    config: { editorSetting: {} },
+    settings: { params: {}, forms: {} },
+    results: {}
+  } as ParagraphItem;
+  editor.originalText = 'old';
+  editor.textChanged('edited');
+  return { editor, service };
+};
+
+describe('paragraph edit confirmation', () => {
+  for (const action of ['runParagraph', 'saveParagraph'] as const) {
+    it(`keeps an unconfirmed ${action} edit across reconnect without repeating the run`, () => {
+      const { editor, service } = createEditor();
+      editor[action]();
+      editor.saveParagraph();
+      expect(editor.originalText).toBe('old');
+      expect(editor.dirtyText).toBe('edited');
+      expect(service.commitParagraph).toHaveBeenCalledTimes(action === 'saveParagraph' ? 1 : 0);
+      const snapshot = { ...editor.paragraph, text: 'old' };
+      expect(editor.recoverEdit(snapshot).text).toBe('edited');
+      expect(service.commitParagraph).toHaveBeenCalledTimes(action === 'saveParagraph' ? 2 : 1);
+      expect(service.runParagraph).toHaveBeenCalledTimes(action === 'runParagraph' ? 1 : 0);
+    });
+
+    it(`accepts a matching ${action} response even without a change in paragraph fields`, () => {
+      const { editor } = createEditor();
+      editor[action]();
+      editor.paragraphData({
+        op: OP.PARAGRAPH,
+        data: { paragraph: { ...editor.paragraph } },
+        msgId: action === 'saveParagraph' ? 'save-1' : undefined
+      });
+      expect(editor.originalText).toBe('edited');
+      expect(editor.dirtyText).toBeUndefined();
+    });
+
+    it(`preserves a newer edit when a ${action} response arrives`, () => {
+      const { editor } = createEditor();
+      editor[action]();
+      editor.textChanged('');
+      editor.paragraphData({
+        op: OP.PARAGRAPH,
+        data: { paragraph: { ...editor.paragraph, text: 'edited' } },
+        msgId: action === 'saveParagraph' ? 'save-1' : undefined
+      });
+      expect(editor.originalText).toBe('edited');
+      expect(editor.paragraph.text).toBe('');
+      expect(editor.dirtyText).toBe('');
+    });
+  }
+
+  it('does not replay a save over changed server text or a successful commit with a lost reply', () => {
+    const { editor, service } = createEditor();
+    editor.saveParagraph();
+    for (const text of ['remote', 'edited']) {
+      const snapshot = { ...editor.paragraph, text };
+      expect(editor.recoverEdit(snapshot)).toBe(snapshot);
+    }
+    expect(service.commitParagraph).toHaveBeenCalledTimes(1);
+  });
+});

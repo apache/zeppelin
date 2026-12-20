@@ -105,6 +105,12 @@ export class NotebookComponent extends MessageListenersManager implements OnInit
       // Read replies replay the registry; ordinary NOTE broadcasts do not.
       if (message.msgId) {
         this.ngZService.clearNoteContextValues(note.id);
+        if (!this.revisionView && this.note?.id === note.id && this.listOfNotebookParagraphComponent?.length) {
+          const editors = new Map(this.listOfNotebookParagraphComponent.map(view => [view.paragraph.id, view]));
+          nextNote.paragraphs = nextNote.paragraphs.map(
+            snapshot => editors.get(snapshot.id)?.recoverEdit(snapshot) ?? snapshot
+          );
+        }
       }
       this.note = nextNote;
       if (paragraphId) {

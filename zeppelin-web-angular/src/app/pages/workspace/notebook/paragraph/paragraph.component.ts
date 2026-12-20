@@ -39,6 +39,7 @@ import { ParagraphBase } from '@zeppelin/core';
 import {
   InterpreterBindingItem,
   Note,
+  OP,
   ParagraphConfigResult,
   ParagraphItem,
   ParagraphIResultsMsgItem,
@@ -191,7 +192,7 @@ export class NotebookParagraphComponent
   textChanged(text: string) {
     this.dirtyText = text;
     this.paragraph.text = text;
-    if (this.dirtyText !== this.originalText) {
+    if (this.dirtyText !== (this.pendingEdit?.text ?? this.originalText)) {
       if (this.collaborativeMode) {
         this.sendPatch();
       } else {
@@ -249,14 +250,35 @@ export class NotebookParagraphComponent
     this.commitParagraph();
   }
 
+  recoverEdit(snapshot: ParagraphItem): ParagraphItem {
+    // A different server edit must not be overwritten by an automatic retry.
+    if (
+      this.collaborativeMode ||
+      this.revisionView ||
+      this.viewOnly ||
+      this.dirtyText === undefined ||
+      snapshot.text !== this.originalText ||
+      snapshot.text === this.dirtyText
+    ) {
+      return snapshot;
+    }
+    // Keep the mounted editor. Retry only the text save, never the execution.
+    this.pendingEdit = undefined;
+    this.paragraphData({ op: OP.PARAGRAPH, data: { paragraph: snapshot } });
+    this.saveParagraph();
+    return this.paragraph;
+  }
+
   saveParagraph() {
     const dirtyText = this.paragraph.text;
-    if (dirtyText === undefined || dirtyText === this.originalText) {
+    if (dirtyText === undefined || dirtyText === (this.pendingEdit?.text ?? this.originalText)) {
       return;
     }
     this.commitParagraph();
-    this.originalText = dirtyText;
-    this.dirtyText = undefined;
+    if (this.collaborativeMode) {
+      this.originalText = dirtyText;
+      this.dirtyText = undefined;
+    }
     this.cdr.markForCheck();
   }
 
@@ -387,8 +409,12 @@ export class NotebookParagraphComponent
     if (!this.paragraph.config.editorSetting) {
       throw new Error('editorSetting is required');
     }
-    this.originalText = text;
-    this.dirtyText = undefined;
+    if (this.collaborativeMode) {
+      this.originalText = text;
+      this.dirtyText = undefined;
+    } else if (this.dirtyText === text) {
+      this.pendingEdit = { text };
+    }
 
     if (this.paragraph.config.editorSetting.editOnDblClick) {
       this.paragraph.config.editorHide = true;
@@ -524,6 +550,9 @@ export class NotebookParagraphComponent
     const baseChecksum = this.collaborativeMode ? textChecksum(this.originalText || '') : undefined;
     const msgId = this.messageService.commitParagraph(id, title, text, config, params, this.note.id, baseChecksum);
     this.trackParagraphSave(msgId, baseChecksum !== undefined);
+    if (!this.collaborativeMode && this.dirtyText === text) {
+      this.pendingEdit = { text, msgId };
+    }
     this.cdr.markForCheck();
   }
 
