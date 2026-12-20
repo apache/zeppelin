@@ -121,7 +121,9 @@ admin = *
 #
 /api/version = anon
 /api/cluster/address = anon
-# Allow all authenticated users to restart interpreters on a notebook page.
+# Allow all authenticated users to restart scoped or isolated interpreter targets on a notebook
+# page. Global restarts use /api/interpreter/restart/{settingId} and are authorized by the
+# /api/interpreter/** rule below.
 # Comment out the following line if you would like to authorize only admin users to restart interpreters.
 /api/interpreter/setting/restart/** = authc
 /api/interpreter/** = authc, roles[admin]

@@ -315,6 +315,8 @@ class InterpreterRestApiTest extends AbstractTestRestApi {
   void testInterpreterRestart() throws IOException, InterruptedException {
     String noteId = null;
     try {
+      notebook.getInterpreterSettingManager().getByName("md")
+          .getOption().setPerNote(InterpreterOption.SCOPED);
       // when: create new note
       noteId = notebook.createNote("note1", anonymous);
 
@@ -357,8 +359,12 @@ class InterpreterRestApiTest extends AbstractTestRestApi {
       for (InterpreterSetting setting : settings) {
         if (setting.getName().equals("md")) {
           // call restart interpreter API
-          CloseableHttpResponse put = httpPut("/interpreter/setting/restart/" + setting.getId(), "");
+          JsonObject request = new JsonObject();
+          request.addProperty("noteId", noteId);
+          CloseableHttpResponse put = httpPut("/interpreter/setting/restart/" + setting.getId(),
+              request.toString());
           assertThat("test interpreter restart:", put, isAllowed());
+          assertRestartResponse(put);
           put.close();
           break;
         }
@@ -470,16 +476,27 @@ class InterpreterRestApiTest extends AbstractTestRestApi {
       assertThat("scoped interpreter restart:", put, isAllowed());
       put.close();
 
-      // Restart shared mode of Interpreter for note.
+      // A note-scoped request must not close a target shared by other notes or users.
       mdIntpSetting.getOption().setPerNote(InterpreterOption.SHARED);
       put = httpPut("/interpreter/setting/restart/" + mdIntpSetting.getId(), jsonRequest);
-      assertThat("shared interpreter restart:", put, isAllowed());
+      assertThat("shared interpreter restart:", put, isForbidden());
       put.close();
 
     } finally {
       if (null != noteId) {
         notebook.removeNote(noteId, anonymous);
       }
+    }
+  }
+
+  @Test
+  void testRestartInterpreterSettingGlobally() throws IOException {
+    InterpreterSetting setting = notebook.getInterpreterSettingManager().getByName("md");
+
+    try (CloseableHttpResponse put =
+        httpPut("/interpreter/restart/" + setting.getId(), "")) {
+      assertThat("global interpreter restart:", put, isAllowed());
+      assertRestartResponse(put);
     }
   }
 
@@ -510,6 +527,13 @@ class InterpreterRestApiTest extends AbstractTestRestApi {
   private JsonObject getBodyFieldFromResponse(String rawResponse) {
     JsonObject response = gson.fromJson(rawResponse, JsonElement.class).getAsJsonObject();
     return response.getAsJsonObject("body");
+  }
+
+  private void assertRestartResponse(CloseableHttpResponse response) throws IOException {
+    String rawResponse = EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
+    JsonObject json = gson.fromJson(rawResponse, JsonObject.class);
+    assertEquals(1, json.entrySet().size());
+    assertEquals("OK", json.get("status").getAsString());
   }
 
   private JsonArray getArrayBodyFieldFromResponse(String rawResponse) {

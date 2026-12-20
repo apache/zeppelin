@@ -2,6 +2,7 @@ describe('Controller: NotebookCtrl', function() {
   beforeEach(angular.mock.module('zeppelinWebApp'));
 
   let scope;
+  let $httpBackend;
 
   let websocketMsgSrvMock = {
     getNote: function() {},
@@ -23,7 +24,8 @@ describe('Controller: NotebookCtrl', function() {
     config: {},
   };
 
-  beforeEach(inject(function($controller, $rootScope) {
+  beforeEach(inject(function($controller, $rootScope, _$httpBackend_) {
+    $httpBackend = _$httpBackend_;
     scope = $rootScope.$new();
     $controller('NotebookCtrl', {
       $scope: scope,
@@ -60,6 +62,38 @@ describe('Controller: NotebookCtrl', function() {
   it('should set "showSetting" to false when closeSetting() is called', function() {
     scope.closeSetting();
     expect(scope.showSetting).toEqual(false);
+  });
+
+  it('should preserve a note interpreter binding after restart', function() {
+    const setting = {id: 'test-setting', name: 'test-setting'};
+    const dialog = {
+      $modalFooter: {
+        find: function() {
+          return {addClass: function() {}, html: function() {}};
+        },
+      },
+      close: jasmine.createSpy('close'),
+    };
+    let confirmOptions;
+    spyOn(BootstrapDialog, 'confirm').and.callFake(function(options) {
+      confirmOptions = options;
+      return dialog;
+    });
+    scope.interpreterSettings = [setting];
+
+    $httpBackend.expectGET('http://localhost:8080/notebook/capabilities')
+      .respond(200, {body: {isRevisionSupported: true}});
+    $httpBackend.whenGET('app/home/home.html').respond(200, '');
+    scope.restartInterpreter(setting);
+    $httpBackend.expectPUT(
+      'http://localhost:8080/interpreter/setting/restart/test-setting',
+      {noteId: 1}
+    ).respond(200, {status: 'OK'});
+    confirmOptions.callback(true);
+    $httpBackend.flush();
+
+    expect(scope.interpreterSettings).toEqual([setting]);
+    expect(dialog.close).toHaveBeenCalled();
   });
 
   it('should return the correct value for getCronOptionNameFromValue()', function() {
