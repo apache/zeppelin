@@ -21,6 +21,7 @@ import static org.apache.zeppelin.conf.ZeppelinConfiguration.ConfVars
     .ZEPPELIN_INTERPRETER_OUTPUT_EVENTS_PER_BATCH;
 import static org.apache.zeppelin.conf.ZeppelinConfiguration.ConfVars
     .ZEPPELIN_INTERPRETER_OUTPUT_WORKER_COUNT;
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.ArrayDeque;
@@ -78,28 +79,26 @@ public class ParagraphOutputDispatcher implements AutoCloseable {
   public ParagraphOutputDispatcher(RemoteInterpreterProcessListener listener, int workerCount,
                                    int eventsPerBatch) {
     if (workerCount < 1) {
-      throw new IllegalArgumentException("Output worker count must be positive");
+      throw new IllegalArgumentException(
+          ZEPPELIN_INTERPRETER_OUTPUT_WORKER_COUNT.getVarName() + " must be positive");
     }
     if (eventsPerBatch < 1) {
-      throw new IllegalArgumentException("Output events per batch must be positive");
+      throw new IllegalArgumentException(
+          ZEPPELIN_INTERPRETER_OUTPUT_EVENTS_PER_BATCH.getVarName() + " must be positive");
     }
 
     this.eventsPerBatch = eventsPerBatch;
     this.listener = listener;
     appendRunner = new AppendOutputRunner(listener);
 
-    outputExecutor = Executors.newFixedThreadPool(workerCount, runnable -> {
-      Thread thread = new Thread(runnable, "zeppelin-output-worker");
-      thread.setDaemon(true);
-      return thread;
-    });
+    outputExecutor = Executors.newFixedThreadPool(workerCount,
+        new ThreadFactoryBuilder().setNameFormat("zeppelin-output-worker-%d")
+            .setDaemon(true).build());
 
     // Keep save capacity bounded independently from output delivery.
-    checkpointExecutor = Executors.newFixedThreadPool(workerCount, runnable -> {
-      Thread thread = new Thread(runnable, "zeppelin-output-checkpoint");
-      thread.setDaemon(true);
-      return thread;
-    });
+    checkpointExecutor = Executors.newFixedThreadPool(workerCount,
+        new ThreadFactoryBuilder().setNameFormat("zeppelin-output-checkpoint-%d")
+            .setDaemon(true).build());
     this.outputWorkerCount = workerCount;
   }
 

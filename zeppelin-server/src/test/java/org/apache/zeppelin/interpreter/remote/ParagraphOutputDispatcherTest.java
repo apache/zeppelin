@@ -46,6 +46,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -65,6 +67,17 @@ import org.apache.zeppelin.notebook.repo.NotebookRepo;
 import org.apache.zeppelin.user.AuthenticationInfo;
 
 class ParagraphOutputDispatcherTest {
+  @Test
+  void invalidOutputSettingsIdentifyTheProperty() {
+    RemoteInterpreterProcessListener listener = mock(RemoteInterpreterProcessListener.class);
+    IllegalArgumentException workerCount = assertThrows(IllegalArgumentException.class,
+        () -> new ParagraphOutputDispatcher(listener, 0, 1));
+    assertTrue(workerCount.getMessage().contains("zeppelin.interpreter.output.worker.count"));
+    IllegalArgumentException eventsPerBatch = assertThrows(IllegalArgumentException.class,
+        () -> new ParagraphOutputDispatcher(listener, 1, 0));
+    assertTrue(eventsPerBatch.getMessage().contains("zeppelin.interpreter.output.events.per.batch"));
+  }
+
   @Test
   void boundariesFlushEarlierAppendsAndKeepLaterAppendsInOrder() throws Exception {
     RemoteInterpreterProcessListener listener = mock(RemoteInterpreterProcessListener.class);
@@ -422,14 +435,18 @@ class ParagraphOutputDispatcherTest {
     CountDownLatch laterOutput = new CountDownLatch(1);
     AtomicReference<Future<Void>> firstCheckpoint = new AtomicReference<>();
     AtomicBoolean appendOverlappedCheckpoint = new AtomicBoolean();
+    Set<String> checkpointThreadNames = ConcurrentHashMap.newKeySet();
+    AtomicReference<String> outputThreadName = new AtomicReference<>();
 
     doAnswer(call -> {
+      checkpointThreadNames.add(Thread.currentThread().getName());
       entered.countDown();
       awaitIgnoringInterrupt(release);
       return null;
     }).when(listener).checkpointOutput(anyString(), anyString());
 
     doAnswer(call -> {
+      outputThreadName.set(Thread.currentThread().getName());
       unrelatedOutput.countDown();
       return null;
     }).when(listener).onParagraphOutputAppend("C", "para", 0, null, "unrelated");
@@ -451,6 +468,10 @@ class ParagraphOutputDispatcherTest {
       dispatcher.flush();
 
       assertTrue(unrelatedOutput.await(5, TimeUnit.SECONDS));
+      assertEquals(2, checkpointThreadNames.size());
+      assertTrue(checkpointThreadNames.stream()
+          .allMatch(name -> name.matches("zeppelin-output-checkpoint-[0-9]+")));
+      assertTrue(outputThreadName.get().matches("zeppelin-output-worker-[0-9]+"));
       assertEquals(1, laterOutput.getCount());
       assertFalse(first.isDone());
       assertFalse(second.isDone());
