@@ -10,13 +10,12 @@
  * limitations under the License.
  */
 
-import { Component, DoCheck, EventEmitter, Input, OnInit, Output } from '@angular/core';
+import { Component, EventEmitter, Input, OnChanges, Output } from '@angular/core';
 import { DatasetType, Note } from '@zeppelin/sdk';
 
 interface TocResult {
   paragraphId: string;
   resultData: string;
-  resultType: DatasetType;
 }
 
 interface TocRow {
@@ -31,32 +30,41 @@ interface TocRow {
   styleUrls: ['./note-toc.component.less'],
   standalone: false
 })
-export class NoteTocComponent implements OnInit, DoCheck {
+export class NoteTocComponent implements OnChanges {
   @Input() note!: Exclude<Note['note'], undefined>;
+  @Input() resultsVersion = 0;
   @Output() readonly scrollToParagraph = new EventEmitter<string>();
   Arr = Array;
   rows: TocRow[] = [];
-  oldNote!: Exclude<Note['note'], undefined>;
+  private htmlResults: TocResult[] = [];
 
   onRowClick(id: string) {
     this.scrollToParagraph.emit(id);
   }
 
-  getResults(note: Exclude<Note['note'], undefined>): TocResult[] {
-    const results = note.paragraphs.reduce((allResults: TocResult[], paragraph) => {
-      const newResults: TocResult[] = [];
-      if (paragraph.results && paragraph.results.msg) {
-        paragraph.results.msg.forEach(result =>
-          newResults.push({
-            paragraphId: paragraph.id,
-            resultData: result.data,
-            resultType: result.type
-          })
-        );
+  ngOnChanges(): void {
+    // The note is mutated in place. Snapshot the HTML values and their destinations
+    // so an unrelated output update does not cause a full DOM parse.
+    const results: TocResult[] = [];
+    for (const paragraph of this.note.paragraphs) {
+      for (const result of paragraph.results?.msg ?? []) {
+        if (result.type === DatasetType.HTML) {
+          results.push({ paragraphId: paragraph.id, resultData: result.data });
+        }
       }
-      return [...allResults, ...newResults];
-    }, []);
-    return results.filter(result => result.resultType === DatasetType.HTML);
+    }
+    if (
+      results.length === this.htmlResults.length &&
+      results.every(
+        (result, index) =>
+          result.paragraphId === this.htmlResults[index].paragraphId &&
+          result.resultData === this.htmlResults[index].resultData
+      )
+    ) {
+      return;
+    }
+    this.htmlResults = results;
+    this.computeRows();
   }
 
   unpackNodes(element: Element) {
@@ -64,48 +72,24 @@ export class NoteTocComponent implements OnInit, DoCheck {
     return element.innerHTML;
   }
 
-  computeRows() {
-    const htmlResults = this.getResults(this.note);
-    const rows: TocRow[] = htmlResults.reduce((allRows: TocRow[], result) => {
-      const parser = new DOMParser();
+  private computeRows() {
+    const rows: TocRow[] = [];
+    const parser = new DOMParser();
+    for (const result of this.htmlResults) {
       const resultDOM = parser.parseFromString(result.resultData, 'text/html');
-      const headings = Array.from(resultDOM.querySelectorAll('h1, h2, h3, h4, h5, h6'));
-      const newRows = headings.map(heading => ({
-        level: parseInt(heading.nodeName[1], 10),
-        title: this.unpackNodes(heading),
-        paragraphId: result.paragraphId
-      }));
-      return [...allRows, ...newRows];
-    }, []);
+      resultDOM.querySelectorAll('h1, h2, h3, h4, h5, h6').forEach(heading => {
+        rows.push({
+          level: parseInt(heading.nodeName[1], 10),
+          title: this.unpackNodes(heading),
+          paragraphId: result.paragraphId
+        });
+      });
+    }
     const levelsSet: Set<number> = new Set();
     rows.forEach(row => levelsSet.add(row.level));
     const levels = Array.from(levelsSet).sort();
     const headingLevelToTocLevelMap: Record<number, number> = {};
     levels.forEach((level, index) => (headingLevelToTocLevelMap[level] = index + 1));
     this.rows = rows.map(heading => ({ ...heading, level: headingLevelToTocLevelMap[heading.level] }));
-  }
-
-  shouldRecomputeRows() {
-    if (this.note.id !== this.oldNote.id) {
-      return true;
-    }
-    const oldResult = this.getResults(this.oldNote);
-    return this.getResults(this.note).reduce(
-      (hasParagraphUpdated, result, resultIndex) =>
-        hasParagraphUpdated || !oldResult[resultIndex] || result.resultData !== oldResult[resultIndex].resultData,
-      false
-    );
-  }
-
-  ngOnInit() {
-    this.computeRows();
-    this.oldNote = this.note;
-  }
-
-  ngDoCheck() {
-    if (this.shouldRecomputeRows()) {
-      this.computeRows();
-      this.oldNote = this.note;
-    }
   }
 }

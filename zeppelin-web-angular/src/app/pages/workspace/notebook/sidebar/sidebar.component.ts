@@ -14,8 +14,18 @@ import { ChangeDetectorRef, Component, EventEmitter, Input, OnDestroy, OnInit, O
 import { Subject } from 'rxjs';
 import { filter, takeUntil } from 'rxjs/operators';
 
-import { Note } from '@zeppelin/sdk';
+import { Note, OP } from '@zeppelin/sdk';
+import { MessageService } from '@zeppelin/services';
 import { AssistantSlots } from '../assistant/assistant-slots';
+
+const tocUpdates = new Set<OP>([
+  OP.PARAGRAPH,
+  OP.PARAGRAPH_ADDED,
+  OP.PARAGRAPH_REMOVED,
+  OP.PARAGRAPH_MOVED,
+  OP.PARAGRAPH_UPDATE_OUTPUT,
+  OP.PARAGRAPH_APPEND_OUTPUT
+]);
 
 enum SidebarState {
   CLOSED = 'CLOSED',
@@ -33,16 +43,29 @@ export class NotebookSidebarComponent implements OnInit, OnDestroy {
   @Input() note!: Exclude<Note['note'], undefined>;
   @Output() readonly isSidebarOpenChange = new EventEmitter<boolean>();
   @Output() readonly scrollToParagraph = new EventEmitter<string>();
+  tocVersion = 0;
   sidebarState = SidebarState.CLOSED;
   SidebarState = SidebarState;
   private readonly destroy$ = new Subject<void>();
 
   constructor(
     private readonly cdr: ChangeDetectorRef,
-    private readonly assistantSlots: AssistantSlots
+    private readonly assistantSlots: AssistantSlots,
+    private readonly messages: MessageService
   ) {}
 
   ngOnInit(): void {
+    // Reading the result data here would depend on subscriber order. Invalidate
+    // now and let Angular pass the updated note to the TOC on the next check.
+    this.messages
+      .received()
+      .pipe(takeUntil(this.destroy$))
+      .subscribe(({ op }) => {
+        if (this.sidebarState === SidebarState.TOC && tocUpdates.has(op)) {
+          this.tocVersion++;
+          this.cdr.markForCheck();
+        }
+      });
     this.assistantSlots.panelOpen.pipe(filter(Boolean), takeUntil(this.destroy$)).subscribe(() => {
       if (this.sidebarState !== SidebarState.CLOSED) {
         this.sidebarState = SidebarState.CLOSED;
