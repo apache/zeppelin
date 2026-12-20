@@ -80,6 +80,8 @@ import org.apache.zeppelin.scheduler.Job.Status;
 import org.apache.zeppelin.service.JobManagerService;
 import org.apache.zeppelin.service.NotebookService;
 import org.apache.zeppelin.service.ServiceContext;
+import org.apache.zeppelin.storage.ConfigStorage;
+import org.apache.zeppelin.ticket.TicketContainer;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -940,6 +942,91 @@ class NotebookServerTest extends AbstractTestRestApi {
         createdNoteId).getId(), defaultInterpreterId);
     }
     notebook.removeNote(createdNoteId, anonymous);
+  }
+
+  @Test
+  void testConvertNoteRequiresReaderPermission() throws IOException {
+    String owner = "convert-note-owner";
+    String reader = "convert-note-reader";
+    String requester = "convert-note-requester";
+    String sentinel = "private-convert-note-content";
+    AuthenticationInfo ownerAuth = new AuthenticationInfo(owner);
+    String noteId = null;
+
+    TicketContainer.instance.removeTicket(owner);
+    TicketContainer.instance.removeTicket(reader);
+    TicketContainer.instance.removeTicket(requester);
+    try {
+      noteId = notebook.createNote(
+          "/private-convert-note-" + System.currentTimeMillis(), ownerAuth);
+      notebook.processNote(noteId,
+          note -> {
+            Paragraph paragraph = note.addNewParagraph(ownerAuth);
+            paragraph.setText("%md " + sentinel);
+            notebook.saveNote(note, ownerAuth);
+            return null;
+          });
+
+      ZeppelinConfiguration authenticatedConfiguration = mock(ZeppelinConfiguration.class);
+      when(authenticatedConfiguration.isAnonymousAllowed()).thenReturn(false);
+      when(authenticatedConfiguration.isUsernameForceLowerCase()).thenReturn(false);
+      AuthorizationService authenticatedAuthorizationService = new AuthorizationService(
+          notebook.getNoteManager(), authenticatedConfiguration, mock(ConfigStorage.class));
+      Set<String> ownerOnly = new HashSet<>(Arrays.asList(owner));
+      authenticatedAuthorizationService.setOwners(noteId, ownerOnly);
+      authenticatedAuthorizationService.setReaders(
+          noteId, new HashSet<>(Arrays.asList(reader)));
+      authenticatedAuthorizationService.setWriters(noteId, ownerOnly);
+      authenticatedAuthorizationService.setRunners(noteId, ownerOnly);
+      notebookServer.setAuthorizationService(authenticatedAuthorizationService);
+
+      NotebookSocket requesterSocket = createWebSocket();
+      when(requesterSocket.getUser()).thenReturn(requester);
+      TicketContainer.Entry requesterTicket =
+          TicketContainer.instance.getTicketEntry(requester, new HashSet<>());
+      Message requesterMessage = new Message(OP.CONVERT_NOTE_NBFORMAT)
+          .put("noteId", noteId)
+          .put("noteName", "private-note");
+      requesterMessage.principal = requester;
+      requesterMessage.ticket = requesterTicket.getTicket();
+
+      notebookServer.onMessage(requesterSocket, requesterMessage.toJson());
+
+      ArgumentCaptor<String> deniedResponse = ArgumentCaptor.forClass(String.class);
+      verify(requesterSocket, times(1)).send(deniedResponse.capture());
+      Message deniedMessage = notebookServer.deserializeMessage(deniedResponse.getValue());
+      assertEquals(OP.AUTH_INFO, deniedMessage.op);
+      assertTrue(deniedMessage.get("info").toString()
+          .contains("Insufficient privileges to convert note"));
+      assertNull(deniedMessage.get("nbformat"));
+
+      NotebookSocket readerSocket = createWebSocket();
+      when(readerSocket.getUser()).thenReturn(reader);
+      TicketContainer.Entry readerTicket =
+          TicketContainer.instance.getTicketEntry(reader, new HashSet<>());
+      Message readerMessage = new Message(OP.CONVERT_NOTE_NBFORMAT)
+          .put("noteId", noteId)
+          .put("noteName", "private-note");
+      readerMessage.principal = reader;
+      readerMessage.ticket = readerTicket.getTicket();
+
+      notebookServer.onMessage(readerSocket, readerMessage.toJson());
+
+      ArgumentCaptor<String> convertedResponse = ArgumentCaptor.forClass(String.class);
+      verify(readerSocket, times(1)).send(convertedResponse.capture());
+      Message convertedMessage = notebookServer.deserializeMessage(convertedResponse.getValue());
+      assertEquals(OP.CONVERTED_NOTE_NBFORMAT, convertedMessage.op);
+      assertEquals("private-note", convertedMessage.get("noteName"));
+      assertTrue(convertedMessage.get("nbformat").toString().contains(sentinel));
+    } finally {
+      notebookServer.setAuthorizationService(authorizationService);
+      if (noteId != null) {
+        notebook.removeNote(noteId, ownerAuth);
+      }
+      TicketContainer.instance.removeTicket(owner);
+      TicketContainer.instance.removeTicket(reader);
+      TicketContainer.instance.removeTicket(requester);
+    }
   }
 
   @Test
