@@ -104,9 +104,14 @@ export class NoteTocComponent implements OnChanges {
   }
 
   private computeRows() {
-    const rows = this.htmlResults.flatMap(result => result.headings);
-    const levelsSet: Set<number> = new Set();
-    rows.forEach(row => levelsSet.add(row.level));
+    const rows: TocRow[] = [];
+    const levelsSet = new Set<number>();
+    for (const result of this.htmlResults) {
+      for (const heading of result.headings) {
+        rows.push(heading);
+        levelsSet.add(heading.level);
+      }
+    }
     const levels = Array.from(levelsSet).sort();
     const headingLevelToTocLevelMap: Record<number, number> = {};
     levels.forEach((level, index) => (headingLevelToTocLevelMap[level] = index + 1));
