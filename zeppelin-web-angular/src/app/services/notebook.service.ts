@@ -15,6 +15,7 @@ import { Injectable } from '@angular/core';
 
 import { NotebookCapabilities, NotebookSearchResultItem } from '@zeppelin/interfaces';
 import { BehaviorSubject } from 'rxjs';
+import { distinctUntilChanged } from 'rxjs/operators';
 import { BaseRest } from './base-rest';
 import { BaseUrlService } from './base-url.service';
 
@@ -32,7 +33,8 @@ export class NotebookService extends BaseRest {
   }
 
   queried() {
-    return this.queryStr$.asObservable();
+    // A retry should repeat the request without resetting a draft in the header.
+    return this.queryStr$.pipe(distinctUntilChanged());
   }
 
   clearQuery() {

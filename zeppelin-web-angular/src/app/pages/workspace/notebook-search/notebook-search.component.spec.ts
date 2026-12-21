@@ -10,26 +10,27 @@
  * limitations under the License.
  */
 
-import { HttpErrorResponse } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse, HttpResponse } from '@angular/common/http';
 import { ChangeDetectorRef } from '@angular/core';
 import { ActivatedRoute } from '@angular/router';
 import { of, Subject, throwError } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
 
 import { NotebookSearchResultItem } from '@zeppelin/interfaces';
-import { NotebookService } from '@zeppelin/services';
+import { BaseUrlService } from '@zeppelin/services/base-url.service';
+import { NotebookService } from '@zeppelin/services/notebook.service';
 
 import { NotebookSearchComponent } from './notebook-search.component';
 
 vi.mock('@zeppelin/services', () => ({ NotebookService: class {} }));
 
-const setup = () => {
+const setup = (service?: NotebookService) => {
   const params = new Subject<{ queryStr: string }>();
   const search = vi.fn<NotebookService['search']>();
   const component = new NotebookSearchComponent(
     { markForCheck: vi.fn() } as unknown as ChangeDetectorRef,
     { params } as unknown as ActivatedRoute,
-    { search, clearQuery: vi.fn() } as unknown as NotebookService
+    service ?? ({ search, clearQuery: vi.fn() } as unknown as NotebookService)
   );
   component.ngOnInit();
   return { component, params, search };
@@ -72,6 +73,38 @@ describe('NotebookSearchComponent', () => {
     expect(component.results).toEqual([match]);
     expect(component.searching).toBe(false);
     component.ngOnDestroy();
+  });
+
+  it('retries the failed query without replacing a different draft in the header', () => {
+    const queries: Array<string | null> = [];
+    const http = new HttpClient({
+      handle(request) {
+        queries.push(request.params.get('q'));
+        return queries.length === 1
+          ? throwError(() => new HttpErrorResponse({ status: 500 }))
+          : of(new HttpResponse({ body: [] }));
+      }
+    });
+    const service = new NotebookService(http, new BaseUrlService());
+    const { component, params } = setup(service);
+    let headerInput: string | null = null;
+    const subscription = service.queried().subscribe(query => (headerInput = query));
+
+    params.next({ queryStr: 'old' });
+    expect(component.searchFailed).toBe(true);
+    expect(headerInput).toBe('old');
+    headerInput = 'new';
+    component.retry();
+
+    expect(queries).toEqual(['old', 'old']);
+    expect(component.searchFailed).toBe(false);
+    expect(headerInput).toBe('new');
+
+    params.next({ queryStr: 'another' });
+    expect(headerInput).toBe('another');
+    component.ngOnDestroy();
+    expect(headerInput).toBeNull();
+    subscription.unsubscribe();
   });
 
   it('distinguishes an empty response from a failure and cancels a superseded request', () => {
