@@ -84,11 +84,11 @@ export abstract class ParagraphBase extends MessageListenersManager {
     super(messageService);
   }
 
-  protected abstract get currentNoteId(): string | null | undefined;
-
   protected get pendingText(): string | undefined {
     return this.pendingParagraphSaves[this.pendingParagraphSaves.length - 1]?.sentText;
   }
+
+  protected abstract get currentNoteId(): string | null | undefined;
 
   abstract changeColWidth(needCommit: boolean, updateResult?: boolean): void;
 
