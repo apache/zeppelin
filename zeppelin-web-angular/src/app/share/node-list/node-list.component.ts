@@ -11,13 +11,13 @@
  */
 
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Inject, Input, OnInit } from '@angular/core';
+import { NodeItem, TRASH_FOLDER_ID_TOKEN } from '@zeppelin/interfaces';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { debounce, distinctUntilChanged, of, Subject, timer } from 'rxjs';
 
 import { NzTreeNode, NzTreeNodeOptions } from 'ng-zorro-antd/tree';
 
 import { MessageListener, MessageListenersManager } from '@zeppelin/core';
-import { NodeItem, TRASH_FOLDER_ID_TOKEN } from '@zeppelin/interfaces';
 import { MessageReceiveDataTypeMap, OP } from '@zeppelin/sdk';
 import { MessageService, NoteListService } from '@zeppelin/services';
 import { NoteActionService } from './note-action.service';

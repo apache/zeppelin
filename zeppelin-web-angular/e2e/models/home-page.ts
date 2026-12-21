@@ -141,7 +141,7 @@ export class HomePage extends BasePage {
   filterResult(noteName: string): Locator {
     return this.page
       .locator('zeppelin-node-list .node')
-      .filter({ has: this.page.getByText(noteName, { exact: true }) });
+      .filter({ has: this.page.getByRole('link', { name: noteName, exact: true }) });
   }
 
   async filterNotes(searchTerm: string): Promise<void> {
