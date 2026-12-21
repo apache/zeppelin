@@ -10,7 +10,16 @@
  * limitations under the License.
  */
 
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Inject, Input, OnInit } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  ChangeDetectorRef,
+  Component,
+  ElementRef,
+  Inject,
+  Input,
+  OnInit,
+  inject
+} from '@angular/core';
 import { NodeItem, TRASH_FOLDER_ID_TOKEN } from '@zeppelin/interfaces';
 
 import { NzTreeNode, NzTreeNodeOptions } from 'ng-zorro-antd/tree';
@@ -33,6 +42,8 @@ export class NodeListComponent extends MessageListenersManager implements OnInit
   searchValue = '';
   nodes: NzTreeNodeOptions[] = [];
   activatedId?: string;
+
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   activeNote(id: string) {
     this.activatedId = id;
@@ -97,6 +108,17 @@ export class NodeListComponent extends MessageListenersManager implements OnInit
 
   @MessageListener(OP.NOTES_INFO)
   getNotes(data: MessageReceiveDataTypeMap[OP.NOTES_INFO]) {
+    // A confirmation restores focus to its trigger, which the refresh can then remove.
+    const host = this.host.nativeElement;
+    const action = host.querySelector('.operation button:focus');
+    if (action) {
+      requestAnimationFrame(() => {
+        const doc = host.ownerDocument;
+        if (host.isConnected && !action.isConnected && doc.activeElement === doc.body) {
+          host.querySelector<HTMLInputElement>('input[nz-input]')?.focus();
+        }
+      });
+    }
     this.noteListService.setNotes(data.notes);
     this.nodes = this.noteListService.notes.root.children
       .sort((v1, v2) => this.noteComparator(v1, v2))

@@ -20,7 +20,7 @@ import { EMPTY } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { TRASH_FOLDER_ID_TOKEN } from '@zeppelin/interfaces';
-import { MessageService, NoteListService } from '@zeppelin/services';
+import { MessageService } from '@zeppelin/services';
 import { NodeListComponent } from './node-list.component';
 import template from './node-list.component.html?raw';
 import { NoteActionService } from './note-action.service';
@@ -52,8 +52,7 @@ describe('NodeListComponent keyboard actions', () => {
           template,
           templateUrl: undefined,
           styles: [],
-          styleUrls: [],
-          providers: [{ provide: NoteListService, useValue: {} }]
+          styleUrls: []
         }
       })
       .compileComponents();
@@ -100,6 +99,34 @@ describe('NodeListComponent keyboard actions', () => {
     expect(renameFolder).toHaveBeenCalledWith('f');
   });
 
+  it('returns focus to the filter when a refresh removes the focused action', async () => {
+    const { fixture } = await mount();
+    const host = fixture.nativeElement as HTMLElement;
+    const action = host.querySelector<HTMLButtonElement>('button[aria-label="Move note to Trash"]')!;
+    action.focus();
+    fixture.componentInstance.getNotes({ notes: [{ id: 'n', path: '/~Trash/Note' }] });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise<number>(resolve => requestAnimationFrame(resolve));
+    expect(action.isConnected).toBe(false);
+    expect(document.activeElement).toBe(host.querySelector('input'));
+  });
+
+  it('keeps focus where the user moved it before the tree refresh rendered', async () => {
+    const { fixture } = await mount();
+    const host = fixture.nativeElement as HTMLElement;
+    const action = host.querySelector<HTMLButtonElement>('button[aria-label="Move note to Trash"]')!;
+    const other = host.querySelector<HTMLButtonElement>('h4 button')!;
+    action.focus();
+    fixture.componentInstance.getNotes({ notes: [{ id: 'n', path: '/~Trash/Note' }] });
+    other.focus();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise<number>(resolve => requestAnimationFrame(resolve));
+    expect(action.isConnected).toBe(false);
+    expect(document.activeElement).toBe(other);
+  });
+
   it.each([
     'Move folder to Trash',
     'Remove folder permanently',
@@ -119,6 +146,7 @@ describe('NodeListComponent keyboard actions', () => {
     trigger.click();
     fixture.detectChanges();
     await fixture.whenStable();
-    expect(document.activeElement?.textContent?.trim()).toBe('Cancel');
+    const cancel = label === 'Empty all' ? 'Cancel (emptying Trash cannot be undone)' : 'Cancel';
+    expect(document.activeElement?.textContent?.trim()).toBe(cancel);
   });
 });

@@ -57,6 +57,37 @@ test.describe('Home Page Note Operations', () => {
       await expect(testNote.getByRole('button', { name: 'Move note to Trash', exact: true })).toBeVisible();
     });
 
+    test('tabs backwards to a note action and keeps keyboard focus after moving it to Trash', async ({ page }) => {
+      const current = homePage.noteRow(testNoteName);
+      const move = current.getByRole('button', { name: 'Move note to Trash', exact: true });
+      const next = await createTestNotebookWithName(page, { folderPath: null, namePrefix: testNoteName });
+      try {
+        await test.step('Given the next root note has focus and the pointer is off the tree', async () => {
+          await homePage.clickRefreshNotes();
+          const link = homePage.noteRow(next.notebookName).getByRole('link', { name: next.notebookName, exact: true });
+          await page.mouse.move(0, 0);
+          await link.focus();
+          await expect(link).toBeFocused();
+        });
+        await test.step('When the user tabs backwards and confirms moving the previous note to Trash', async () => {
+          await page.keyboard.press('Shift+Tab');
+          await expect(move).toBeFocused();
+          await move.press('Enter');
+          await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+          await page.keyboard.press('Tab');
+          await expect(page.getByRole('button', { name: 'OK', exact: true })).toBeFocused();
+          await page.keyboard.press('Enter');
+        });
+        await test.step('Then the filter receives focus when the refreshed tree removes the trigger', async () => {
+          await expect(current).toBeHidden();
+          await expect(homePage.nodeList.filterInput).toBeFocused();
+        });
+      } finally {
+        const response = await page.request.delete(`/api/notebook/${next.noteId}`);
+        await expect(response).toBeOK();
+      }
+    });
+
     test('When hovering over note actions Then should show tooltip descriptions', async ({ page }) => {
       const testNote = homePage.noteRow(testNoteName);
       await testNote.hover();
@@ -247,17 +278,18 @@ test.describe('Home Page Note Operations', () => {
       ).toBeVisible();
     });
 
-    test('When empty trash is clicked Then should show permanent deletion warning', async ({ page }) => {
-      const trashFolder = page.locator('.node .folder').filter({ hasText: 'Trash' });
-      const emptyButton = trashFolder.getByRole('button', { name: 'Empty all', exact: true });
-
-      // The actions collapse when the row loses hover, so reveal and click must be one step.
-      await expect(async () => {
-        await trashFolder.hover();
-        await emptyButton.click({ timeout: 5000 });
-      }).toPass({ timeout: 30000 });
-
-      await expect(page.locator('text=This cannot be undone. Are you sure?')).toBeVisible();
+    test('announces the irreversible action on the focused Cancel button', async ({ page }) => {
+      const emptyButton = homePage.zeppelinNodeList.getByRole('button', { name: 'Empty all', exact: true });
+      await test.step('When the user opens the Empty all confirmation', async () => {
+        await emptyButton.focus();
+        await emptyButton.press('Enter');
+      });
+      await test.step('Then the warning is visible and part of the focused button name', async () => {
+        await expect(page.getByText('This cannot be undone. Are you sure?', { exact: true })).toBeVisible();
+        const cancel = page.getByRole('button', { name: 'Cancel (emptying Trash cannot be undone)', exact: true });
+        await expect(cancel).toBeFocused();
+        await cancel.press('Enter');
+      });
     });
   });
 });

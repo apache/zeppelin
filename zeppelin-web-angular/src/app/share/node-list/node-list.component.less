@@ -82,9 +82,13 @@
     }
 
     .operation {
+      // Keep actions in the tab order when approaching a row from either direction.
+      display: inline-flex;
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
       flex-shrink: 0;
       margin-left: 12px;
-      display: none;
 
       button {
         font-size: 12px;
@@ -100,7 +104,9 @@
 
     &:hover, &:focus-within, &.active {
       .operation {
-        display: inline-flex;
+        position: static;
+        opacity: 1;
+        pointer-events: auto;
       }
     }
   }
