@@ -52,8 +52,6 @@ export const ParagraphStatus = ParagraphStates;
 export abstract class ParagraphBase extends MessageListenersManager {
   paragraph?: ParagraphItem;
   dirtyText?: string;
-  // A run echoes its text, while an explicit save has a correlated reply.
-  protected pendingEdit?: { text: string; msgId?: string };
   originalText?: string;
   isEntireNoteRunning = false;
   revisionView = false;
@@ -65,12 +63,14 @@ export abstract class ParagraphBase extends MessageListenersManager {
   colWidthOption = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
   editorSetting: ParagraphEditorSetting = {};
   private readonly outputState = new ParagraphOutputState();
-  // One entry per patch message sent, since the server applies each message on its own.
-  private readonly pendingParagraphSaves = new Map<
-    string,
-    { sequence: number; originalText?: string; sentText?: string; checked: boolean; ownPatches: SentPatch[] }
-  >();
-  private paragraphSaveSequence = 0;
+  // Both runs and saves persist paragraph text. Keep unconfirmed writes in send order.
+  private readonly pendingParagraphSaves: Array<{
+    msgId?: string;
+    originalText?: string;
+    sentText?: string;
+    checked: boolean;
+    ownPatches: SentPatch[];
+  }> = [];
   // Recovery requests are tracked apart from saves: a save acknowledges text this client sent,
   // while a recovery answer carries text it has not seen and must not discard edits made since.
   private readonly pendingParagraphFetches = new Map<string, { ownPatches: SentPatch[] }>();
@@ -85,6 +85,10 @@ export abstract class ParagraphBase extends MessageListenersManager {
   }
 
   protected abstract get currentNoteId(): string | null | undefined;
+
+  protected get pendingText(): string | undefined {
+    return this.pendingParagraphSaves[this.pendingParagraphSaves.length - 1]?.sentText;
+  }
 
   abstract changeColWidth(needCommit: boolean, updateResult?: boolean): void;
 
@@ -358,10 +362,10 @@ export abstract class ParagraphBase extends MessageListenersManager {
     );
   }
 
-  /** `checked` marks a commit that carries a base checksum, so the server may reject it. */
-  protected trackParagraphSave(msgId: string, checked = false): void {
-    this.pendingParagraphSaves.set(msgId, {
-      sequence: ++this.paragraphSaveSequence,
+  /** Runs have no message ID. A checked commit carries a base checksum and may be rejected. */
+  protected trackParagraphSave(msgId?: string, checked = false): void {
+    this.pendingParagraphSaves.push({
+      msgId,
       originalText: this.originalText,
       sentText: checked ? undefined : this.dirtyText,
       checked,
@@ -370,24 +374,20 @@ export abstract class ParagraphBase extends MessageListenersManager {
   }
 
   protected recoverSaveBaseline(text: string): boolean {
-    // The socket may have dropped after a save reached the server but before its reply.
-    // A later save can already be in flight, so check earlier unacknowledged saves too.
-    if (text !== this.originalText && text !== this.pendingEdit?.text) {
-      const sent = Array.from(this.pendingParagraphSaves.values()).some(
-        save => save.originalText === this.originalText && save.sentText === text
-      );
-      if (!sent) {
-        return false;
-      }
+    // Any outstanding run or save may have reached the server before the socket dropped.
+    if (
+      text !== this.originalText &&
+      !this.pendingParagraphSaves.some(save => save.originalText === this.originalText && save.sentText === text)
+    ) {
+      return false;
     }
     this.originalText = text;
-    this.pendingEdit = undefined;
-    this.pendingParagraphSaves.clear();
+    this.pendingParagraphSaves.length = 0;
     return true;
   }
 
   protected recordOwnPatch(patches: SentPatch): void {
-    for (const pending of [...this.pendingParagraphSaves.values(), ...this.pendingParagraphFetches.values()]) {
+    for (const pending of [...this.pendingParagraphSaves, ...this.pendingParagraphFetches.values()]) {
       pending.ownPatches.push(patches);
     }
   }
@@ -408,34 +408,17 @@ export abstract class ParagraphBase extends MessageListenersManager {
     msgId: string | undefined,
     savedText: string
   ): { acknowledged: boolean; hasNewerSave: boolean; rebased: boolean } {
-    const pendingSave = msgId === undefined ? undefined : this.pendingParagraphSaves.get(msgId);
-    if (
-      this.pendingEdit &&
-      this.pendingEdit.text === savedText &&
-      (this.pendingEdit.msgId === undefined || this.pendingEdit.msgId === msgId)
-    ) {
-      this.pendingEdit = undefined;
-      this.originalText = savedText;
-      if (this.dirtyText === savedText) {
-        this.dirtyText = undefined;
-      }
-      if (!pendingSave) {
-        return { acknowledged: true, hasNewerSave: false, rebased: false };
-      }
-    }
-    if (pendingSave === undefined) {
+    // Only a Run can be confirmed by a text echo. Saves require their own message ID.
+    const index = this.pendingParagraphSaves.findIndex(save =>
+      msgId == null ? save.msgId === undefined && save.sentText === savedText : save.msgId === msgId
+    );
+    if (index < 0) {
       return { acknowledged: false, hasNewerSave: false, rebased: false };
     }
-    const hasNewerSave = Array.from(this.pendingParagraphSaves.values()).some(
-      ({ sequence }) => sequence > pendingSave.sequence
-    );
-    // The server answers COMMIT_PARAGRAPH in send order on one socket,
-    // so an older save is never acknowledged after a newer one.
-    for (const [pendingMsgId, { sequence }] of this.pendingParagraphSaves) {
-      if (sequence <= pendingSave.sequence) {
-        this.pendingParagraphSaves.delete(pendingMsgId);
-      }
-    }
+    const pendingSave = this.pendingParagraphSaves[index];
+    // A confirmed write supersedes all earlier writes on this socket.
+    this.pendingParagraphSaves.splice(0, index + 1);
+    const hasNewerSave = this.pendingParagraphSaves.length > 0;
     // A checked commit is answered with the text the server held then: the committed text, or its
     // own text when it rejected the commit.
     if (pendingSave.checked) {
@@ -447,7 +430,10 @@ export abstract class ParagraphBase extends MessageListenersManager {
       // A matching reply confirms the server text even while the editor holds a newer draft.
       // Saves sent before this reply now follow the confirmed text on the same socket.
       this.originalText = savedText;
-      for (const save of this.pendingParagraphSaves.values()) {
+      if (!hasNewerSave && pendingSave.sentText === savedText && this.dirtyText === savedText) {
+        this.dirtyText = undefined;
+      }
+      for (const save of this.pendingParagraphSaves) {
         if (!save.checked && save.originalText === pendingSave.originalText) {
           save.originalText = savedText;
         }
@@ -471,7 +457,10 @@ export abstract class ParagraphBase extends MessageListenersManager {
       const staleBroadcastOfSavedText = hasLocalEdit && this.originalText === newPara.text;
       if (!staleSaveAcknowledgement && !staleBroadcastOfSavedText) {
         this.paragraph.text = newPara.text;
-        this.pendingEdit = undefined;
+        // An unrelated server edit invalidates any outstanding non-collaborative text.
+        for (const save of this.pendingParagraphSaves) {
+          save.sentText = undefined;
+        }
         this.dirtyText = undefined;
         this.originalText = newPara.text;
       }

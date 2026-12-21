@@ -192,7 +192,7 @@ export class NotebookParagraphComponent
   textChanged(text: string) {
     this.dirtyText = text;
     this.paragraph.text = text;
-    if (this.dirtyText !== (this.pendingEdit?.text ?? this.originalText)) {
+    if (this.dirtyText !== (this.pendingText ?? this.originalText)) {
       if (this.collaborativeMode) {
         this.sendPatch();
       } else {
@@ -270,7 +270,7 @@ export class NotebookParagraphComponent
 
   saveParagraph() {
     const dirtyText = this.paragraph.text;
-    if (dirtyText === undefined || dirtyText === (this.pendingEdit?.text ?? this.originalText)) {
+    if (dirtyText === undefined || dirtyText === (this.pendingText ?? this.originalText)) {
       return;
     }
     this.commitParagraph();
@@ -412,7 +412,7 @@ export class NotebookParagraphComponent
       this.originalText = text;
       this.dirtyText = undefined;
     } else if (this.dirtyText === text) {
-      this.pendingEdit = { text };
+      this.trackParagraphSave();
     }
 
     if (this.paragraph.config.editorSetting.editOnDblClick) {
@@ -549,9 +549,6 @@ export class NotebookParagraphComponent
     const baseChecksum = this.collaborativeMode ? textChecksum(this.originalText || '') : undefined;
     const msgId = this.messageService.commitParagraph(id, title, text, config, params, this.note.id, baseChecksum);
     this.trackParagraphSave(msgId, baseChecksum !== undefined);
-    if (!this.collaborativeMode && this.dirtyText === text) {
-      this.pendingEdit = { text, msgId };
-    }
     this.cdr.markForCheck();
   }
 

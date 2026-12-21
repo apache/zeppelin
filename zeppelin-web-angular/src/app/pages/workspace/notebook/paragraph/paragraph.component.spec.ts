@@ -117,70 +117,125 @@ describe('paragraph edit confirmation', () => {
     });
   }
 
-  const sendTwoEdits = (latest = 'latest') => {
+  const sendTwoEdits = (latest = 'latest', first: 'runParagraph' | 'saveParagraph' = 'saveParagraph') => {
     const { editor, service } = createEditor();
-    editor.saveParagraph();
+    editor[first]();
     editor.textChanged(latest);
     editor.saveParagraph();
     const firstReply = {
       op: OP.PARAGRAPH as const,
       data: { paragraph: { ...editor.paragraph, text: 'edited' } },
-      msgId: 'save-1'
+      msgId: first === 'saveParagraph' ? 'save-1' : undefined
     };
     return { editor, service, firstReply };
   };
 
-  it.each([
-    ['lost', ''],
-    ['received', 'latest']
-  ])('recovers the second save when the first reply is %s after both sends', (reply, latest) => {
-    const { editor, service, firstReply } = sendTwoEdits(latest);
-    if (reply === 'received') {
-      editor.paragraphData(firstReply);
-    }
-    expect(editor.paragraph.text).toBe(latest);
-    expect(editor.dirtyText).toBe(latest);
-    editor.saveParagraph();
-    expect(service.commitParagraph).toHaveBeenCalledTimes(2);
+  for (const first of ['runParagraph', 'saveParagraph'] as const) {
+    it.each([
+      ['lost', 'latest'],
+      ['lost', ''],
+      ['lost', 'old'],
+      ['received', 'latest']
+    ])(`recovers the next save when the ${first} reply is %s and the draft is %j`, (reply, latest) => {
+      const { editor, service, firstReply } = sendTwoEdits(latest, first);
+      if (reply === 'received') {
+        editor.paragraphData(firstReply);
+      }
+      const saves = first === 'runParagraph' ? 1 : 2;
+      expect(editor.paragraph.text).toBe(latest);
+      expect(editor.dirtyText).toBe(latest);
+      editor.saveParagraph();
+      expect(service.commitParagraph).toHaveBeenCalledTimes(saves);
 
-    expect(editor.recoverEdit(firstReply.data.paragraph).text).toBe(latest);
-    expect(editor.originalText).toBe('edited');
-    expect(service.commitParagraph).toHaveBeenCalledTimes(3);
-    expect(service.commitParagraph).toHaveBeenLastCalledWith(
-      'A',
-      undefined,
-      latest,
-      expect.anything(),
-      {},
-      'note',
-      undefined
-    );
-    expect(service.runParagraph).not.toHaveBeenCalled();
-    editor.paragraphData({ op: OP.PARAGRAPH, data: { paragraph: { ...editor.paragraph } }, msgId: 'save-3' });
-    expect(editor.originalText).toBe(latest);
-    expect(editor.dirtyText).toBeUndefined();
+      expect(editor.recoverEdit(firstReply.data.paragraph).text).toBe(latest);
+      expect(editor.originalText).toBe('edited');
+      expect(service.commitParagraph).toHaveBeenCalledTimes(saves + 1);
+      expect(service.commitParagraph).toHaveBeenLastCalledWith(
+        'A',
+        undefined,
+        latest,
+        expect.anything(),
+        {},
+        'note',
+        undefined
+      );
+      expect(service.runParagraph).toHaveBeenCalledTimes(first === 'runParagraph' ? 1 : 0);
+      const saved = { op: OP.PARAGRAPH as const, data: { paragraph: { ...editor.paragraph } } };
+      editor.paragraphData(saved);
+      expect(editor.dirtyText).toBe(latest);
+      editor.paragraphData({ ...saved, msgId: `save-${saves + 1}` });
+      expect(editor.originalText).toBe(latest);
+      expect(editor.dirtyText).toBeUndefined();
+    });
+
+    it(`recognizes an outstanding intermediate save after confirming ${first}`, () => {
+      const { editor, service, firstReply } = sendTwoEdits('latest', first);
+      editor.textChanged('');
+      editor.saveParagraph();
+      editor.paragraphData(firstReply);
+      expect(editor.originalText).toBe('edited');
+
+      expect(editor.recoverEdit({ ...editor.paragraph, text: 'latest' }).text).toBe('');
+      expect(service.commitParagraph).toHaveBeenCalledTimes(first === 'runParagraph' ? 3 : 4);
+      expect(service.runParagraph).toHaveBeenCalledTimes(first === 'runParagraph' ? 1 : 0);
+    });
+
+    it.each(['old', 'remote'])(`does not retry over "%s" after confirming ${first}`, text => {
+      const { editor, service, firstReply } = sendTwoEdits('latest', first);
+      editor.paragraphData(firstReply);
+      const snapshot = { ...editor.paragraph, text };
+
+      expect(editor.recoverEdit(snapshot)).toBe(snapshot);
+      expect(service.commitParagraph).toHaveBeenCalledTimes(first === 'runParagraph' ? 1 : 2);
+      expect(service.runParagraph).toHaveBeenCalledTimes(first === 'runParagraph' ? 1 : 0);
+    });
+  }
+
+  it('retries only the latest text if neither the Run nor the save reached the server', () => {
+    const { editor, service } = sendTwoEdits('latest', 'runParagraph');
+    const snapshot = { ...editor.paragraph, text: 'old' };
+
+    expect(editor.recoverEdit(snapshot).text).toBe('latest');
+    expect(service.commitParagraph).toHaveBeenCalledTimes(2);
+    expect(service.runParagraph).toHaveBeenCalledOnce();
   });
 
-  it.each(['old', 'remote'])('does not retry over "%s" after confirming the first save', text => {
-    const { editor, service, firstReply } = sendTwoEdits();
-    editor.paragraphData(firstReply);
+  it('recognizes an intermediate Run after a late acknowledgement of an earlier save', () => {
+    const { editor, service } = createEditor();
+    editor.saveParagraph();
+    editor.textChanged('run text');
+    editor.runParagraph();
+    editor.textChanged('latest');
+    editor.saveParagraph();
+    editor.paragraphData({
+      op: OP.PARAGRAPH,
+      data: { paragraph: { ...editor.paragraph, text: 'edited' } },
+      msgId: 'save-1'
+    });
+
+    expect(editor.recoverEdit({ ...editor.paragraph, text: 'run text' }).text).toBe('latest');
+    expect(service.commitParagraph).toHaveBeenCalledTimes(3);
+    expect(service.runParagraph).toHaveBeenCalledOnce();
+  });
+
+  it.each(['remote', 'latest'])('does not retry a save after Run when the server holds %j', text => {
+    const { editor, service } = sendTwoEdits('latest', 'runParagraph');
     const snapshot = { ...editor.paragraph, text };
 
     expect(editor.recoverEdit(snapshot)).toBe(snapshot);
-    expect(service.commitParagraph).toHaveBeenCalledTimes(2);
-    expect(service.runParagraph).not.toHaveBeenCalled();
+    expect(service.commitParagraph).toHaveBeenCalledOnce();
+    expect(service.runParagraph).toHaveBeenCalledOnce();
   });
 
-  it('recognizes an outstanding intermediate save after confirming the first save', () => {
-    const { editor, service, firstReply } = sendTwoEdits();
-    editor.textChanged('');
-    editor.saveParagraph();
-    editor.paragraphData(firstReply);
-    expect(editor.originalText).toBe('edited');
+  it('forgets an unacknowledged Run once a later save is confirmed', () => {
+    const { editor, service, firstReply } = sendTwoEdits('latest', 'runParagraph');
+    editor.paragraphData({ op: OP.PARAGRAPH, data: { paragraph: { ...editor.paragraph } }, msgId: 'save-1' });
+    editor.textChanged('newer draft');
 
-    expect(editor.recoverEdit({ ...editor.paragraph, text: 'latest' }).text).toBe('');
-    expect(service.commitParagraph).toHaveBeenCalledTimes(4);
-    expect(service.runParagraph).not.toHaveBeenCalled();
+    const reverted = firstReply.data.paragraph;
+    expect(editor.recoverEdit(reverted)).toBe(reverted);
+    expect(service.commitParagraph).toHaveBeenCalledOnce();
+    expect(service.runParagraph).toHaveBeenCalledOnce();
   });
 
   it('does not retry a newer draft over an unrelated server change', () => {
