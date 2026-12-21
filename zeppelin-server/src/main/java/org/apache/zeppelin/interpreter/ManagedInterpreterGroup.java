@@ -31,6 +31,7 @@ import java.io.IOException;
 import java.util.Collection;
 import java.util.List;
 import java.util.Properties;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
@@ -41,11 +42,13 @@ public class ManagedInterpreterGroup extends InterpreterGroup {
   private static final Logger LOGGER = LoggerFactory.getLogger(ManagedInterpreterGroup.class);
 
   private InterpreterSetting interpreterSetting;
+  private final String lifecycleId = UUID.randomUUID().toString();
   private volatile RemoteInterpreterProcess remoteInterpreterProcess;
   private Object interpreterProcessCreationLock = new Object();
   private final ZeppelinConfiguration zConf;
   private volatile long lastUsedTimeInMillis = System.currentTimeMillis();
   private volatile boolean launchingInterpreterProcess;
+  private volatile boolean closeCompleted;
 
   /**
    * Create InterpreterGroup with given id and interpreterSetting, used in ZeppelinServer
@@ -63,10 +66,21 @@ public class ManagedInterpreterGroup extends InterpreterGroup {
     return interpreterSetting;
   }
 
+  public String getLifecycleId() {
+    return lifecycleId;
+  }
+
+  public boolean isCloseCompleted() {
+    return closeCompleted;
+  }
+
   public RemoteInterpreterProcess getOrCreateInterpreterProcess(String userName,
                                                                 Properties properties)
       throws IOException {
     synchronized (interpreterProcessCreationLock) {
+      if (closeCompleted) {
+        throw new IOException("Interpreter group has already been closed: " + getId());
+      }
       try {
         if (remoteInterpreterProcess == null) {
           LOGGER.info("Create InterpreterProcess for InterpreterGroup: {}", getId());
@@ -133,6 +147,7 @@ public class ManagedInterpreterGroup extends InterpreterGroup {
     for (String sessionId : sessions.keySet()) {
       close(sessionId);
     }
+    finishCloseIfEmpty();
   }
 
   /**
@@ -146,11 +161,15 @@ public class ManagedInterpreterGroup extends InterpreterGroup {
     Collection<Interpreter> interpreters = sessions.remove(sessionId);
     close(interpreters);
 
+    finishCloseIfEmpty();
+  }
+
+  private void finishCloseIfEmpty() {
     //TODO(zjffdu) whether close InterpreterGroup if there's no session left in Zeppelin Server
     synchronized (this) {
-      if (sessions.isEmpty() && interpreterSetting != null) {
+      if (!closeCompleted && sessions.isEmpty() && interpreterSetting != null) {
         LOGGER.info("Remove this InterpreterGroup: {} as all the sessions are closed", id);
-        interpreterSetting.removeInterpreterGroup(id);
+        interpreterSetting.removeInterpreterGroup(id, this);
         if (remoteInterpreterProcess != null) {
           LOGGER.info("Kill RemoteInterpreterProcess");
           remoteInterpreterProcess.stop();
@@ -162,6 +181,7 @@ public class ManagedInterpreterGroup extends InterpreterGroup {
           }
           remoteInterpreterProcess = null;
         }
+        closeCompleted = true;
       }
     }
   }
@@ -217,6 +237,9 @@ public class ManagedInterpreterGroup extends InterpreterGroup {
   }
 
   public synchronized List<Interpreter> getOrCreateSession(String user, String sessionId) {
+    if (closeCompleted) {
+      throw new IllegalStateException("Interpreter group has already been closed: " + getId());
+    }
     if (sessions.containsKey(sessionId)) {
       return sessions.get(sessionId);
     } else {

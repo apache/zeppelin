@@ -775,13 +775,45 @@ public class Note implements JsonSerializable {
                      String interpreterGroupId,
                      boolean blocking,
                      String ctxUser) {
-    Paragraph p = getParagraph(paragraphId);
+    return runInternal(paragraphId, interpreterGroupId, blocking, ctxUser, null);
+  }
 
-    if (isPersonalizedMode() && ctxUser != null)
+  public boolean runWithPreSubmissionPersistence(String paragraphId,
+                                                 String interpreterGroupId,
+                                                 boolean blocking,
+                                                 String ctxUser,
+                                                 Runnable beforeExecutionSubmission) {
+    return runInternal(paragraphId, interpreterGroupId, blocking, ctxUser,
+        beforeExecutionSubmission);
+  }
+
+  private boolean runInternal(String paragraphId,
+                              String interpreterGroupId,
+                              boolean blocking,
+                              String ctxUser,
+                              Runnable beforeExecutionSubmission) {
+    Paragraph masterParagraph = getParagraph(paragraphId);
+    Paragraph p = masterParagraph;
+
+    if (isPersonalizedMode() && ctxUser != null) {
       p = p.getUserParagraph(ctxUser);
+    }
 
     p.setListener(this.paragraphJobListener);
-    return p.execute(interpreterGroupId, blocking);
+    Paragraph executionParagraph = p;
+    Runnable bindingAwareCallback = beforeExecutionSubmission == null ? null : () -> {
+      if (executionParagraph != masterParagraph
+          && StringUtils.isNotBlank(interpreterGroupId)) {
+        masterParagraph.copySessionInterpreterGroupBindingFrom(executionParagraph);
+      }
+      beforeExecutionSubmission.run();
+    };
+    boolean executionStarted =
+        p.execute(interpreterGroupId, blocking, bindingAwareCallback);
+    if (executionStarted && p != masterParagraph && StringUtils.isNotBlank(interpreterGroupId)) {
+      masterParagraph.copySessionInterpreterGroupBindingFrom(p);
+    }
+    return executionStarted;
   }
 
   /**

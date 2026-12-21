@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -44,6 +45,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -678,6 +680,42 @@ class NotebookServiceTest {
     notebookService.clearParagraphOutput(note1Id, p.getId(), context, callback);
     assertNull(p.getReturn());
     verify(callback).onSuccess(p, context);
+  }
+
+  @Test
+  void explicitSessionBindingSaveFailureIsReportedBeforeDispatch() throws IOException {
+    Notebook candidateNotebook = mock(Notebook.class);
+    AuthorizationService candidateAuthorization = mock(AuthorizationService.class);
+    Note note = mock(Note.class);
+    Paragraph paragraph = mock(Paragraph.class);
+    AtomicInteger saveAttempts = new AtomicInteger();
+    when(note.getId()).thenReturn("note-id");
+    when(note.getParagraph("paragraph-id")).thenReturn(paragraph);
+    when(paragraph.getId()).thenReturn("paragraph-id");
+    when(candidateAuthorization.isRunner(eq("note-id"), any())).thenReturn(true);
+    doAnswer(invocation -> {
+      if (saveAttempts.incrementAndGet() == 2) {
+        throw new IOException("binding save failure");
+      }
+      return null;
+    }).when(candidateNotebook).saveNote(eq(note), any(AuthenticationInfo.class));
+    doAnswer(invocation -> {
+      Runnable beforeExecutionSubmission = invocation.getArgument(4);
+      beforeExecutionSubmission.run();
+      return true;
+    }).when(note).runWithPreSubmissionPersistence(
+        eq("paragraph-id"), eq("session-id"), eq(false),
+        eq(context.getAutheInfo().getUser()), any(Runnable.class));
+    NotebookService candidateService = new NotebookService(
+        candidateNotebook, candidateAuthorization, zConf, mock(SchedulerService.class));
+    reset(callback);
+
+    assertFalse(candidateService.runParagraph(
+        note, "paragraph-id", null, "%test.echo value", Collections.emptyMap(),
+        Collections.emptyMap(), "session-id", false, false, context, callback));
+
+    assertEquals(2, saveAttempts.get());
+    verify(callback, never()).onSuccess(any(), eq(context));
   }
 
   @Test

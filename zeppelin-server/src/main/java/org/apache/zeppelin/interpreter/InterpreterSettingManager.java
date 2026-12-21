@@ -604,6 +604,11 @@ public class InterpreterSettingManager implements NoteEventListener {
     return null;
   }
 
+  public ManagedInterpreterGroup getInterpreterGroupById(String settingName, String groupId) {
+    InterpreterSetting setting = getInterpreterSettingByName(settingName);
+    return setting == null ? null : setting.getInterpreterGroup(groupId);
+  }
+
   /**
    * Get editor setting for one paragraph based on its paragraph text and noteId
    *
@@ -1181,7 +1186,8 @@ public class InterpreterSettingManager implements NoteEventListener {
           Interpreter interpreter = paragraph.getInterpreter();
           if (interpreter != null) {
             InterpreterSetting interpreterSetting =
-                    ((ManagedInterpreterGroup) interpreter.getInterpreterGroup()).getInterpreterSetting();
+                    ((ManagedInterpreterGroup) interpreter.getInterpreterGroup())
+                            .getInterpreterSetting();
             ExecutionContext executionContext = note.getExecutionContext();
             executionContext.setUser(subject.getUser());
             restart(interpreterSetting.getId(), executionContext);
@@ -1217,6 +1223,18 @@ public class InterpreterSettingManager implements NoteEventListener {
       }
     }
 
+    removeResourcesBelongsToNote(note.getId());
+  }
+
+  @Override
+  public void onNoteRemove(Note note, AuthenticationInfo subject, String interpreterGroupId) {
+    if (StringUtils.isBlank(interpreterGroupId)) {
+      onNoteRemove(note, subject);
+      return;
+    }
+
+    // SessionManagerService has already closed the lifecycle-owned group. Do not resolve the
+    // supplied id again: a different group could have reused it before note removal completes.
     removeResourcesBelongsToNote(note.getId());
   }
 

@@ -184,10 +184,10 @@ public class NoteManager {
    * @throws IOException
    */
   public void saveNote(Note note, AuthenticationInfo subject) throws IOException {
-    if (note.isRemoved()) {
-      LOGGER.warn("Try to save note: {} when it is removed", note.getId());
-    } else {
-      synchronized (this) {
+    synchronized (this) {
+      if (note.isRemoved()) {
+        LOGGER.warn("Try to save note: {} when it is removed", note.getId());
+      } else {
         addOrUpdateNoteNode(this.noteTree, new NoteInfo(note), false);
         noteCache.putNote(note);
         this.notebookRepo.save(note, subject);
@@ -221,13 +221,39 @@ public class NoteManager {
    */
   public void removeNote(String noteId, AuthenticationInfo subject) throws IOException {
     synchronized (this) {
-      NoteTree tree = this.noteTree;
-      String notePath = tree.notesInfo.remove(noteId);
-      Folder folder = getOrCreateFolder(tree, getFolderName(notePath));
-      folder.removeNote(getNoteName(notePath));
-      noteCache.removeNote(noteId);
-      this.notebookRepo.remove(noteId, notePath, subject);
+      removeNoteInternal(noteId, subject);
     }
+  }
+
+  boolean removeNoteAndMarkRemoved(Note note, AuthenticationInfo subject) throws IOException {
+    synchronized (this) {
+      String noteId = note.getId();
+      if (!this.noteTree.notesInfo.containsKey(noteId)) {
+        return false;
+      }
+
+      boolean wasRemoved = note.isRemoved();
+      note.setRemoved(true);
+      try {
+        removeNoteInternal(noteId, subject);
+      } catch (IOException e) {
+        note.setRemoved(wasRemoved);
+        throw e;
+      }
+      return true;
+    }
+  }
+
+  private void removeNoteInternal(String noteId, AuthenticationInfo subject) throws IOException {
+    NoteTree tree = this.noteTree;
+    String notePath = tree.notesInfo.get(noteId);
+    // Keep the in-memory identity reachable until durable removal succeeds. Session cleanup
+    // retries use this mapping to reach the same repository entry after a transient failure.
+    this.notebookRepo.remove(noteId, notePath, subject);
+    tree.notesInfo.remove(noteId);
+    Folder folder = getOrCreateFolder(tree, getFolderName(notePath));
+    folder.removeNote(getNoteName(notePath));
+    noteCache.removeNote(noteId);
   }
 
   public void moveNote(String noteId,
