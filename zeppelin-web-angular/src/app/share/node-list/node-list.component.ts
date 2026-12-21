@@ -17,6 +17,7 @@ import {
   ElementRef,
   Inject,
   Input,
+  OnDestroy,
   OnInit,
   inject
 } from '@angular/core';
@@ -37,13 +38,14 @@ import { NoteActionService } from './note-action.service';
   changeDetection: ChangeDetectionStrategy.OnPush,
   standalone: false
 })
-export class NodeListComponent extends MessageListenersManager implements OnInit {
+export class NodeListComponent extends MessageListenersManager implements OnInit, OnDestroy {
   @Input() headerMode = false;
   searchValue = '';
   nodes: NzTreeNodeOptions[] = [];
   activatedId?: string;
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private focusObserver?: MutationObserver;
 
   activeNote(id: string) {
     this.activatedId = id;
@@ -108,22 +110,37 @@ export class NodeListComponent extends MessageListenersManager implements OnInit
 
   @MessageListener(OP.NOTES_INFO)
   getNotes(data: MessageReceiveDataTypeMap[OP.NOTES_INFO]) {
-    // A confirmation restores focus to its trigger, which the refresh can then remove.
-    const host = this.host.nativeElement;
-    const action = host.querySelector('.operation button:focus');
-    if (action) {
-      requestAnimationFrame(() => {
-        const doc = host.ownerDocument;
-        if (host.isConnected && !action.isConnected && doc.activeElement === doc.body) {
-          host.querySelector<HTMLInputElement>('input[nz-input]')?.focus();
-        }
-      });
-    }
+    this.watchFocusedAction();
     this.noteListService.setNotes(data.notes);
     this.nodes = this.noteListService.notes.root.children
       .sort((v1, v2) => this.noteComparator(v1, v2))
       .map(item => ({ ...item, key: item.id }));
     this.cdr.markForCheck();
+  }
+
+  private watchFocusedAction() {
+    this.focusObserver?.disconnect();
+    const host = this.host.nativeElement;
+    const action = host.querySelector('.operation button:focus');
+    if (!action) {
+      this.focusObserver = undefined;
+      return;
+    }
+
+    // The confirmation restores focus to its trigger. The tree keeps it mounted
+    // until the leave animation ends, which can take more than one frame.
+    const doc = host.ownerDocument;
+    this.focusObserver = new MutationObserver((_, observer) => {
+      if (action.isConnected && doc.activeElement === action) {
+        return;
+      }
+      observer.disconnect();
+      this.focusObserver = undefined;
+      if (host.isConnected && !action.isConnected && doc.activeElement === doc.body) {
+        host.querySelector<HTMLInputElement>('input[nz-input]')?.focus();
+      }
+    });
+    this.focusObserver.observe(host, { childList: true, subtree: true });
   }
 
   getNoteName(note: NodeItem) {
@@ -162,6 +179,11 @@ export class NodeListComponent extends MessageListenersManager implements OnInit
     private cdr: ChangeDetectorRef
   ) {
     super(messageService);
+  }
+
+  override ngOnDestroy() {
+    this.focusObserver?.disconnect();
+    super.ngOnDestroy();
   }
 
   ngOnInit() {

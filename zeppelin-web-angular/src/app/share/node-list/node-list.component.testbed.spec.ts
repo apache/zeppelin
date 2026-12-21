@@ -107,24 +107,28 @@ describe('NodeListComponent keyboard actions', () => {
     fixture.componentInstance.getNotes({ notes: [{ id: 'n', path: '/~Trash/Note' }] });
     fixture.detectChanges();
     await fixture.whenStable();
-    await new Promise<number>(resolve => requestAnimationFrame(resolve));
     expect(action.isConnected).toBe(false);
     expect(document.activeElement).toBe(host.querySelector('input'));
   });
 
-  it('keeps focus where the user moved it before the tree refresh rendered', async () => {
+  it.each([false, true])('restores focus after a delayed removal unless focus moved (moved: %s)', async moved => {
     const { fixture } = await mount();
     const host = fixture.nativeElement as HTMLElement;
     const action = host.querySelector<HTMLButtonElement>('button[aria-label="Move note to Trash"]')!;
     const other = host.querySelector<HTMLButtonElement>('h4 button')!;
     action.focus();
     fixture.componentInstance.getNotes({ notes: [{ id: 'n', path: '/~Trash/Note' }] });
-    other.focus();
+
+    // jsdom has no CSS transitions. Keep the leaving row attached past the first frame.
+    await new Promise<number>(resolve => requestAnimationFrame(resolve));
+    expect(document.activeElement).toBe(action);
+    if (moved) {
+      other.focus();
+    }
     fixture.detectChanges();
     await fixture.whenStable();
-    await new Promise<number>(resolve => requestAnimationFrame(resolve));
     expect(action.isConnected).toBe(false);
-    expect(document.activeElement).toBe(other);
+    expect(document.activeElement).toBe(moved ? other : host.querySelector('input'));
   });
 
   it.each([

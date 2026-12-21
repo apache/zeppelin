@@ -47,14 +47,23 @@ test.describe('Home Page Note Operations', () => {
   });
 
   test.describe('Given note operations are available', () => {
-    test('When hovering over note Then should show rename, clear, and delete action buttons', async () => {
-      const testNote = homePage.noteRow(testNoteName);
-      await testNote.hover();
-
-      // Scoped to testNote: CSS .node:hover reveals .operation icons only for the hovered node
-      await expect(testNote.getByRole('button', { name: 'Rename note', exact: true })).toBeVisible();
-      await expect(testNote.getByRole('button', { name: 'Clear output', exact: true })).toBeVisible();
-      await expect(testNote.getByRole('button', { name: 'Move note to Trash', exact: true })).toBeVisible();
+    test('reveals the note actions on hover', async ({ page }) => {
+      const row = homePage.noteRow(testNoteName);
+      const actions = homePage.noteActions(testNoteName);
+      await test.step('Given the pointer is outside the tree', async () => {
+        await page.mouse.move(0, 0);
+        await expect(actions).toHaveCSS('opacity', '0');
+      });
+      await test.step('When hovering over the note', async () => {
+        await row.hover();
+      });
+      await test.step('Then the actions are visible and accept pointer input', async () => {
+        await expect(actions).toHaveCSS('opacity', '1');
+        await expect(actions).toHaveCSS('pointer-events', 'auto');
+        await expect(row.getByRole('button', { name: 'Rename note', exact: true })).toBeVisible();
+        await expect(row.getByRole('button', { name: 'Clear output', exact: true })).toBeVisible();
+        await expect(row.getByRole('button', { name: 'Move note to Trash', exact: true })).toBeVisible();
+      });
     });
 
     test('tabs backwards to a note action and keeps keyboard focus after moving it to Trash', async ({ page }) => {
@@ -68,10 +77,12 @@ test.describe('Home Page Note Operations', () => {
           await page.mouse.move(0, 0);
           await link.focus();
           await expect(link).toBeFocused();
+          await expect(homePage.noteActions(testNoteName)).toHaveCSS('opacity', '0');
         });
         await test.step('When the user tabs backwards and confirms moving the previous note to Trash', async () => {
           await page.keyboard.press('Shift+Tab');
           await expect(move).toBeFocused();
+          await expect(homePage.noteActions(testNoteName)).toHaveCSS('opacity', '1');
           await move.press('Enter');
           await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
           await page.keyboard.press('Tab');
@@ -79,7 +90,7 @@ test.describe('Home Page Note Operations', () => {
           await page.keyboard.press('Enter');
         });
         await test.step('Then the filter receives focus when the refreshed tree removes the trigger', async () => {
-          await expect(current).toBeHidden();
+          await expect(current).toHaveCount(0);
           await expect(homePage.nodeList.filterInput).toBeFocused();
         });
       } finally {

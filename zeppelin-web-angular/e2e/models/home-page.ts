@@ -88,6 +88,10 @@ export class HomePage extends BasePage {
       .filter({ has: this.page.getByRole('link', { name, exact: true }) });
   }
 
+  noteActions(name: string): Locator {
+    return this.noteRow(name).locator('.operation');
+  }
+
   async navigateToHome(): Promise<void> {
     await this.page.goto('/');
     await this.waitForPageLoad();
