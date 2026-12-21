@@ -10,12 +10,13 @@
  * limitations under the License.
  */
 
-import { ChangeDetectorRef, Component, EventEmitter, Input, OnDestroy, OnInit, Output } from '@angular/core';
+import { ChangeDetectorRef, Component, EventEmitter, Input, OnDestroy, OnInit, Output, ViewChild } from '@angular/core';
 import { Subject } from 'rxjs';
 import { filter, takeUntil } from 'rxjs/operators';
 
-import { Note, OP } from '@zeppelin/sdk';
+import { MessageReceiveDataTypeMap, Note, OP } from '@zeppelin/sdk';
 import { MessageService } from '@zeppelin/services';
+import { NoteTocComponent } from '@zeppelin/share/note-toc/note-toc.component';
 import { AssistantSlots } from '../assistant/assistant-slots';
 
 const tocUpdates = new Set<OP>([
@@ -43,6 +44,7 @@ export class NotebookSidebarComponent implements OnInit, OnDestroy {
   @Input() note!: Exclude<Note['note'], undefined>;
   @Output() readonly isSidebarOpenChange = new EventEmitter<boolean>();
   @Output() readonly scrollToParagraph = new EventEmitter<string>();
+  @ViewChild(NoteTocComponent) toc?: NoteTocComponent;
   tocVersion = 0;
   sidebarState = SidebarState.CLOSED;
   SidebarState = SidebarState;
@@ -60,11 +62,18 @@ export class NotebookSidebarComponent implements OnInit, OnDestroy {
     this.messages
       .received()
       .pipe(takeUntil(this.destroy$))
-      .subscribe(({ op }) => {
-        if (this.sidebarState === SidebarState.TOC && tocUpdates.has(op)) {
-          this.tocVersion++;
-          this.cdr.markForCheck();
+      .subscribe(({ op, data }) => {
+        if (this.sidebarState !== SidebarState.TOC || !tocUpdates.has(op)) {
+          return;
         }
+        if (this.toc && data && (op === OP.PARAGRAPH_APPEND_OUTPUT || op === OP.PARAGRAPH_UPDATE_OUTPUT)) {
+          const output = data as MessageReceiveDataTypeMap[typeof op];
+          if (!this.toc.affectsHeadings(output)) {
+            return;
+          }
+        }
+        this.tocVersion++;
+        this.cdr.markForCheck();
       });
     this.assistantSlots.panelOpen.pipe(filter(Boolean), takeUntil(this.destroy$)).subscribe(() => {
       if (this.sidebarState !== SidebarState.CLOSED) {

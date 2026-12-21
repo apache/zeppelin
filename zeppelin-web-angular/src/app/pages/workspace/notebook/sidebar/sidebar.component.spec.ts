@@ -13,8 +13,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ChangeDetectorRef } from '@angular/core';
 import { NEVER, Subject } from 'rxjs';
-import { OP } from '@zeppelin/sdk';
+import { DatasetType, OP, type ParagraphItem } from '@zeppelin/sdk';
 import type { MessageService } from '@zeppelin/services';
+import { NoteTocComponent } from '@zeppelin/share/note-toc/note-toc.component';
 import { AssistantSlots } from '../assistant/assistant-slots';
 import { NotebookSidebarComponent } from './sidebar.component';
 
@@ -40,6 +41,37 @@ describe('NotebookSidebarComponent assistant coordination', () => {
 });
 
 describe('NotebookSidebarComponent table of contents', () => {
+  it('skips text deltas but refreshes HTML appends, replacements and newly visible slots', () => {
+    const messages = new Subject<{ op: OP; data: object }>();
+    const sidebar = new NotebookSidebarComponent(
+      { markForCheck: vi.fn() } as unknown as ChangeDetectorRef,
+      new AssistantSlots(),
+      { received: () => messages } as unknown as MessageService
+    );
+    sidebar.ngOnInit();
+    sidebar.setOrToggleSidebarState(sidebar.SidebarState.TOC);
+    const toc = new NoteTocComponent();
+    sidebar.toc = toc;
+    const msg = [
+      { type: DatasetType.TEXT, data: 'text' },
+      { type: DatasetType.HTML, data: '<h1>Title</h1>' }
+    ];
+    toc.note = { id: 'n', paragraphs: [{ id: 'p', results: { msg } } as ParagraphItem] } as typeof toc.note;
+    toc.ngOnChanges();
+    const data = { noteId: 'n', paragraphId: 'p', index: 0, data: 'more' };
+    messages.next({ op: OP.PARAGRAPH_APPEND_OUTPUT, data });
+    messages.next({ op: OP.PARAGRAPH_UPDATE_OUTPUT, data: { ...data, type: DatasetType.TEXT } });
+    messages.next({ op: OP.PARAGRAPH_APPEND_OUTPUT, data: { ...data, index: 1, noteId: 'other' } });
+    expect(sidebar.tocVersion).toBe(0);
+
+    messages.next({ op: OP.PARAGRAPH_APPEND_OUTPUT, data: { ...data, index: 1 } });
+    messages.next({ op: OP.PARAGRAPH_UPDATE_OUTPUT, data: { ...data, index: 1, type: DatasetType.TEXT } });
+    messages.next({ op: OP.PARAGRAPH_UPDATE_OUTPUT, data: { ...data, type: DatasetType.HTML } });
+    messages.next({ op: OP.PARAGRAPH_UPDATE_OUTPUT, data: { ...data, index: 2, type: DatasetType.TEXT } });
+    expect(sidebar.tocVersion).toBe(4);
+    sidebar.ngOnDestroy();
+  });
+
   it('invalidates only for paragraph or output updates while open', () => {
     const messages = new Subject<{ op: OP }>();
     const sidebar = new NotebookSidebarComponent(

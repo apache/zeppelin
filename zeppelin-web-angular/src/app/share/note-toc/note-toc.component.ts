@@ -11,11 +11,11 @@
  */
 
 import { Component, EventEmitter, Input, OnChanges, Output } from '@angular/core';
-import { DatasetType, Note } from '@zeppelin/sdk';
+import { DatasetType, Note, ParagraphAppendOutput, ParagraphUpdateOutput } from '@zeppelin/sdk';
 
 interface TocResult {
-  paragraphId: string;
   resultData: string;
+  headings: TocRow[];
 }
 
 interface TocRow {
@@ -36,31 +36,53 @@ export class NoteTocComponent implements OnChanges {
   @Output() readonly scrollToParagraph = new EventEmitter<string>();
   Arr = Array;
   rows: TocRow[] = [];
+  private slots = new Map<string, (TocResult | undefined)[]>();
   private htmlResults: TocResult[] = [];
 
   onRowClick(id: string) {
     this.scrollToParagraph.emit(id);
   }
 
+  affectsHeadings(output: ParagraphAppendOutput | ParagraphUpdateOutput): boolean {
+    if (output.noteId !== this.note.id) {
+      return false;
+    }
+    // Compare against the last render. Appends carry no type, and replacing
+    // HTML with text must remove its headings. A new slot may unblock later ones.
+    const previous = this.slots.get(output.paragraphId);
+    return (
+      !previous ||
+      output.index >= previous.length ||
+      !!previous[output.index] ||
+      ('type' in output && output.type === DatasetType.HTML)
+    );
+  }
+
   ngOnChanges(): void {
-    // The note is mutated in place. Snapshot the HTML values and their destinations
-    // so an unrelated output update does not cause a full DOM parse.
+    const slots = new Map<string, (TocResult | undefined)[]>();
     const results: TocResult[] = [];
     for (const paragraph of this.note.paragraphs) {
-      for (const result of paragraph.results?.msg ?? []) {
-        if (result.type === DatasetType.HTML) {
-          results.push({ paragraphId: paragraph.id, resultData: result.data });
+      const previous = this.slots.get(paragraph.id);
+      const messages = paragraph.results?.msg ?? [];
+      const current = messages.map((result, index) => {
+        if (result.type !== DatasetType.HTML) {
+          return undefined;
         }
-      }
+        const cached = previous?.[index];
+        const item =
+          cached?.resultData === result.data
+            ? cached
+            : {
+                resultData: result.data,
+                headings: this.parseHeadings(paragraph.id, result.data)
+              };
+        results.push(item);
+        return item;
+      });
+      slots.set(paragraph.id, current);
     }
-    if (
-      results.length === this.htmlResults.length &&
-      results.every(
-        (result, index) =>
-          result.paragraphId === this.htmlResults[index].paragraphId &&
-          result.resultData === this.htmlResults[index].resultData
-      )
-    ) {
+    this.slots = slots;
+    if (results.length === this.htmlResults.length && results.every((result, i) => result === this.htmlResults[i])) {
       return;
     }
     this.htmlResults = results;
@@ -72,19 +94,17 @@ export class NoteTocComponent implements OnChanges {
     return element.innerHTML;
   }
 
+  private parseHeadings(paragraphId: string, data: string): TocRow[] {
+    const document = new DOMParser().parseFromString(data, 'text/html');
+    return Array.from(document.querySelectorAll('h1, h2, h3, h4, h5, h6'), heading => ({
+      level: parseInt(heading.nodeName[1], 10),
+      title: this.unpackNodes(heading),
+      paragraphId
+    }));
+  }
+
   private computeRows() {
-    const rows: TocRow[] = [];
-    const parser = new DOMParser();
-    for (const result of this.htmlResults) {
-      const resultDOM = parser.parseFromString(result.resultData, 'text/html');
-      resultDOM.querySelectorAll('h1, h2, h3, h4, h5, h6').forEach(heading => {
-        rows.push({
-          level: parseInt(heading.nodeName[1], 10),
-          title: this.unpackNodes(heading),
-          paragraphId: result.paragraphId
-        });
-      });
-    }
+    const rows = this.htmlResults.flatMap(result => result.headings);
     const levelsSet: Set<number> = new Set();
     rows.forEach(row => levelsSet.add(row.level));
     const levels = Array.from(levelsSet).sort();

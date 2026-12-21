@@ -50,6 +50,25 @@ describe('NoteTocComponent result changes', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it('parses only changed HTML and recomputes heading levels across cached results', () => {
+    const a = paragraph('a', '<h2>A</h2>');
+    const b = paragraph('b', '<h3>B</h3>');
+    const fixture = render([a, b]);
+    const parse = vi.spyOn(DOMParser.prototype, 'parseFromString');
+    try {
+      a.results!.msg![0].data = '<h4>Updated</h4>';
+      fixture.componentRef.setInput('resultsVersion', 1);
+      fixture.detectChanges();
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(fixture.componentInstance.rows).toEqual([
+        { paragraphId: 'a', level: 2, title: 'Updated' },
+        { paragraphId: 'b', level: 1, title: 'B' }
+      ]);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it('removes the last heading when a new note snapshot is shorter', () => {
     const a = paragraph('a', '<h1>A</h1>');
     const fixture = render([a, paragraph('b', '<h2>B</h2>')]);
