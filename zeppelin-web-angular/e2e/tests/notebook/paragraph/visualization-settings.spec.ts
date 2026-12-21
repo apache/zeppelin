@@ -173,9 +173,9 @@ test.describe('Scatter Settings', () => {
     });
   });
 
-  for (const [axis, defaultField] of [
-    ['x-axis', 'city'],
-    ['y-axis', 'sales']
+  for (const [axis, defaultField, property] of [
+    ['x-axis', 'city', 'xAxis'],
+    ['y-axis', 'sales', 'yAxis']
   ]) {
     test(`clearing ${axis} keeps it empty after reload until reassigned`, async ({ page }) => {
       const panel = visualizationPage.scatterSetting;
@@ -190,6 +190,14 @@ test.describe('Scatter Settings', () => {
         await visualizationPage.removeField(panel, axis, 'cost');
         await expect(panel.getByTestId(axis)).toBeVisible();
         await expect(fields).toHaveCount(0);
+        await expect
+          .poll(() => readSavedGraph(page))
+          .toMatchObject({
+            mode: 'scatterChart',
+            optionOpen: true,
+            setting: { scatterChart: { [`${property}Cleared`]: true } }
+          });
+        await expect.poll(() => readSavedGraph(page)).not.toHaveProperty(`setting.scatterChart.${property}`);
       });
 
       await test.step(`When the saved chart is reloaded, ${axis} stays empty`, async () => {

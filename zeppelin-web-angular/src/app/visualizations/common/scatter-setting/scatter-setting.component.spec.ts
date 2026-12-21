@@ -20,10 +20,7 @@ import { ScatterChartVisualization } from '../../scatter-chart/scatter-chart-vis
 import { VisualizationScatterSettingComponent } from './scatter-setting.component';
 
 describe('VisualizationScatterSettingComponent', () => {
-  it.each(['xAxis', 'yAxis'] as const)('keeps a cleared %s empty across refresh and saved config reload', axis => {
-    const table = new TableData();
-    table.columns = ['city', 'sales', 'cost'];
-    table.rows = [{ city: 'Seoul', sales: '30', cost: '12' }];
+  function setup(table: TableData) {
     const config = new GraphConfig();
     config.mode = 'scatterChart';
     const visualization = new ScatterChartVisualization({} as CdkPortalOutlet, {} as ViewContainerRef, config);
@@ -41,6 +38,53 @@ describe('VisualizationScatterSettingComponent', () => {
     });
 
     settings.init();
+    return { settings, pivot };
+  }
+
+  it('defaults a newly available Y axis after setting a group on a one-column result', () => {
+    const table = new TableData();
+    table.columns = ['city'];
+    table.rows = [{ city: 'Seoul' }];
+    const { settings, pivot } = setup(table);
+    expect(settings.field.yAxis).toEqual([]);
+    settings.field.group = [settings.columns[0]];
+    settings.updateConfig();
+
+    table.columns = ['city', 'sales'];
+    table.rows = [{ city: 'Seoul', sales: '30' }];
+    pivot.setTableData(table);
+    settings.init();
+
+    expect(settings.field.group[0].name).toBe('city');
+    expect(settings.field.yAxis).toEqual([settings.columns[1]]);
+    expect(pivot.transform(table).rows).toHaveLength(1);
+  });
+
+  it('remembers a cleared X axis without suppressing a later Y default', () => {
+    const table = new TableData();
+    table.columns = ['city'];
+    const { settings, pivot } = setup(table);
+    settings.clean(settings.field.xAxis);
+
+    table.columns = ['city', 'sales'];
+    table.rows = [{ city: 'Seoul', sales: '30' }];
+    pivot.setTableData(table);
+    settings.init();
+
+    expect(settings.field.xAxis).toEqual([]);
+    expect(settings.field.yAxis).toEqual([settings.columns[1]]);
+    expect(pivot.transform(table).rows).toEqual([]);
+
+    settings.field.xAxis = [settings.columns[0]];
+    settings.updateConfig();
+    expect(pivot.transform(table).rows).toHaveLength(1);
+  });
+
+  it.each(['xAxis', 'yAxis'] as const)('keeps a cleared %s empty across refresh and saved config reload', axis => {
+    const table = new TableData();
+    table.columns = ['city', 'sales', 'cost'];
+    table.rows = [{ city: 'Seoul', sales: '30', cost: '12' }];
+    const { settings, pivot } = setup(table);
     expect(settings.field.xAxis[0].name).toBe('city');
     expect(settings.field.yAxis[0].name).toBe('sales');
 

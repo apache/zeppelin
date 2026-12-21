@@ -482,8 +482,9 @@ export class VisualizationMultiBarChart extends XAxisSetting {
 }
 
 export class VisualizationScatterChart {
-  // Once saved, a missing axis means the user cleared it. Older configs still use default columns.
-  axesInitialized?: boolean;
+  // An unset axis can still receive a default when a later result has more columns.
+  xAxisCleared?: boolean;
+  yAxisCleared?: boolean;
   xAxis?: XAxis;
   yAxis?: YAxis;
   group?: Group;

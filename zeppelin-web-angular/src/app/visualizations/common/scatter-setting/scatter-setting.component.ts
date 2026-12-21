@@ -49,13 +49,11 @@ export class VisualizationScatterSettingComponent implements OnInit {
     this.updateConfig();
   }
 
-  // eslint-disable-next-line
-  clean(data: any[], update = true): void {
-    while (data.length > 0) {
-      data.splice(0, 1);
-    }
-    if (update) {
-      this.updateConfig();
+  clean(data: unknown[], update = true): void {
+    const hadField = data.length > 0;
+    data.length = 0;
+    if (update && hadField) {
+      this.updateConfig(data);
     }
     this.cdr.markForCheck();
   }
@@ -64,7 +62,7 @@ export class VisualizationScatterSettingComponent implements OnInit {
     return false;
   }
 
-  updateConfig() {
+  updateConfig(clearedField?: unknown[]) {
     if (!this.visualization.configChange$) {
       throw new Error('configChange$ is not defined');
     }
@@ -72,9 +70,12 @@ export class VisualizationScatterSettingComponent implements OnInit {
       this.config.setting.scatterChart = {};
     }
     const scatterSetting = this.config.setting.scatterChart;
-    scatterSetting.axesInitialized = true;
     scatterSetting.xAxis = this.field.xAxis[0];
     scatterSetting.yAxis = this.field.yAxis[0];
+    scatterSetting.xAxisCleared =
+      !scatterSetting.xAxis && (clearedField === this.field.xAxis || scatterSetting.xAxisCleared);
+    scatterSetting.yAxisCleared =
+      !scatterSetting.yAxis && (clearedField === this.field.yAxis || scatterSetting.yAxisCleared);
     scatterSetting.size = this.field.size[0];
     scatterSetting.group = this.field.group[0];
     this.visualization.configChange$.next(this.config);
@@ -92,9 +93,8 @@ export class VisualizationScatterSettingComponent implements OnInit {
     }));
 
     const scatter = this.config.setting.scatterChart;
-    const defaults = scatter?.axesInitialized ? [] : this.columns;
-    const xAxis = scatter?.xAxis ?? defaults[0];
-    const yAxis = scatter?.yAxis ?? defaults[1];
+    const xAxis = scatter?.xAxisCleared ? undefined : (scatter?.xAxis ?? this.columns[0]);
+    const yAxis = scatter?.yAxisCleared ? undefined : (scatter?.yAxis ?? this.columns[1]);
     this.field.xAxis = xAxis ? [xAxis] : [];
     this.field.yAxis = yAxis ? [yAxis] : [];
     this.field.group = scatter?.group ? [scatter.group] : [];

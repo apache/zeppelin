@@ -140,7 +140,7 @@ export class PivotTransformation extends Transformation {
       aggregates = config.values.map(v => (v.aggr === 'avg' ? 'mean' : v.aggr));
     } else {
       const scatter = config.setting.scatterChart;
-      if (scatter?.axesInitialized && (!scatter.xAxis || !scatter.yAxis)) {
+      if (scatter?.xAxisCleared || scatter?.yAxisCleared) {
         return ds.createView().source([]);
       }
       const xAxis = get(config.setting, 'scatterChart.xAxis.name', tableData.columns[0]);
