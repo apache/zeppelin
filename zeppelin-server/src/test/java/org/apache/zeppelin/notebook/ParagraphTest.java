@@ -54,7 +54,9 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -79,6 +81,22 @@ class ParagraphTest extends AbstractInterpreterTest {
     paragraph.setText("%test 1234567");
     assertEquals("test", paragraph.getIntpText());
     assertEquals("1234567", paragraph.getScriptText());
+  }
+
+  @Test
+  void nullTextClearsParsedExecutionState() {
+    Paragraph paragraph = new Paragraph(createNote(), null);
+    paragraph.setText("%test(p1=v1) stale");
+    assertEquals("test", paragraph.getIntpText());
+    assertEquals("stale", paragraph.getScriptText());
+    assertEquals("v1", paragraph.getLocalProperties().get("p1"));
+
+    paragraph.setText(null);
+
+    assertNull(paragraph.getText());
+    assertNull(paragraph.getIntpText());
+    assertNull(paragraph.getScriptText());
+    assertTrue(paragraph.getLocalProperties().isEmpty());
   }
 
   @Test
