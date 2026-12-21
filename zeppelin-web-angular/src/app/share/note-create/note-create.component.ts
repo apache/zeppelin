@@ -16,7 +16,7 @@ import { MessageService, NoteListService } from '@zeppelin/services';
 import { NZ_MODAL_DATA, NzModalRef } from 'ng-zorro-antd/modal';
 
 import { MessageListener, MessageListenersManager } from '@zeppelin/core';
-import { InterpreterItem, MessageReceiveDataTypeMap, Note, OP } from '@zeppelin/sdk';
+import { InterpreterItem, MessageReceiveDataTypeMap, Note, NotesInfoItem, OP } from '@zeppelin/sdk';
 
 @Component({
   selector: 'zeppelin-note-create',
@@ -28,15 +28,25 @@ import { InterpreterItem, MessageReceiveDataTypeMap, Note, OP } from '@zeppelin/
 export class NoteCreateComponent extends MessageListenersManager implements OnInit {
   path?: string;
   cloneNote?: Exclude<Note['note'], undefined>;
-  noteName = '';
+  noteName?: string;
   defaultInterpreter?: string;
   listOfInterpreter: InterpreterItem[] = [];
+  private awaitingCloneNameRefresh = false;
 
   @MessageListener(OP.INTERPRETER_SETTINGS)
   getInterpreterSettings(data: MessageReceiveDataTypeMap[OP.INTERPRETER_SETTINGS]) {
     this.listOfInterpreter = data.interpreterSettings;
     this.defaultInterpreter = data.interpreterSettings[0]?.name;
     this.cdr.markForCheck();
+  }
+
+  @MessageListener(OP.NOTES_INFO)
+  getNotes(data: MessageReceiveDataTypeMap[OP.NOTES_INFO]) {
+    if (this.cloneNote && this.awaitingCloneNameRefresh) {
+      this.awaitingCloneNameRefresh = false;
+      this.noteName = this.cloneNoteName(this.cloneNote.path, data.notes);
+      this.cdr.markForCheck();
+    }
   }
 
   @MessageListener(OP.NEW_NOTE)
@@ -58,34 +68,35 @@ export class NoteCreateComponent extends MessageListenersManager implements OnIn
     return `${path ? `${path}/` : ''}Untitled Note ${newCount}`;
   }
 
-  cloneNoteName(cloneNote: Exclude<Note['note'], undefined>) {
-    let copyCount = 1;
-    let newCloneName = '';
-    const lastIndex = cloneNote.name.lastIndexOf(' ');
-    const endsWithNumber = !!cloneNote.name.match('^.+?\\s\\d$');
-    const noteNamePrefix = endsWithNumber ? cloneNote.name.slice(0, lastIndex) : cloneNote.name;
-    const escapedNoteNamePrefix = noteNamePrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regexp = new RegExp(`^${escapedNoteNamePrefix}.+`);
+  cloneNoteName(path: string, notes: NotesInfoItem[]) {
+    const numberedPath = /^(.+) \((\d+)\)$/;
+    const sourcePath = path.replace(/^\/~Trash(?=\/|$)/, '');
+    const source = sourcePath.match(numberedPath);
+    const prefix = source ? source[1] : sourcePath;
+    let highest = source ? Number(source[2]) : 0;
 
-    this.noteListService.notes.flatList.forEach(note => {
-      const noteName = note.path;
-      if (noteName.match(regexp)) {
-        const lastCopyCount = parseInt(noteName.slice(lastIndex).trim(), 10);
-        newCloneName = noteNamePrefix;
-        if (copyCount <= lastCopyCount) {
-          copyCount = lastCopyCount + 1;
-        }
+    for (const note of notes) {
+      const copy = note.path.match(numberedPath);
+      if (copy && copy[1] === prefix) {
+        highest = Math.max(highest, Number(copy[2]));
       }
-    });
-
-    if (!newCloneName) {
-      newCloneName = cloneNote.name;
     }
-    return `${newCloneName} ${copyCount}`;
+
+    const name = prefix.lastIndexOf('/') === 0 ? prefix.slice(1) : prefix;
+    return `${name} (${highest + 1})`;
+  }
+
+  setNoteName(name: string) {
+    this.noteName = name;
+    this.awaitingCloneNameRefresh = false;
   }
 
   createNote() {
+    if (this.noteName === undefined) {
+      return;
+    }
     if (this.cloneNote) {
+      this.awaitingCloneNameRefresh = false;
       this.messageService.cloneNote(this.cloneNote.id, this.noteName);
     } else {
       this.messageService.newNote(this.noteName, this.defaultInterpreter);
@@ -105,8 +116,13 @@ export class NoteCreateComponent extends MessageListenersManager implements OnIn
   }
 
   ngOnInit() {
-    this.messageService.getInterpreterSettings();
-    // Component should have either defined 'cloneNote' or defined 'path' property.
-    this.noteName = this.cloneNote ? this.cloneNoteName(this.cloneNote) : this.newNoteName(this.path!);
+    if (this.cloneNote) {
+      this.noteName = this.cloneNoteName(this.cloneNote.path, this.noteListService.notes.flatList);
+      this.awaitingCloneNameRefresh = true;
+      this.messageService.listNodes();
+    } else {
+      this.messageService.getInterpreterSettings();
+      this.noteName = this.newNoteName(this.path!);
+    }
   }
 }

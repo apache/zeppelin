@@ -20,7 +20,14 @@
       }
     </nz-form-label>
     <nz-form-control>
-      <input nz-input [(ngModel)]="noteName" cdkFocusInitial placeholder="Insert Note Name" name="noteName" />
+      <input
+        nz-input
+        [ngModel]="noteName"
+        (ngModelChange)="setNoteName($event)"
+        cdkFocusInitial
+        placeholder="Insert Note Name"
+        name="noteName"
+      />
     </nz-form-control>
   </nz-form-item>
   @if (!cloneNote) {
@@ -47,7 +54,7 @@
   </nz-form-item>
 
   <div class="modal-footer ant-modal-footer">
-    <button nz-button nzType="primary" (click)="createNote()">
+    <button nz-button nzType="primary" [disabled]="noteName === undefined" (click)="createNote()">
       @if (cloneNote) {
         Clone
       } @else {
