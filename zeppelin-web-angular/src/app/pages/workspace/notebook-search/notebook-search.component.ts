@@ -14,7 +14,7 @@ import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, OnIni
 import { ActivatedRoute } from '@angular/router';
 import { NotebookSearchResultItem } from '@zeppelin/interfaces';
 import { NotebookService } from '@zeppelin/services';
-import { of, Subject } from 'rxjs';
+import { merge, of, Subject } from 'rxjs';
 import { catchError, filter, map, switchMap, takeUntil, tap } from 'rxjs/operators';
 
 @Component({
@@ -26,8 +26,8 @@ import { catchError, filter, map, switchMap, takeUntil, tap } from 'rxjs/operato
 })
 export class NotebookSearchComponent implements OnInit, OnDestroy {
   private destroy$ = new Subject<void>();
-  private searchAction$ = this.router.params.pipe(
-    map(params => params.queryStr),
+  private retry$ = new Subject<string>();
+  private searchAction$ = merge(this.router.params.pipe(map(params => params.queryStr)), this.retry$).pipe(
     filter(queryStr => typeof queryStr === 'string' && !!queryStr.trim()),
     tap(queryStr => {
       this.searching = true;
@@ -61,6 +61,12 @@ export class NotebookSearchComponent implements OnInit, OnDestroy {
       this.searching = false;
       this.cdr.markForCheck();
     });
+  }
+
+  retry(): void {
+    if (this.searchFailed) {
+      this.retry$.next(this.searchTerm);
+    }
   }
 
   ngOnDestroy(): void {

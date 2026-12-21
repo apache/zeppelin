@@ -15,7 +15,10 @@
   }
 
   @if (searchFailed) {
-    <div class="search-no-result-found" role="alert">Notebook search failed. Please try again.</div>
+    <div class="search-no-result-found" role="alert">
+      Notebook search failed.
+      <button nz-button type="button" nzSize="small" (click)="retry()">Retry</button>
+    </div>
   } @else if (hasNoResults) {
     <div class="search-no-result-found">
       <i nz-icon nzType="search" nzTheme="outline"></i>

@@ -55,6 +55,25 @@ describe('NotebookSearchComponent', () => {
     component.ngOnDestroy();
   });
 
+  it('retries the failed term without a route change and clears the error while waiting', () => {
+    const { component, params, search } = setup();
+    const retry = new Subject<NotebookSearchResultItem[]>();
+    const match: NotebookSearchResultItem = { id: 'note', name: 'same', snippet: '', text: '', header: '' };
+    search.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 500 }))).mockReturnValueOnce(retry);
+
+    params.next({ queryStr: 'same' });
+    expect(component.searchFailed).toBe(true);
+    component.retry();
+    expect(search.mock.calls).toEqual([['same'], ['same']]);
+    expect(component.searchFailed).toBe(false);
+    expect(component.searching).toBe(true);
+
+    retry.next([match]);
+    expect(component.results).toEqual([match]);
+    expect(component.searching).toBe(false);
+    component.ngOnDestroy();
+  });
+
   it('distinguishes an empty response from a failure and cancels a superseded request', () => {
     const { component, params, search } = setup();
     const pending = new Subject<NotebookSearchResultItem[]>();
