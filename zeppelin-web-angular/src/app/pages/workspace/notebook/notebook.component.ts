@@ -136,7 +136,9 @@ export class NotebookComponent extends MessageListenersManager implements OnInit
 
   private reconcileParagraphs(note: NonNullable<Note['note']>) {
     // The template tracks paragraph objects. Keep each mounted editor and use the same
-    // saved-text and output handling as a single PARAGRAPH broadcast.
+    // saved-text and output handling as a single PARAGRAPH broadcast. Focus survives
+    // while the editor stays mounted in place. A reorder can detach its DOM node
+    // even when Angular reuses the same paragraph component.
     const mounted = new Map(this.listOfNotebookParagraphComponent.map(view => [view.paragraph.id, view]));
     const paragraphs = note.paragraphs.map(paragraph => {
       const view = mounted.get(paragraph.id);

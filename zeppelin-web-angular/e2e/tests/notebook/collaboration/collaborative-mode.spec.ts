@@ -80,14 +80,20 @@ test.describe('Collaborative mode', () => {
       return (await response.json()).body as string;
     };
 
-    const secondId = await append('%sh echo second');
+    const saved = '%sh echo second';
+    const draft = saved + ' draft';
+    const secondId = await append(saved);
     const editor = page.getByTestId(secondId).getByRole('textbox', { name: 'Editor content', exact: true });
-    await test.step('Given the cursor is at the end of the second paragraph', async () => {
+    await test.step('Given a selection in an unsaved draft in the second paragraph', async () => {
       await workspace.openNotebook(noteId);
       await keyboard.waitForEditorRendered(1);
       await keyboard.tryFocusCodeEditor(1);
       await expect(editor).toBeFocused();
       await page.keyboard.press('End');
+      await page.keyboard.insertText(' draft');
+      await expect.poll(() => keyboard.getCodeEditorContentByIndex(1)).toBe(draft);
+      await page.keyboard.press('Shift+ArrowLeft');
+      await page.keyboard.press('Shift+ArrowLeft');
     });
 
     await test.step('When a REST client adds another paragraph', async () => {
@@ -95,11 +101,21 @@ test.describe('Collaborative mode', () => {
       await expect(page.getByTestId(addedId)).toContainText('added');
     });
 
-    await test.step('Then typing continues at the original cursor without clicking again', async () => {
+    await test.step('Then the draft and focus survive without a save', async () => {
       await expect(editor).toBeFocused();
+      await expect.poll(() => keyboard.getCodeEditorContentByIndex(1)).toBe(draft);
+      expect(await keyboard.getParagraphTextByIndex(1)).toBe(saved);
       expect(commits.commitCount()).toBe(0);
+    });
+
+    await test.step('Then typing replaces the selection and the first save includes that change', async () => {
       await page.keyboard.insertText('Q');
-      await expect.poll(() => keyboard.getCodeEditorContentByIndex(1)).toBe('%sh echo secondQ');
+      const edited = saved + ' draQ';
+      await expect.poll(() => keyboard.getCodeEditorContentByIndex(1)).toBe(edited);
+      await page.keyboard.press('Escape');
+      const [commit] = await commits.waitForCommitCount(1);
+      expect(commit.data.id).toBe(secondId);
+      expect(commit.data.paragraph).toBe(edited);
     });
   });
 
