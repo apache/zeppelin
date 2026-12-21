@@ -440,9 +440,18 @@ export abstract class ParagraphBase extends MessageListenersManager {
     // own text when it rejected the commit.
     if (pendingSave.checked) {
       this.rebaseOnServerText(savedText, pendingSave.ownPatches);
-    } else if (!hasNewerSave && this.originalText === pendingSave.originalText) {
-      // Skip when a newer save or a patch has already moved the saved baseline past this acknowledgement.
+    } else if (
+      this.originalText === pendingSave.originalText &&
+      (!hasNewerSave || pendingSave.sentText === savedText)
+    ) {
+      // A matching reply confirms the server text even while the editor holds a newer draft.
+      // Saves sent before this reply now follow the confirmed text on the same socket.
       this.originalText = savedText;
+      for (const save of this.pendingParagraphSaves.values()) {
+        if (!save.checked && save.originalText === pendingSave.originalText) {
+          save.originalText = savedText;
+        }
+      }
     }
     return { acknowledged: true, hasNewerSave, rebased: pendingSave.checked };
   }
