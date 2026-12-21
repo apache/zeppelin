@@ -68,6 +68,27 @@ describe('paragraph edit confirmation', () => {
       expect(service.runParagraph).toHaveBeenCalledTimes(action === 'runParagraph' ? 1 : 0);
     });
 
+    it(`recovers a newer draft when the ${action} reply was lost`, () => {
+      const { editor, service } = createEditor();
+      editor[action]();
+      editor.textChanged('newer draft');
+      const snapshot = { ...editor.paragraph, text: 'edited' };
+
+      expect(editor.recoverEdit(snapshot).text).toBe('newer draft');
+      expect(editor.originalText).toBe('edited');
+      expect(editor.dirtyText).toBe('newer draft');
+      expect(service.commitParagraph).toHaveBeenLastCalledWith(
+        'A',
+        undefined,
+        'newer draft',
+        expect.anything(),
+        {},
+        'note',
+        undefined
+      );
+      expect(service.runParagraph).toHaveBeenCalledTimes(action === 'runParagraph' ? 1 : 0);
+    });
+
     it(`accepts a matching ${action} response even without a change in paragraph fields`, () => {
       const { editor } = createEditor();
       editor[action]();
@@ -94,6 +115,31 @@ describe('paragraph edit confirmation', () => {
       expect(editor.dirtyText).toBe('');
     });
   }
+
+  it('keeps a newer save lost in transit when the snapshot confirms an earlier save', () => {
+    const { editor, service } = createEditor();
+    service.commitParagraph.mockReturnValueOnce('save-1').mockReturnValueOnce('save-2').mockReturnValueOnce('retry');
+    editor.saveParagraph();
+    editor.textChanged('');
+    editor.saveParagraph();
+
+    const snapshot = { ...editor.paragraph, text: 'edited' };
+    expect(editor.recoverEdit(snapshot).text).toBe('');
+    expect(service.commitParagraph).toHaveBeenCalledTimes(3);
+    editor.paragraphData({ op: OP.PARAGRAPH, data: { paragraph: { ...editor.paragraph } }, msgId: 'retry' });
+    expect(editor.originalText).toBe('');
+    expect(editor.dirtyText).toBeUndefined();
+  });
+
+  it('does not retry a newer draft over an unrelated server change', () => {
+    const { editor, service } = createEditor();
+    editor.saveParagraph();
+    editor.textChanged('newer draft');
+    const snapshot = { ...editor.paragraph, text: 'remote' };
+
+    expect(editor.recoverEdit(snapshot)).toBe(snapshot);
+    expect(service.commitParagraph).toHaveBeenCalledTimes(1);
+  });
 
   it('does not replay a save over changed server text or a successful commit with a lost reply', () => {
     const { editor, service } = createEditor();

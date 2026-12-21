@@ -257,13 +257,12 @@ export class NotebookParagraphComponent
       this.revisionView ||
       this.viewOnly ||
       this.dirtyText === undefined ||
-      snapshot.text !== this.originalText ||
-      snapshot.text === this.dirtyText
+      snapshot.text === this.dirtyText ||
+      !this.recoverSaveBaseline(snapshot.text)
     ) {
       return snapshot;
     }
     // Keep the mounted editor. Retry only the text save, never the execution.
-    this.pendingEdit = undefined;
     this.paragraphData({ op: OP.PARAGRAPH, data: { paragraph: snapshot } });
     this.saveParagraph();
     return this.paragraph;

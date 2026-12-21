@@ -68,7 +68,7 @@ export abstract class ParagraphBase extends MessageListenersManager {
   // One entry per patch message sent, since the server applies each message on its own.
   private readonly pendingParagraphSaves = new Map<
     string,
-    { sequence: number; originalText?: string; checked: boolean; ownPatches: SentPatch[] }
+    { sequence: number; originalText?: string; sentText?: string; checked: boolean; ownPatches: SentPatch[] }
   >();
   private paragraphSaveSequence = 0;
   // Recovery requests are tracked apart from saves: a save acknowledges text this client sent,
@@ -363,9 +363,27 @@ export abstract class ParagraphBase extends MessageListenersManager {
     this.pendingParagraphSaves.set(msgId, {
       sequence: ++this.paragraphSaveSequence,
       originalText: this.originalText,
+      sentText: checked ? undefined : this.dirtyText,
       checked,
       ownPatches: []
     });
+  }
+
+  protected recoverSaveBaseline(text: string): boolean {
+    // The socket may have dropped after a save reached the server but before its reply.
+    // A later save can already be in flight, so check earlier unacknowledged saves too.
+    if (text !== this.originalText && text !== this.pendingEdit?.text) {
+      const sent = Array.from(this.pendingParagraphSaves.values()).some(
+        save => save.originalText === this.originalText && save.sentText === text
+      );
+      if (!sent) {
+        return false;
+      }
+    }
+    this.originalText = text;
+    this.pendingEdit = undefined;
+    this.pendingParagraphSaves.clear();
+    return true;
   }
 
   protected recordOwnPatch(patches: SentPatch): void {
