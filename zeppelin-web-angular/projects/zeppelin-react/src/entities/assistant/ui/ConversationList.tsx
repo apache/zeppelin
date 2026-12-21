@@ -72,60 +72,76 @@ const ConversationRow = ({
   const title = conversationTitle(conversation);
   const readOnly = conversation.canSendMessage === false;
   const titleId = useId();
+  const groupRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const titleRef = useRef<HTMLSpanElement>(null);
   const [clipped, setClipped] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
   useLayoutEffect(() => {
     const element = titleRef.current;
-    if (!element || expanded) return;
+    const group = groupRef.current;
+    const button = buttonRef.current;
+    if (!element || !group || !button || expanded) return;
 
-    const measure = () => setClipped(element.scrollWidth > element.clientWidth);
+    const measure = () => {
+      // Compare against the space the title would have without the toggle and its gap.
+      const toggleSpace = group.clientWidth - button.offsetWidth;
+      const needsToggle = element.scrollWidth > element.clientWidth + toggleSpace;
+      if (!needsToggle && group.contains(document.activeElement) && document.activeElement !== button) {
+        button.focus();
+      }
+      setClipped(needsToggle);
+    };
     measure();
     const observer = new ResizeObserver(measure);
+    observer.observe(group);
     observer.observe(element);
     return () => observer.disconnect();
   }, [title, expanded]);
 
   return (
     <li className={styles.row}>
-      <button
-        type="button"
-        className={styles.rowButton}
-        aria-current={selected}
-        onClick={() => onSelect(conversation.id)}
-      >
-        <span id={titleId} ref={titleRef} className={expanded ? styles.fullTitle : styles.rowTitle}>
-          {title}
-        </span>
-        {readOnly || showTime ? (
-          <span className={styles.rowMeta}>
-            {readOnly ? (
-              <>
-                <LockOutlined aria-hidden="true" />
-                <span className={styles.visuallyHidden}>Read-only</span>
-              </>
-            ) : null}
-            {showTime && conversation.updatedAt ? (
-              <>
-                <span className={styles.visuallyHidden}>, </span>
-                <time dateTime={conversation.updatedAt}>{formatRelative(conversation.updatedAt, now)}</time>
-              </>
-            ) : null}
+      <div className={styles.conversation} ref={groupRef}>
+        <button
+          ref={buttonRef}
+          type="button"
+          className={styles.rowButton}
+          aria-current={selected}
+          onClick={() => onSelect(conversation.id)}
+        >
+          <span id={titleId} ref={titleRef} className={expanded ? styles.fullTitle : styles.rowTitle}>
+            {title}
           </span>
-        ) : null}
-      </button>
-      {clipped && (
-        <Button
-          size="small"
-          type="text"
-          icon={expanded ? <UpOutlined /> : <DownOutlined />}
-          aria-label={expanded ? `Collapse title for ${title}` : `Show full title for ${title}`}
-          aria-expanded={expanded}
-          aria-controls={titleId}
-          onClick={() => setExpanded(value => !value)}
-        />
-      )}
+          {readOnly || showTime ? (
+            <span className={styles.rowMeta}>
+              {readOnly ? (
+                <>
+                  <LockOutlined aria-hidden="true" />
+                  <span className={styles.visuallyHidden}>Read-only</span>
+                </>
+              ) : null}
+              {showTime && conversation.updatedAt ? (
+                <>
+                  <span className={styles.visuallyHidden}>, </span>
+                  <time dateTime={conversation.updatedAt}>{formatRelative(conversation.updatedAt, now)}</time>
+                </>
+              ) : null}
+            </span>
+          ) : null}
+        </button>
+        {clipped && (
+          <Button
+            size="small"
+            type="text"
+            icon={expanded ? <UpOutlined /> : <DownOutlined />}
+            aria-label={expanded ? `Collapse title for ${title}` : `Show full title for ${title}`}
+            aria-expanded={expanded}
+            aria-controls={titleId}
+            onClick={() => setExpanded(value => !value)}
+          />
+        )}
+      </div>
       {!readOnly && (
         <Button
           size="small"

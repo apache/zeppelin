@@ -64,6 +64,8 @@ export const row = style({
   gap: vars.space1
 });
 
+export const conversation = style([row, { flex: 1, minWidth: 0 }]);
+
 export const rowButton = style({
   flex: 1,
   display: 'flex',

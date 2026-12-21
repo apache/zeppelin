@@ -139,6 +139,13 @@ describe('ConversationList', () => {
       expect(screen.getByRole('button', { name: 'Collapse title for Shared analysis' })).toBe(toggle);
       fireEvent.click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+      fireEvent.click(toggle);
+      toggle.focus();
+      width.mockReturnValue(0);
+      fireEvent.click(toggle);
+      expect(toggle.isConnected).toBe(false);
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: /Shared analysis/ }));
       expect(onSelect).not.toHaveBeenCalled();
     } finally {
       width.mockRestore();
