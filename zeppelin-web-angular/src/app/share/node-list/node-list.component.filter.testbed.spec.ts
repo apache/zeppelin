@@ -96,6 +96,21 @@ describe('NodeListComponent filter', () => {
     expect(Array.from(dimmed, node => node.textContent?.trim())).toEqual(['Readme', 'Sales']);
   });
 
+  it('applies each special character independently after clearing the previous filter', async () => {
+    const { fixture, searches, type } = await mount();
+    const dimmed = () => (fixture.nativeElement as HTMLElement).querySelectorAll('.node.not-matched').length;
+    for (const char of ['#', '%', '"']) {
+      type(char);
+      expect(dimmed()).toBe(0);
+      vi.advanceTimersByTime(150);
+      fixture.detectChanges();
+      expect(dimmed()).toBe(3);
+      type('');
+      expect(dimmed()).toBe(0);
+    }
+    expect(searches).toEqual(['#', '', '%', '', '"', '']);
+  });
+
   it('clears the filter immediately and cancels pending input', async () => {
     const { fixture, searches, type } = await mount();
     type('Re');

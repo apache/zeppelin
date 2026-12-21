@@ -138,6 +138,12 @@ export class HomePage extends BasePage {
     await this.waitForDialogFocus(this.noteImportModal.importAsInput);
   }
 
+  filterResult(noteName: string): Locator {
+    return this.page
+      .locator('zeppelin-node-list .node')
+      .filter({ has: this.page.getByText(noteName, { exact: true }) });
+  }
+
   async filterNotes(searchTerm: string): Promise<void> {
     await this.page.waitForLoadState('domcontentloaded', { timeout: 10000 });
     await this.nodeList.filterInput.waitFor({ state: 'visible', timeout: 5000 });
