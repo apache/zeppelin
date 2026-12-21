@@ -20,6 +20,7 @@ package org.apache.zeppelin.notebook;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.notebook.exception.NotePathAlreadyExistsException;
 import org.apache.zeppelin.notebook.repo.InMemoryNotebookRepo;
+import org.apache.zeppelin.notebook.repo.NotebookRepo;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,12 +39,21 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class NoteManagerTest {
   private NoteManager noteManager;
@@ -268,6 +278,279 @@ class NoteManagerTest {
       throw new AssertionError(failures.size()
           + " note operation(s) failed while the note tree was being reloaded", failures.get(0));
     }
+  }
+
+  @Test
+  void testReloadWaitsForAdmittedCallbackSave() throws Exception {
+    NotebookRepo repo = mock(NotebookRepo.class);
+    Note stored = createNote("/folder/note");
+    AtomicReference<Note> repositoryNote = new AtomicReference<>(stored);
+    AtomicInteger listCalls = new AtomicInteger();
+    CountDownLatch reloadSnapshotBuilt = new CountDownLatch(1);
+    when(repo.list(AuthenticationInfo.ANONYMOUS)).thenAnswer(invocation -> {
+      if (listCalls.incrementAndGet() == 2) {
+        reloadSnapshotBuilt.countDown();
+      }
+      Note current = repositoryNote.get();
+      return Collections.singletonMap(current.getId(), new NoteInfo(current));
+    });
+    when(repo.get(eq(stored.getId()), eq(stored.getPath()), any(AuthenticationInfo.class)))
+        .thenAnswer(invocation -> repositoryNote.get());
+    doAnswer(invocation -> {
+      repositoryNote.set(invocation.getArgument(0));
+      return null;
+    }).when(repo).save(any(Note.class), any(AuthenticationInfo.class));
+    NoteManager manager = new NoteManager(repo, zConf);
+    CountDownLatch callbackStarted = new CountDownLatch(1);
+    CountDownLatch allowCallbackSave = new CountDownLatch(1);
+    CountDownLatch reloadFinished = new CountDownLatch(1);
+    AtomicReference<Throwable> callbackFailure = new AtomicReference<>();
+    AtomicReference<Throwable> reloadFailure = new AtomicReference<>();
+    Thread callback = new Thread(() -> {
+      try {
+        manager.processNote(stored.getId(), note -> {
+          callbackStarted.countDown();
+          try {
+            if (!allowCallbackSave.await(30, TimeUnit.SECONDS)) {
+              throw new IOException("Timed out waiting to save from callback");
+            }
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while waiting to save from callback", e);
+          }
+          note.getConfig().put("result", "saved");
+          manager.saveExistingNote(note, AuthenticationInfo.ANONYMOUS);
+          return null;
+        });
+      } catch (Throwable t) {
+        callbackFailure.set(t);
+      }
+    }, "saving-note-callback");
+    Thread reloader = new Thread(() -> {
+      try {
+        manager.reloadNotes();
+      } catch (Throwable t) {
+        reloadFailure.set(t);
+      } finally {
+        reloadFinished.countDown();
+      }
+    }, "metadata-reloader");
+
+    callback.start();
+    assertTrue(callbackStarted.await(30, TimeUnit.SECONDS));
+    reloader.start();
+    try {
+      assertTrue(reloadSnapshotBuilt.await(30, TimeUnit.SECONDS));
+      assertFalse(reloadFinished.await(200, TimeUnit.MILLISECONDS));
+    } finally {
+      allowCallbackSave.countDown();
+      callback.join(30_000L);
+      reloader.join(30_000L);
+    }
+
+    assertFalse(callback.isAlive());
+    assertFalse(reloader.isAlive());
+    assertNull(callbackFailure.get());
+    assertNull(reloadFailure.get());
+    assertEquals("saved",
+        manager.processNote(stored.getId(), note -> note.getConfig().get("result")));
+    verify(repo).save(any(Note.class), eq(AuthenticationInfo.ANONYMOUS));
+  }
+
+  @Test
+  void testReloadRetiresUnsavedIncarnationBeforeStrictSave() throws IOException {
+    NotebookRepo repo = mock(NotebookRepo.class);
+    when(repo.list(AuthenticationInfo.ANONYMOUS)).thenReturn(Collections.emptyMap());
+    NoteManager manager = new NoteManager(repo, zConf);
+    Note unsaved = createNote("/pending/note");
+
+    manager.addNote(unsaved, AuthenticationInfo.ANONYMOUS);
+    manager.reloadNotes();
+
+    assertThrows(NoteManager.StaleNoteException.class,
+        () -> manager.saveExistingNote(unsaved, AuthenticationInfo.ANONYMOUS));
+    assertTrue(unsaved.isRemoved());
+    assertFalse(manager.getNotesInfo().containsKey(unsaved.getId()));
+    verify(repo, never()).save(any(Note.class), any(AuthenticationInfo.class));
+  }
+
+  @Test
+  void testForceReloadReplacesIncarnationAndRejectsRetainedObject() throws IOException {
+    InMemoryNotebookRepo repo = new InMemoryNotebookRepo();
+    repo.init(zConf, noteParser);
+    Note retained = createNote("/folder/note");
+    repo.save(retained, AuthenticationInfo.ANONYMOUS);
+    NoteManager manager = new NoteManager(repo, zConf);
+
+    assertTrue(manager.processNote(retained.getId(), note -> note) == retained);
+    Note current = manager.processNote(retained.getId(), true, note -> note);
+
+    assertTrue(current != retained);
+    assertTrue(retained.isRemoved());
+    assertThrows(NoteManager.StaleNoteException.class,
+        () -> manager.saveExistingNote(retained, AuthenticationInfo.ANONYMOUS));
+    current.getConfig().put("version", "fresh");
+    manager.saveExistingNote(current, AuthenticationInfo.ANONYMOUS);
+    assertTrue(repo.get(current.getId(), current.getPath(), AuthenticationInfo.ANONYMOUS)
+        == current);
+    assertEquals("fresh", current.getConfig().get("version"));
+  }
+
+  @Test
+  void testDetachedRevisionCannotResurrectRemovedNote() throws IOException {
+    NotebookRepo repo = mock(NotebookRepo.class);
+    Note stored = createNote("/folder/note");
+    Note detachedRevision = noteParser.fromJson(stored.getId(), stored.toJson());
+    when(repo.list(AuthenticationInfo.ANONYMOUS)).thenReturn(
+        Collections.singletonMap(stored.getId(), new NoteInfo(stored)));
+    when(repo.get(eq(stored.getId()), eq(stored.getPath()), any(AuthenticationInfo.class)))
+        .thenReturn(stored);
+    NoteManager manager = new NoteManager(repo, zConf);
+    assertNotNull(manager.processNote(stored.getId(), note -> note));
+
+    manager.removeNote(stored.getId(), AuthenticationInfo.ANONYMOUS);
+
+    assertThrows(NoteManager.StaleNoteException.class,
+        () -> manager.saveRevisionNote(
+            detachedRevision, stored.getPath(), AuthenticationInfo.ANONYMOUS));
+    assertTrue(detachedRevision.isRemoved());
+    assertFalse(manager.getNotesInfo().containsKey(stored.getId()));
+    verify(repo, never()).save(any(Note.class), any(AuthenticationInfo.class));
+  }
+
+  @Test
+  void testMetadataReloadReplacesSameIdAndPathIncarnation() throws IOException {
+    NotebookRepo repo = mock(NotebookRepo.class);
+    Note retained = createNote("/folder/note");
+    retained.getConfig().put("version", "retained");
+    Note replacement = noteParser.fromJson(retained.getId(), retained.toJson());
+    replacement.getConfig().put("version", "replacement");
+    when(repo.list(AuthenticationInfo.ANONYMOUS)).thenReturn(
+        Collections.singletonMap(retained.getId(), new NoteInfo(retained)));
+    when(repo.get(eq(retained.getId()), eq(retained.getPath()), any(AuthenticationInfo.class)))
+        .thenReturn(retained, replacement);
+    NoteManager manager = new NoteManager(repo, zConf);
+
+    assertTrue(manager.processNote(retained.getId(), note -> note) == retained);
+    manager.reloadNotes();
+
+    assertThrows(NoteManager.StaleNoteException.class,
+        () -> manager.saveExistingNote(retained, AuthenticationInfo.ANONYMOUS));
+    Note current = manager.processNote(retained.getId(), note -> note);
+    assertTrue(current == replacement);
+    assertEquals("replacement", current.getConfig().get("version"));
+    manager.saveExistingNote(current, AuthenticationInfo.ANONYMOUS);
+    verify(repo).save(replacement, AuthenticationInfo.ANONYMOUS);
+  }
+
+  @Test
+  void testReloadPreventsOldRepositoryCandidatePublication() throws Exception {
+    NotebookRepo repo = mock(NotebookRepo.class);
+    Note oldNote = createNote("/folder/note");
+    oldNote.getConfig().put("version", "old");
+    Note newNote = noteParser.fromJson(oldNote.getId(), oldNote.toJson());
+    newNote.getConfig().put("version", "new");
+    when(repo.list(AuthenticationInfo.ANONYMOUS)).thenReturn(
+        Collections.singletonMap(oldNote.getId(), new NoteInfo(oldNote)));
+    CountDownLatch oldRead = new CountDownLatch(1);
+    CountDownLatch releaseOldRead = new CountDownLatch(1);
+    AtomicInteger reads = new AtomicInteger();
+    when(repo.get(eq(oldNote.getId()), eq(oldNote.getPath()), any(AuthenticationInfo.class)))
+        .thenAnswer(invocation -> {
+          if (reads.incrementAndGet() == 1) {
+            oldRead.countDown();
+            if (!releaseOldRead.await(30, TimeUnit.SECONDS)) {
+              throw new IOException("Timed out waiting to release old repository read");
+            }
+            return oldNote;
+          }
+          return newNote;
+        });
+    NoteManager manager = new NoteManager(repo, zConf);
+    AtomicReference<Note> result = new AtomicReference<>();
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread reader = new Thread(() -> {
+      try {
+        result.set(manager.processNote(oldNote.getId(), note -> note));
+      } catch (Throwable t) {
+        failure.set(t);
+      }
+    }, "old-note-reader");
+
+    reader.start();
+    try {
+      assertTrue(oldRead.await(30, TimeUnit.SECONDS));
+      manager.reloadNotes();
+    } finally {
+      releaseOldRead.countDown();
+      reader.join(30_000L);
+    }
+
+    assertFalse(reader.isAlive());
+    assertNull(failure.get());
+    assertTrue(result.get() == newNote);
+    assertEquals("new", result.get().getConfig().get("version"));
+    assertTrue(manager.processNote(oldNote.getId(), note -> note) == newNote);
+  }
+
+  @Test
+  void testOrdinarySaveInvalidatesOlderForceReloadCandidate() throws Exception {
+    NotebookRepo repo = mock(NotebookRepo.class);
+    Note current = createNote("/folder/note");
+    current.getConfig().put("version", "old");
+    Note oldCandidate = noteParser.fromJson(current.getId(), current.toJson());
+    AtomicReference<Note> savedCandidate = new AtomicReference<>();
+    when(repo.list(AuthenticationInfo.ANONYMOUS)).thenReturn(
+        Collections.singletonMap(current.getId(), new NoteInfo(current)));
+    CountDownLatch oldRead = new CountDownLatch(1);
+    CountDownLatch releaseOldRead = new CountDownLatch(1);
+    AtomicInteger reads = new AtomicInteger();
+    when(repo.get(eq(current.getId()), eq(current.getPath()), any(AuthenticationInfo.class)))
+        .thenAnswer(invocation -> {
+          int read = reads.incrementAndGet();
+          if (read == 1) {
+            return current;
+          }
+          if (read == 2) {
+            oldRead.countDown();
+            if (!releaseOldRead.await(30, TimeUnit.SECONDS)) {
+              throw new IOException("Timed out waiting to release force reload");
+            }
+            return oldCandidate;
+          }
+          return savedCandidate.get();
+        });
+    doAnswer(invocation -> {
+      Note saved = invocation.getArgument(0);
+      savedCandidate.set(noteParser.fromJson(saved.getId(), saved.toJson()));
+      return null;
+    }).when(repo).save(any(Note.class), any(AuthenticationInfo.class));
+    NoteManager manager = new NoteManager(repo, zConf);
+    assertTrue(manager.processNote(current.getId(), note -> note) == current);
+    AtomicReference<Note> reloaded = new AtomicReference<>();
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread forceReload = new Thread(() -> {
+      try {
+        reloaded.set(manager.processNote(current.getId(), true, note -> note));
+      } catch (Throwable t) {
+        failure.set(t);
+      }
+    }, "force-reload-reader");
+
+    forceReload.start();
+    try {
+      assertTrue(oldRead.await(30, TimeUnit.SECONDS));
+      current.getConfig().put("version", "new");
+      manager.saveExistingNote(current, AuthenticationInfo.ANONYMOUS);
+    } finally {
+      releaseOldRead.countDown();
+      forceReload.join(30_000L);
+    }
+
+    assertFalse(forceReload.isAlive());
+    assertNull(failure.get());
+    assertEquals("new", reloaded.get().getConfig().get("version"));
+    assertTrue(reloaded.get() != oldCandidate);
   }
 
   @Test
