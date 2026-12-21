@@ -81,7 +81,7 @@ test.describe('Collaborative mode', () => {
     };
 
     const saved = '%sh echo second';
-    const draft = saved + ' draft';
+    const draft = `${saved} draft`;
     const secondId = await append(saved);
     const editor = page.getByTestId(secondId).getByRole('textbox', { name: 'Editor content', exact: true });
     await test.step('Given a selection in an unsaved draft in the second paragraph', async () => {
@@ -110,7 +110,7 @@ test.describe('Collaborative mode', () => {
 
     await test.step('Then typing replaces the selection and the first save includes that change', async () => {
       await page.keyboard.insertText('Q');
-      const edited = saved + ' draQ';
+      const edited = `${saved} draQ`;
       await expect.poll(() => keyboard.getCodeEditorContentByIndex(1)).toBe(edited);
       await page.keyboard.press('Escape');
       const [commit] = await commits.waitForCommitCount(1);
