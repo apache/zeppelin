@@ -45,11 +45,7 @@
         <zeppelin-node-list></zeppelin-node-list>
       }
       @if (sidebarState === SidebarState.TOC) {
-        <zeppelin-note-toc
-          [note]="note"
-          [resultsVersion]="tocVersion"
-          (scrollToParagraph)="onScrollToParagraph($event)"
-        ></zeppelin-note-toc>
+        <zeppelin-note-toc [note]="note" (scrollToParagraph)="onScrollToParagraph($event)"></zeppelin-note-toc>
       }
     </div>
   }

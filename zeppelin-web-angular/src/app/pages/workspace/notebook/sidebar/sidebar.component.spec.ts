@@ -11,20 +11,21 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import type { ChangeDetectorRef } from '@angular/core';
-import { NEVER, Subject } from 'rxjs';
-import { DatasetType, OP, type ParagraphItem } from '@zeppelin/sdk';
-import type { MessageService } from '@zeppelin/services';
+import { ChangeDetectorRef, provideZoneChangeDetection } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { Subject } from 'rxjs';
+import { DatasetType, OP } from '@zeppelin/sdk';
+import { MessageService } from '@zeppelin/services';
 import { NoteTocComponent } from '@zeppelin/share/note-toc/note-toc.component';
+import tocTemplate from '@zeppelin/share/note-toc/note-toc.component.html?raw';
+import sidebarTemplate from './sidebar.component.html?raw';
 import { AssistantSlots } from '../assistant/assistant-slots';
 import { NotebookSidebarComponent } from './sidebar.component';
 
 describe('NotebookSidebarComponent assistant coordination', () => {
   it('closes the file tree when the Assistant opens and closes the Assistant when the TOC opens', () => {
     const slots = new AssistantSlots();
-    const sidebar = new NotebookSidebarComponent({ markForCheck: vi.fn() } as unknown as ChangeDetectorRef, slots, {
-      received: () => NEVER
-    } as unknown as MessageService);
+    const sidebar = new NotebookSidebarComponent({ markForCheck: vi.fn() } as unknown as ChangeDetectorRef, slots);
     const open = vi.spyOn(sidebar.isSidebarOpenChange, 'emit');
     const closeAssistant = vi.spyOn(slots.panelCloseRequests, 'next');
     sidebar.ngOnInit();
@@ -41,63 +42,46 @@ describe('NotebookSidebarComponent assistant coordination', () => {
 });
 
 describe('NotebookSidebarComponent table of contents', () => {
-  it('skips text deltas but refreshes HTML appends, replacements and newly visible slots', () => {
+  it('removes a rendered heading when the same note replaces HTML output with text', () => {
     const messages = new Subject<{ op: OP; data: object }>();
-    const sidebar = new NotebookSidebarComponent(
-      { markForCheck: vi.fn() } as unknown as ChangeDetectorRef,
-      new AssistantSlots(),
-      { received: () => messages } as unknown as MessageService
-    );
-    sidebar.ngOnInit();
-    sidebar.setOrToggleSidebarState(sidebar.SidebarState.TOC);
-    const toc = new NoteTocComponent();
-    sidebar.toc = toc;
-    const msg = [
-      { type: DatasetType.TEXT, data: 'text' },
-      { type: DatasetType.HTML, data: '<h1>Title</h1>' }
-    ];
-    toc.note = { id: 'n', paragraphs: [{ id: 'p', results: { msg } } as ParagraphItem] } as typeof toc.note;
-    toc.ngOnChanges();
-    const data = { noteId: 'n', paragraphId: 'p', index: 0, data: 'more' };
-    messages.next({ op: OP.PARAGRAPH_APPEND_OUTPUT, data });
-    messages.next({ op: OP.PARAGRAPH_UPDATE_OUTPUT, data: { ...data, type: DatasetType.TEXT } });
-    messages.next({ op: OP.PARAGRAPH_APPEND_OUTPUT, data: { ...data, index: 1, noteId: 'other' } });
-    expect(sidebar.tocVersion).toBe(0);
+    TestBed.configureTestingModule({
+      declarations: [NotebookSidebarComponent, NoteTocComponent],
+      providers: [
+        provideZoneChangeDetection(),
+        AssistantSlots,
+        { provide: MessageService, useValue: { received: () => messages } }
+      ]
+    })
+      .overrideComponent(NotebookSidebarComponent, {
+        set: { template: sidebarTemplate, templateUrl: undefined, styleUrls: [] }
+      })
+      .overrideComponent(NoteTocComponent, {
+        set: { template: tocTemplate, templateUrl: undefined, styleUrls: [] }
+      });
 
-    messages.next({ op: OP.PARAGRAPH_APPEND_OUTPUT, data: { ...data, index: 1 } });
-    messages.next({ op: OP.PARAGRAPH_UPDATE_OUTPUT, data: { ...data, index: 1, type: DatasetType.TEXT } });
-    messages.next({ op: OP.PARAGRAPH_UPDATE_OUTPUT, data: { ...data, type: DatasetType.HTML } });
-    messages.next({ op: OP.PARAGRAPH_UPDATE_OUTPUT, data: { ...data, index: 2, type: DatasetType.TEXT } });
-    expect(sidebar.tocVersion).toBe(4);
-    sidebar.ngOnDestroy();
-  });
+    const fixture = TestBed.createComponent(NotebookSidebarComponent);
+    const output = { type: DatasetType.HTML, data: '<h2>Overview</h2>' };
+    const note = { id: 'n', config: {}, paragraphs: [{ id: 'p', results: { msg: [output] } }] };
+    fixture.componentRef.setInput('note', note);
+    fixture.detectChanges();
+    const sidebar: HTMLElement = fixture.nativeElement;
+    sidebar.querySelector<HTMLButtonElement>('[aria-label="Toggle Table of Contents"]')!.click();
+    fixture.detectChanges();
+    expect(sidebar.querySelector('.toc-row')?.textContent).toContain('Overview');
 
-  it('invalidates only for paragraph or output updates while open', () => {
-    const messages = new Subject<{ op: OP }>();
-    const sidebar = new NotebookSidebarComponent(
-      { markForCheck: vi.fn() } as unknown as ChangeDetectorRef,
-      new AssistantSlots(),
-      { received: () => messages } as unknown as MessageService
-    );
-    sidebar.ngOnInit();
-    messages.next({ op: OP.PARAGRAPH });
-    sidebar.setOrToggleSidebarState(sidebar.SidebarState.TOC);
-    messages.next({ op: OP.PATCH_PARAGRAPH });
-    messages.next({ op: OP.PROGRESS });
-    expect(sidebar.tocVersion).toBe(0);
-    for (const op of [
-      OP.PARAGRAPH,
-      OP.PARAGRAPH_ADDED,
-      OP.PARAGRAPH_MOVED,
-      OP.PARAGRAPH_REMOVED,
-      OP.PARAGRAPH_APPEND_OUTPUT,
-      OP.PARAGRAPH_UPDATE_OUTPUT
-    ]) {
-      messages.next({ op });
-    }
-    expect(sidebar.tocVersion).toBe(6);
-    sidebar.ngOnDestroy();
-    messages.next({ op: OP.PARAGRAPH });
-    expect(sidebar.tocVersion).toBe(6);
+    // A later subscriber applies the change after the TOC receives the message.
+    const replacement = { type: DatasetType.TEXT, data: 'Plain text' };
+    messages.next({
+      op: OP.PARAGRAPH_UPDATE_OUTPUT,
+      data: { noteId: 'n', paragraphId: 'p', index: 0, ...replacement }
+    });
+    Object.assign(output, replacement);
+    fixture.detectChanges();
+    expect(sidebar.querySelector('.toc-row')).toBeNull();
+    expect(sidebar.querySelector('.toc-placeholder')).not.toBeNull();
+
+    sidebar.querySelector<HTMLButtonElement>('[aria-label="Close Sidebar"]')!.click();
+    fixture.detectChanges();
+    expect(messages.observed).toBe(false);
   });
 });

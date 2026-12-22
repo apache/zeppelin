@@ -10,8 +10,26 @@
  * limitations under the License.
  */
 
-import { Component, EventEmitter, Input, OnChanges, Output } from '@angular/core';
-import { DatasetType, Note, ParagraphAppendOutput, ParagraphUpdateOutput } from '@zeppelin/sdk';
+import { ChangeDetectorRef, Component, DoCheck, EventEmitter, Input, OnChanges, Output } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import {
+  DatasetType,
+  MessageReceiveDataTypeMap,
+  Note,
+  OP,
+  ParagraphAppendOutput,
+  ParagraphUpdateOutput
+} from '@zeppelin/sdk';
+import { MessageService } from '@zeppelin/services';
+
+const tocUpdates = new Set<OP>([
+  OP.PARAGRAPH,
+  OP.PARAGRAPH_ADDED,
+  OP.PARAGRAPH_REMOVED,
+  OP.PARAGRAPH_MOVED,
+  OP.PARAGRAPH_UPDATE_OUTPUT,
+  OP.PARAGRAPH_APPEND_OUTPUT
+]);
 
 interface TocResult {
   resultData: string;
@@ -30,20 +48,40 @@ interface TocRow {
   styleUrls: ['./note-toc.component.less'],
   standalone: false
 })
-export class NoteTocComponent implements OnChanges {
+export class NoteTocComponent implements OnChanges, DoCheck {
   @Input() note!: Exclude<Note['note'], undefined>;
-  @Input() resultsVersion = 0;
   @Output() readonly scrollToParagraph = new EventEmitter<string>();
   Arr = Array;
   rows: TocRow[] = [];
   private slots = new Map<string, (TocResult | undefined)[]>();
   private htmlResults: TocResult[] = [];
+  private refreshPending = true;
+
+  constructor(messages: MessageService, cdr: ChangeDetectorRef) {
+    messages
+      .received()
+      .pipe(takeUntilDestroyed())
+      .subscribe(({ op, data }) => {
+        if (this.refreshPending || !tocUpdates.has(op)) {
+          return;
+        }
+        if (data && (op === OP.PARAGRAPH_APPEND_OUTPUT || op === OP.PARAGRAPH_UPDATE_OUTPUT)) {
+          if (!this.affectsHeadings(data as MessageReceiveDataTypeMap[typeof op])) {
+            return;
+          }
+        }
+        // Other subscribers may apply the output later in the same dispatch.
+        // Read the note once on the next Angular check, after all of them have run.
+        this.refreshPending = true;
+        cdr.markForCheck();
+      });
+  }
 
   onRowClick(id: string) {
     this.scrollToParagraph.emit(id);
   }
 
-  affectsHeadings(output: ParagraphAppendOutput | ParagraphUpdateOutput): boolean {
+  private affectsHeadings(output: ParagraphAppendOutput | ParagraphUpdateOutput): boolean {
     if (output.noteId !== this.note.id) {
       return false;
     }
@@ -59,6 +97,18 @@ export class NoteTocComponent implements OnChanges {
   }
 
   ngOnChanges(): void {
+    this.refreshPending = true;
+  }
+
+  ngDoCheck(): void {
+    if (!this.refreshPending) {
+      return;
+    }
+    this.refreshPending = false;
+    this.refresh();
+  }
+
+  private refresh(): void {
     const slots = new Map<string, (TocResult | undefined)[]>();
     const results: TocResult[] = [];
     for (const paragraph of this.note.paragraphs) {
