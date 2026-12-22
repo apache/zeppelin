@@ -183,19 +183,19 @@ describe('ParagraphBase streaming boundaries', () => {
     component.ngOnDestroy();
   });
 
-  it('only clears pending for the latest run in the current note', () => {
+  it.each(['ERROR', 'ABORT'] as const)('only applies %s to the latest pending run in the current note', outcome => {
     const component = new TestParagraph(paragraph('A'));
     const status = (msgId: string, state: ParagraphState, noteId = 'note') =>
       component.onParagraphStatus({ op: OP.PARAGRAPH_STATUS, msgId, data: { noteId, id: 'A', status: state } });
 
     status('first', 'PENDING');
     status('second', 'PENDING');
-    status('first', 'ERROR');
-    status('second', 'ERROR', 'other');
+    status('first', outcome);
+    status('second', outcome, 'other');
     expect(component.paragraph?.status).toBe('PENDING');
 
-    status('second', 'ERROR');
-    expect(component.paragraph?.status).toBe('ERROR');
+    status('second', outcome);
+    expect(component.paragraph?.status).toBe(outcome);
     component.ngOnDestroy();
   });
 

@@ -37,6 +37,7 @@ export interface ConnectivitySnapshot extends Omit<ConnectivityProbe, 'sockets'>
 declare global {
   interface Window {
     notebookConnectivityProbe: ConnectivityProbe;
+    holdNotebookSocketClose: (socket: WebSocket) => Promise<CloseEvent>;
   }
 }
 
@@ -54,6 +55,12 @@ export class NotebookOfflineRecoveryPage {
   async install(): Promise<void> {
     await this.page.addInitScript(() => {
       const NativeWebSocket = window.WebSocket;
+      const heldCloses = new WeakMap<WebSocket, (event: CloseEvent) => void>();
+      window.holdNotebookSocketClose = socket => {
+        const { promise, resolve } = Promise.withResolvers<CloseEvent>();
+        heldCloses.set(socket, resolve);
+        return promise;
+      };
       const probe: ConnectivityProbe = {
         documentId: crypto.randomUUID(),
         attempts: [],
@@ -79,10 +86,49 @@ export class NotebookOfflineRecoveryPage {
           probe.sockets.push(this);
           recordConcurrency();
           this.addEventListener('open', recordConcurrency);
-          this.addEventListener('close', recordConcurrency);
+          // Installed before the SDK listeners so the test can release the real close in order.
+          this.addEventListener('close', event => {
+            const hold = heldCloses.get(this);
+            if (hold) {
+              heldCloses.delete(this);
+              event.stopImmediatePropagation();
+              hold(event);
+            } else {
+              recordConcurrency();
+            }
+          });
         }
       };
     });
+  }
+
+  async closeSocketBeforeRun(): Promise<void> {
+    await this.page.evaluate(() => {
+      const socket = window.notebookConnectivityProbe.sockets.find(
+        candidate => candidate.readyState === WebSocket.OPEN
+      );
+      if (!socket) throw new Error('Expected an open notebook socket');
+      const onRun = (event: KeyboardEvent) => {
+        if (event.key !== 'Enter' || !event.shiftKey) return;
+        window.removeEventListener('keydown', onRun, true);
+        socket.close(4000);
+      };
+      // Hold only the close notification. The native readyState changes before the app handles Run.
+      const closed = window.holdNotebookSocketClose(socket);
+      window.addEventListener(
+        'release-notebook-close',
+        async () => {
+          const { code, reason, wasClean } = await closed;
+          socket.dispatchEvent(new CloseEvent('close', { code, reason, wasClean }));
+        },
+        { once: true }
+      );
+      window.addEventListener('keydown', onRun, true);
+    });
+  }
+
+  async releaseSocketClose(): Promise<void> {
+    await this.page.evaluate(() => window.dispatchEvent(new Event('release-notebook-close')));
   }
 
   async setOffline(offline: boolean): Promise<void> {

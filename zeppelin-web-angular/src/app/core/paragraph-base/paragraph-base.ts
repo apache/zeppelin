@@ -100,7 +100,7 @@ export abstract class ParagraphBase extends MessageListenersManager {
     if (!data || data.id !== this.paragraph?.id || (data.noteId && data.noteId !== this.currentNoteId)) {
       return;
     }
-    if (data.status === 'ERROR' && msgId !== this.pendingRunId) {
+    if ((data.status === 'ERROR' || data.status === 'ABORT') && msgId !== this.pendingRunId) {
       return;
     }
     this.pendingRunId = data.status === 'PENDING' ? msgId : undefined;
@@ -551,7 +551,7 @@ export abstract class ParagraphBase extends MessageListenersManager {
     if (!this.paragraph) {
       throw new Error('paragraph is not defined');
     }
-    this.messageService.cancelParagraph(this.paragraph.id);
+    this.messageService.cancelParagraph(this.paragraph.id, this.currentNoteId ?? undefined);
   }
   protected setParagraphSnapshot(paragraph: ParagraphItem | undefined): void {
     this.paragraph = paragraph;

@@ -53,6 +53,10 @@ export class Message {
     return this.connection.connectedStatus;
   }
 
+  get canSendImmediately(): boolean {
+    return this.connection.canSendImmediately;
+  }
+
   get connectedStatus$(): Subject<boolean> {
     return this.connection.connectedStatus$;
   }
@@ -297,7 +301,16 @@ export class Message {
     });
   }
 
-  cancelParagraph(paragraphId: string): void {
+  cancelParagraph(paragraphId: string, noteId?: string): void {
+    const msgId = this.connection.withdrawPendingRun(paragraphId, noteId);
+    if (msgId !== undefined) {
+      this.shortCircuit({
+        op: OP.PARAGRAPH_STATUS,
+        msgId,
+        data: { noteId, id: paragraphId, status: 'ABORT' }
+      });
+      return;
+    }
     this.send<OP.CANCEL_PARAGRAPH>(OP.CANCEL_PARAGRAPH, { id: paragraphId });
   }
 

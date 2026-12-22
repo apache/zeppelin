@@ -255,6 +255,27 @@ describe('Message connection lifecycle', () => {
     expect(ControlledWebSocket.attempts).toBe(1);
   });
 
+  it('reports that a closing socket cannot send even before the disconnect is reported', () => {
+    const message = createMessage();
+    message.bootstrap(ticket, url);
+    const previous = latestSocket();
+    previous.open();
+    expect(message.canSendImmediately).toBe(true);
+
+    previous.close();
+    expect(message.connectedStatus).toBe(true);
+    expect(message.canSendImmediately).toBe(false);
+    message.runParagraph('paragraph', undefined, 'draft', {}, {}, 'note');
+    message.cancelParagraph('paragraph', 'note');
+
+    previous.finishClose();
+    vi.advanceTimersByTime(1000);
+    const replacement = latestSocket();
+    replacement.open();
+    message.getNote('note');
+    expect(replacement.sent.map(frame => JSON.parse(frame).op)).toEqual([OP.GET_NOTE]);
+  });
+
   it('keeps connecting commands queued with current credentials even if public status is set true', () => {
     const message = createMessage();
     message.bootstrap(ticket, url);
