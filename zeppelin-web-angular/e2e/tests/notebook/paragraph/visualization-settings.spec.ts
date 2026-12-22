@@ -96,6 +96,35 @@ test.describe('Pivot Settings', () => {
     });
   }
 
+  test('saves the removal of the last line chart key and subsequent Force Y changes', async ({ page }) => {
+    const { lineChartMode, pivotSetting, settingTrigger } = visualizationPage;
+    const keys = visualizationPage.fields(pivotSetting, 'keys');
+    const forceY = page.getByRole('checkbox', { name: 'Force Y to 0', exact: true });
+
+    await test.step('Given a line chart with city as its only key', async () => {
+      await visualizationPage.selectChartMode(lineChartMode);
+      await settingTrigger.click();
+      await expect(keys).toHaveText(['city']);
+      await expect(forceY).not.toBeChecked();
+    });
+
+    await test.step('When city is removed, the paragraph saves the empty keys before closing settings', async () => {
+      await visualizationPage.removeField(pivotSetting, 'keys', 'city');
+      await expect(keys).toHaveCount(0);
+      await expect
+        .poll(() => readSavedGraph(page))
+        .toMatchObject({ mode: 'lineChart', keys: [], optionOpen: true, setting: { lineChart: { forceY: false } } });
+    });
+
+    await test.step('Then Force Y also persists while settings remain open and the chart has no key', async () => {
+      await forceY.check();
+      await expect(forceY).toBeChecked();
+      await expect
+        .poll(() => readSavedGraph(page))
+        .toMatchObject({ mode: 'lineChart', keys: [], optionOpen: true, setting: { lineChart: { forceY: true } } });
+    });
+  });
+
   test('allows duplicate values and removes individual assignments', async () => {
     const { pivotSetting: panel, barChartMode, settingTrigger } = visualizationPage;
     const values = visualizationPage.fields(panel, 'values');

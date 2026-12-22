@@ -215,8 +215,7 @@ export class NotebookParagraphResultComponent implements OnInit, AfterViewInit, 
       throw new Error('config is not defined');
     }
     this.config.graph.mode = mode;
-    this.renderGraph();
-    this.configChange.emit(this.config);
+    this.renderAndSaveGraph(this.config);
   }
 
   switchSetting() {
@@ -224,8 +223,7 @@ export class NotebookParagraphResultComponent implements OnInit, AfterViewInit, 
       throw new Error('config is not defined');
     }
     this.config.graph.optionOpen = !this.config.graph.optionOpen;
-    this.renderGraph();
-    this.configChange.emit(this.config);
+    this.renderAndSaveGraph(this.config);
   }
 
   dismissResultAlert(event: MouseEvent): void {
@@ -375,6 +373,15 @@ export class NotebookParagraphResultComponent implements OnInit, AfterViewInit, 
     return mode === graph.mode ? graph : { ...graph, mode };
   }
 
+  private renderAndSaveGraph(config: ParagraphConfigResult) {
+    // Rendering fills in chart defaults, but a failed draw must not discard the edit.
+    try {
+      this.renderGraph();
+    } finally {
+      this.configChange.emit(config);
+    }
+  }
+
   renderGraph() {
     this.setDefaultConfig();
     const visualizationItem = this.getCurrentVisualization();
@@ -391,8 +398,7 @@ export class NotebookParagraphResultComponent implements OnInit, AfterViewInit, 
       visualizationItem.instance = instance;
       visualizationItem.changeSubscription = instance.configChanged().subscribe(c => {
         this.config!.graph = c;
-        this.renderGraph();
-        this.configChange.emit({ graph: c });
+        this.renderAndSaveGraph({ graph: c });
       });
     } else {
       visualizationItem.instance.setConfig(graph);

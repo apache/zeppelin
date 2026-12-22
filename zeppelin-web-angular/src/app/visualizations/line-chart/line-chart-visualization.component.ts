@@ -88,6 +88,9 @@ export class LineChartVisualizationComponent extends G2VisualizationComponentBas
 
   setScale(chart: G2.Chart) {
     const key = this.getKey();
+    if (!key) {
+      return;
+    }
     const tickCount = calcTickCount(this.container.nativeElement);
     chart.scale(key, {
       tickCount,
@@ -97,6 +100,10 @@ export class LineChartVisualizationComponent extends G2VisualizationComponentBas
 
   renderBefore(config: GraphConfig, chart: G2.Chart) {
     const key = this.getKey();
+    if (!key) {
+      // The previous drawing is already cleared. G2 cannot position a line without an X field.
+      return;
+    }
     if (!config.setting.lineChart) {
       config.setting.lineChart = new VisualizationLineChart();
     }

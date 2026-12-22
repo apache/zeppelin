@@ -13,7 +13,7 @@
 import { CdkPortalOutlet } from '@angular/cdk/portal';
 import { ChangeDetectorRef, Injector, ViewContainerRef } from '@angular/core';
 import { DomSanitizer } from '@angular/platform-browser';
-import { DatasetType, GraphConfig } from '@zeppelin/sdk';
+import { DatasetType, GraphConfig, ParagraphConfigResult } from '@zeppelin/sdk';
 import { TableTransformation, Visualization } from '@zeppelin/visualization';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -242,5 +242,40 @@ describe('built-in visualizations without external bundles', () => {
     expect(result.config!.graph).toBe(graph);
     expect(configChange).toHaveBeenLastCalledWith({ graph });
     expect(result.frontEndError).toBe('');
+  });
+
+  it('saves key removal and later line chart settings', () => {
+    const result = tableResult('lineChart');
+    const key = { name: 'column', index: 0, aggr: 'sum' };
+    result.config!.graph.keys = [key];
+    result.renderDefaultDisplay();
+    const graph = result.config!.graph;
+    const saved: GraphConfig[] = [];
+    result.configChange.subscribe((change: ParagraphConfigResult) => saved.push(structuredClone(change.graph)));
+    const changes = result.getCurrentVisualization().instance!.configChange$!;
+
+    graph.keys = [];
+    changes.next(graph);
+    graph.setting.lineChart!.forceY = true;
+    changes.next(graph);
+    result.switchSetting();
+
+    expect(saved).toMatchObject([
+      { keys: [], setting: { lineChart: { forceY: false } } },
+      { keys: [], setting: { lineChart: { forceY: true } } },
+      { keys: [], optionOpen: true }
+    ]);
+  });
+
+  it('emits the changed configuration even when rendering fails', () => {
+    const result = tableResult('lineChart');
+    result.renderDefaultDisplay();
+    const configChange = vi.spyOn(result.configChange, 'emit');
+    vi.spyOn(result, 'renderGraph').mockImplementation(() => {
+      throw new Error('chart failed');
+    });
+
+    expect(() => result.switchSetting()).toThrow('chart failed');
+    expect(configChange).toHaveBeenCalledWith({ graph: expect.objectContaining({ optionOpen: true }) });
   });
 });
