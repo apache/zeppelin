@@ -53,7 +53,7 @@ export enum OP {
   PROGRESS = 'PROGRESS',
 
   /**
-   * Optimistic local pending status or a server rejection of a paragraph run.
+   * Local pending or withdrawn status, or a server rejection of a paragraph run.
    */
   PARAGRAPH_STATUS = 'PARAGRAPH_STATUS',
 

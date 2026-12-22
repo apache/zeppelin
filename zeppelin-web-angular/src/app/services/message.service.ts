@@ -224,10 +224,6 @@ export class MessageService extends Message implements OnDestroy {
     super.angularObjectClientUnbind(noteId, name, paragraphId);
   }
 
-  cancelParagraph(paragraphId: string): void {
-    super.cancelParagraph(paragraphId);
-  }
-
   runParagraph(
     paragraphId: string,
     paragraphTitle: string | undefined,

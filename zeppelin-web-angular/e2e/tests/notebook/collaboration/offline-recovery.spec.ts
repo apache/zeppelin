@@ -41,6 +41,112 @@ test.describe('Notebook offline recovery', () => {
     await view.install();
   });
 
+  for (const { title, peerEdit, leaveBeforeReconnect, closeBeforeRun } of [
+    { title: 'keeps an offline draft without replaying its cancelled Run' },
+    { title: 'preserves both drafts when a cancelled Run is followed by a peer edit', peerEdit: 'edited by a peer' },
+    {
+      title: 'recovers a conflicting draft after leaving its notebook offline',
+      peerEdit: 'edited by a peer',
+      leaveBeforeReconnect: true
+    },
+    { title: 'saves the draft when the socket closes before Run notices the disconnect', closeBeforeRun: true }
+  ]) {
+    test(title, async ({ page, request }) => {
+      const text = 'before editing';
+      const draft = 'edited offline';
+      const createdNotes: string[] = [];
+      const createNote = async (name: string, paragraph: string): Promise<string> => {
+        const created = await request.post('/api/notebook', {
+          data: { notePath: `${E2E_TEST_FOLDER}/${name}`, paragraphs: [{ text: paragraph }] }
+        });
+        expect(created.ok()).toBe(true);
+        const id = (await created.json()).body as string;
+        createdNotes.push(id);
+        return id;
+      };
+      const noteName = `CancelledRun_${randomUUID()}`;
+      const noteId = await createNote(noteName, text);
+      const commands: string[] = [];
+      page.on('websocket', socket => {
+        if (!new URL(socket.url()).pathname.endsWith('/ws')) return;
+        socket.on('framesent', ({ payload }) => {
+          const { op } = JSON.parse(payload.toString());
+          if (op === 'RUN_PARAGRAPH' || op === 'CANCEL_PARAGRAPH') commands.push(op);
+        });
+      });
+
+      try {
+        const nextNoteText = 'next notebook';
+        const nextNoteId = leaveBeforeReconnect ? await createNote(`${noteName}_next`, nextNoteText) : undefined;
+        await page.goto(`/#/notebook/${noteId}`);
+        await waitForZeppelinReady(page);
+        await expect(view.editorText).toContainText(text);
+        if (!closeBeforeRun) {
+          await view.setOffline(true);
+          await expect(view.reconnecting).toBeVisible();
+          await expect.poll(async () => (await view.snapshot()).active).toBe(0);
+        }
+
+        await view.replaceText(draft);
+        if (closeBeforeRun) await view.closeSocketBeforeRun();
+        // Run from the editor without blurring it and triggering a save first.
+        await page.keyboard.press('Shift+Enter');
+        await expect(view.paragraph.status).toHaveText('PENDING');
+        await expect(view.editorText).toContainText(draft);
+        if (closeBeforeRun) {
+          await expect.poll(async () => (await view.snapshot()).active).toBe(0);
+          // Check while the notification is held, not after a retry could hide the indicator again.
+          await expect(view.reconnecting).toBeHidden({ timeout: 250 });
+        }
+        await view.paragraph.cancelButton.click();
+        await expect(view.paragraph.status).toHaveText('ABORT');
+
+        if (peerEdit !== undefined) {
+          const note = await request.get(`/api/notebook/${noteId}`);
+          expect(note.ok()).toBe(true);
+          const paragraphId = (await note.json()).body.paragraphs[0].id as string;
+          const updated = await request.put(`/api/notebook/${noteId}/paragraph/${paragraphId}`, {
+            data: { text: peerEdit }
+          });
+          expect(updated.ok()).toBe(true);
+        }
+
+        if (nextNoteId) {
+          await page.goto(`/#/notebook/${nextNoteId}`);
+          await expect(view.paragraph.paragraphContainers).toHaveCount(0);
+        }
+        if (closeBeforeRun) {
+          await view.releaseSocketClose();
+        } else {
+          await view.setOffline(false);
+        }
+        await expect(view.reconnecting).toBeHidden();
+        await expect(view.paragraph.status).toHaveText('READY');
+        const savedText = peerEdit ?? draft;
+        await expect(view.editorText).toContainText(nextNoteId ? nextNoteText : savedText);
+        expect(await paragraphText(page, noteId)).toBe(savedText);
+        if (peerEdit !== undefined) {
+          const dialog = page.getByRole('dialog', { name: 'Offline draft was not saved' });
+          await expect(dialog).toContainText(noteName);
+          const draftField = dialog.getByRole('textbox', { name: 'Offline draft' });
+          await expect(draftField).toHaveValue(draft);
+          await expect(draftField).toBeFocused();
+          await page.keyboard.press('Tab');
+          await expect(dialog.getByRole('button', { name: 'Discard draft' })).toBeFocused();
+          await page.keyboard.press('Enter');
+          await expect(dialog).toBeHidden();
+        }
+        expect(commands).toEqual([]);
+      } finally {
+        await view.setOffline(false);
+        for (const id of createdNotes) {
+          const removed = await request.delete(`/api/notebook/${id}`);
+          expect(removed.ok()).toBe(true);
+        }
+      }
+    });
+  }
+
   test('replays one Run and one Delete on the original paragraphs after reconnect', async ({ page }) => {
     const marker = randomUUID();
     const text = `%md queued_${marker}`;
