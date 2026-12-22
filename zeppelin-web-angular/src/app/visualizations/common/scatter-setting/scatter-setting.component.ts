@@ -13,8 +13,6 @@
 import { CdkDragDrop } from '@angular/cdk/drag-drop';
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, OnInit } from '@angular/core';
 
-import { get } from 'lodash';
-
 import { GraphConfig, VisualizationScatterChart } from '@zeppelin/sdk';
 import { TableData, Visualization } from '@zeppelin/visualization';
 
@@ -29,7 +27,7 @@ export class VisualizationScatterSettingComponent implements OnInit {
   @Input() visualization!: Visualization;
 
   config!: GraphConfig;
-  columns: Array<Exclude<VisualizationScatterChart[keyof VisualizationScatterChart], undefined>> = [];
+  columns: Array<NonNullable<VisualizationScatterChart['xAxis']>> = [];
 
   field: {
     xAxis: Array<Exclude<VisualizationScatterChart['xAxis'], undefined>>;
@@ -51,13 +49,11 @@ export class VisualizationScatterSettingComponent implements OnInit {
     this.updateConfig();
   }
 
-  // eslint-disable-next-line
-  clean(data: any[], update = true): void {
-    while (data.length > 0) {
-      data.splice(0, 1);
-    }
-    if (update) {
-      this.updateConfig();
+  clean(data: unknown[], update = true): void {
+    const hadField = data.length > 0;
+    data.length = 0;
+    if (update && hadField) {
+      this.updateConfig(data);
     }
     this.cdr.markForCheck();
   }
@@ -66,7 +62,7 @@ export class VisualizationScatterSettingComponent implements OnInit {
     return false;
   }
 
-  updateConfig() {
+  updateConfig(clearedField?: unknown[]) {
     if (!this.visualization.configChange$) {
       throw new Error('configChange$ is not defined');
     }
@@ -76,6 +72,10 @@ export class VisualizationScatterSettingComponent implements OnInit {
     const scatterSetting = this.config.setting.scatterChart;
     scatterSetting.xAxis = this.field.xAxis[0];
     scatterSetting.yAxis = this.field.yAxis[0];
+    scatterSetting.xAxisCleared =
+      !scatterSetting.xAxis && (clearedField === this.field.xAxis || scatterSetting.xAxisCleared);
+    scatterSetting.yAxisCleared =
+      !scatterSetting.yAxis && (clearedField === this.field.yAxis || scatterSetting.yAxisCleared);
     scatterSetting.size = this.field.size[0];
     scatterSetting.group = this.field.group[0];
     this.visualization.configChange$.next(this.config);
@@ -92,16 +92,13 @@ export class VisualizationScatterSettingComponent implements OnInit {
       aggr: 'sum'
     }));
 
-    const xAxis = get(this.config.setting, 'scatterChart.xAxis', this.columns[0]);
-    const yAxis = get(this.config.setting, 'scatterChart.yAxis', this.columns[1]);
-    const group = get(this.config.setting, 'scatterChart.group');
-    const size = get(this.config.setting, 'scatterChart.size');
-    const arrayWrapper = <T extends VisualizationScatterChart[keyof VisualizationScatterChart]>(value: T) =>
-      value ? [value] : [];
-    this.field.xAxis = arrayWrapper(xAxis);
-    this.field.yAxis = arrayWrapper(yAxis);
-    this.field.group = arrayWrapper(group);
-    this.field.size = arrayWrapper(size);
+    const scatter = this.config.setting.scatterChart;
+    const xAxis = scatter?.xAxisCleared ? undefined : (scatter?.xAxis ?? this.columns[0]);
+    const yAxis = scatter?.yAxisCleared ? undefined : (scatter?.yAxis ?? this.columns[1]);
+    this.field.xAxis = xAxis ? [xAxis] : [];
+    this.field.yAxis = yAxis ? [yAxis] : [];
+    this.field.group = scatter?.group ? [scatter.group] : [];
+    this.field.size = scatter?.size ? [scatter.size] : [];
     this.cdr.markForCheck();
   }
 

@@ -139,6 +139,10 @@ export class PivotTransformation extends Transformation {
       values = config.values.map(v => `${v.name}(${v.aggr})`);
       aggregates = config.values.map(v => (v.aggr === 'avg' ? 'mean' : v.aggr));
     } else {
+      const scatter = config.setting.scatterChart;
+      if (scatter?.xAxisCleared || scatter?.yAxisCleared) {
+        return ds.createView().source([]);
+      }
       const xAxis = get(config.setting, 'scatterChart.xAxis.name', tableData.columns[0]);
       const yAxis = get(config.setting, 'scatterChart.yAxis.name', tableData.columns[1]);
       const group = get(config.setting, 'scatterChart.group.name');

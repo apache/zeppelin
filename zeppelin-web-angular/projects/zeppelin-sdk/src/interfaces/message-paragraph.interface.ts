@@ -482,6 +482,9 @@ export class VisualizationMultiBarChart extends XAxisSetting {
 }
 
 export class VisualizationScatterChart {
+  // An unset axis can still receive a default when a later result has more columns.
+  xAxisCleared?: boolean;
+  yAxisCleared?: boolean;
   xAxis?: XAxis;
   yAxis?: YAxis;
   group?: Group;
