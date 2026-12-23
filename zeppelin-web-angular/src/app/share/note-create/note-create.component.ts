@@ -141,6 +141,9 @@ export class NoteCreateComponent extends MessageListenersManager implements OnIn
   }
 
   private submitNote() {
+    if (this.noteName === undefined) {
+      return;
+    }
     if (this.cloneNote) {
       this.messageService.cloneNote(this.cloneNote.id, this.noteName);
     } else {
