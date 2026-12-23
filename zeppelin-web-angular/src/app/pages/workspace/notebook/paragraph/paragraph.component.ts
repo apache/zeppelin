@@ -19,7 +19,6 @@ import {
   EventEmitter,
   HostBinding,
   HostListener,
-  inject,
   Input,
   OnChanges,
   OnDestroy,
@@ -148,7 +147,6 @@ export class NotebookParagraphComponent
   @Output() readonly selectAtIndex = new EventEmitter<number>();
   @Output() readonly openSearchMenu = new EventEmitter();
 
-  private readonly offlineDrafts = inject(OfflineParagraphDraftService);
   private destroy$ = new Subject<void>();
   private searchTerm = '';
 
@@ -606,7 +604,8 @@ export class NotebookParagraphComponent
     private shortcutService: ShortcutService,
     noteStatusService: NoteStatusService,
     cdr: ChangeDetectorRef,
-    ngZService: NgZService
+    ngZService: NgZService,
+    private readonly offlineDrafts: OfflineParagraphDraftService
   ) {
     super(messageService, noteStatusService, ngZService, cdr);
     this.keyBinderService = new KeyBinder(this.destroy$, this.host, this.shortcutService);
