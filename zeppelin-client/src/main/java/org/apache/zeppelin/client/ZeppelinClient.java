@@ -610,12 +610,13 @@ public class ZeppelinClient {
   }
 
   /**
-   * Update paragraph with specified title and text.
+   * Update paragraph with specified title and text. A null title or text leaves the corresponding
+   * value unchanged.
    *
    * @param noteId
    * @param paragraphId
-   * @param title
-   * @param text
+   * @param title new title, or null to keep the current title
+   * @param text new text, or null to keep the current text
    * @throws Exception
    */
   public void updateParagraph(String noteId, String paragraphId, String title, String text) throws Exception {

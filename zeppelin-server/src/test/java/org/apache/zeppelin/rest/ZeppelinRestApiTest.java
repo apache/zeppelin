@@ -898,6 +898,87 @@ class ZeppelinRestApiTest extends AbstractTestRestApi {
   }
 
   @Test
+  void testUpdateParagraphWithTitleOnly() throws IOException {
+    String noteId = null;
+    try {
+      noteId = notebook.createNote("note1_testUpdateParagraphWithTitleOnly", anonymous);
+      String paragraphId = notebook.processNote(noteId,
+        note -> {
+          Paragraph paragraph = note.addNewParagraph(anonymous);
+          paragraph.setTitle("title1");
+          paragraph.setText("%md hello");
+          notebook.saveNote(note, anonymous);
+          return paragraph.getId();
+        });
+
+      String titleOnlyRequest = "{\"title\": \"x\"}";
+      CloseableHttpResponse put = httpPut(
+          "/notebook/" + noteId + "/paragraph/" + paragraphId, titleOnlyRequest);
+      assertThat("Update title only:", put, isAllowed());
+      put.close();
+
+      // The in-memory paragraph keeps its text and parsed state.
+      notebook.processNote(noteId,
+        note -> {
+          Paragraph paragraph = note.getParagraph(paragraphId);
+          assertEquals("x", paragraph.getTitle());
+          assertEquals("%md hello", paragraph.getText());
+          assertEquals("md", paragraph.getIntpText());
+          assertEquals("hello", paragraph.getScriptText());
+          return null;
+        });
+
+      // The GET response contains the updated title and the unchanged text.
+      CloseableHttpResponse getParagraph = httpGet(
+          "/notebook/" + noteId + "/paragraph/" + paragraphId);
+      assertThat("Get updated paragraph:", getParagraph, isAllowed());
+      Map<String, Object> getParagraphResponse = gson.fromJson(
+          EntityUtils.toString(getParagraph.getEntity(), StandardCharsets.UTF_8),
+          new TypeToken<Map<String, Object>>() {}.getType());
+      getParagraph.close();
+      Map<String, Object> paragraphBody =
+          (Map<String, Object>) getParagraphResponse.get("body");
+      assertEquals("x", paragraphBody.get("title"));
+      assertEquals("%md hello", paragraphBody.get("text"));
+
+      // Reloading the note from storage shows that the saved note keeps the text as well.
+      CloseableHttpResponse reload = httpGet("/notebook/" + noteId + "?reload=true");
+      assertThat("Reload note:", reload, isAllowed());
+      Map<String, Object> reloadResponse = gson.fromJson(
+          EntityUtils.toString(reload.getEntity(), StandardCharsets.UTF_8),
+          new TypeToken<Map<String, Object>>() {}.getType());
+      reload.close();
+      Map<String, Object> reloadBody = (Map<String, Object>) reloadResponse.get("body");
+      List<Map<String, Object>> reloadedParagraphs =
+          (List<Map<String, Object>>) reloadBody.get("paragraphs");
+      Map<String, Object> reloadedParagraph = reloadedParagraphs.stream()
+          .filter(p -> paragraphId.equals(p.get("id")))
+          .findFirst()
+          .orElseThrow(() -> new AssertionError("Paragraph not found: " + paragraphId));
+      assertEquals("x", reloadedParagraph.get("title"));
+      assertEquals("%md hello", reloadedParagraph.get("text"));
+
+      // An explicit empty text still clears the paragraph.
+      CloseableHttpResponse clearPut = httpPut(
+          "/notebook/" + noteId + "/paragraph/" + paragraphId, "{\"text\": \"\"}");
+      assertThat("Clear paragraph text:", clearPut, isAllowed());
+      clearPut.close();
+      notebook.processNote(noteId,
+        note -> {
+          Paragraph paragraph = note.getParagraph(paragraphId);
+          assertEquals("x", paragraph.getTitle());
+          assertEquals("", paragraph.getText());
+          return null;
+        });
+    } finally {
+      // cleanup
+      if (null != noteId) {
+        notebook.removeNote(noteId, anonymous);
+      }
+    }
+  }
+
+  @Test
   void testGetParagraph() throws IOException {
     String noteId = null;
     try {
