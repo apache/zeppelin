@@ -18,7 +18,7 @@ import { EMPTY, Subject } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { InterpreterItem, Note, NotesInfo, OP } from '@zeppelin/sdk';
-import { MessageService, NoteListService } from '@zeppelin/services';
+import { ArrayOrderingService, MessageService, NoteListService } from '@zeppelin/services';
 
 import { NoteCreateComponent } from './note-create.component';
 import template from './note-create.component.html?raw';
@@ -49,23 +49,28 @@ const sourceNote = (path: string): NonNullable<Note['note']> => ({
 
 const createComponent = (notePaths: string[] = [], data: ConstructorParameters<typeof NoteCreateComponent>[4] = {}) => {
   const markForCheck = vi.fn();
-  const notes = notePaths.map((path, index) => ({ path, id: String(index) }));
   const notesInfo = new Subject<NotesInfo>();
   const listNodes = vi.fn();
   const cloneNote = vi.fn();
+  const newNote = vi.fn();
+  const noteListService = new NoteListService('~Trash', new ArrayOrderingService('~Trash'));
+  if (notePaths.length > 0) {
+    noteListService.setNotes(notePaths.map((path, index) => ({ path, id: String(index) })));
+  }
   const component = new NoteCreateComponent(
     {
       receive: (op: OP) => (op === OP.NOTES_INFO ? notesInfo : EMPTY),
       listNodes,
       cloneNote,
+      newNote,
       getInterpreterSettings: vi.fn()
     } as unknown as MessageService,
     { markForCheck } as unknown as ChangeDetectorRef,
-    { notes: { flatList: notes } } as unknown as NoteListService,
+    noteListService,
     {} as NzModalRef,
     data
   );
-  return { component, markForCheck, notesInfo, listNodes, cloneNote };
+  return { component, markForCheck, notesInfo, listNodes, cloneNote, newNote, noteListService };
 };
 
 describe('NoteCreateComponent', () => {
@@ -126,6 +131,94 @@ describe('NoteCreateComponent', () => {
 
       expect(component.noteName).toBe('Untitled Note 9');
     });
+
+    it('numbers only notes directly in the target folder', () => {
+      const fixture = createComponent([], { path: '/Projects/Reports' });
+      component = fixture.component;
+
+      component.ngOnInit();
+      fixture.notesInfo.next({
+        notes: [
+          { id: '1', path: '/Projects/Reports/Untitled Note 3' },
+          { id: '2', path: '/Projects/Reports/Untitled Note 7' },
+          { id: '3', path: '/Projects/Reports/Archive/Untitled Note 12' },
+          { id: '4', path: '/Untitled Note 20' },
+          { id: '5', path: '/Projects/Reports/Untitled Note 9 draft' }
+        ]
+      });
+
+      expect(component.noteName).toBe('/Projects/Reports/Untitled Note 8');
+      expect(fixture.markForCheck).toHaveBeenCalled();
+    });
+
+    it('numbers notes in a folder passed without a leading slash', () => {
+      const fixture = createComponent([], { path: 'team' });
+      component = fixture.component;
+
+      component.ngOnInit();
+      fixture.notesInfo.next({
+        notes: [
+          { id: '1', path: '/Untitled Note 9' },
+          { id: '2', path: '/team/Untitled Note 2' },
+          { id: '3', path: '/team/sub/Untitled Note 6' }
+        ]
+      });
+
+      expect(component.noteName).toBe('team/Untitled Note 3');
+    });
+
+    it('waits for a delayed note list reply before creating an unedited suggestion', () => {
+      const fixture = createComponent([], { path: '' });
+      component = fixture.component;
+
+      component.ngOnInit();
+      expect(component.noteName).toBe('Untitled Note 1');
+      component.createNote();
+      expect(fixture.newNote).not.toHaveBeenCalled();
+
+      fixture.notesInfo.next({ notes: [{ id: '1', path: '/Untitled Note 1' }] });
+
+      expect(component.noteName).toBe('Untitled Note 2');
+      expect(fixture.newNote).toHaveBeenCalledWith('Untitled Note 2', undefined);
+    });
+
+    it('creates a typed name immediately without waiting for the note list reply', () => {
+      const fixture = createComponent([], { path: '' });
+      component = fixture.component;
+
+      component.ngOnInit();
+      component.setNoteName('/team/Custom');
+      component.createNote();
+
+      expect(fixture.newNote).toHaveBeenCalledWith('/team/Custom', undefined);
+
+      fixture.notesInfo.next({ notes: [{ id: '1', path: '/Untitled Note 1' }] });
+
+      expect(component.noteName).toBe('/team/Custom');
+    });
+
+    it('creates immediately when the shared note list is already filled', () => {
+      const fixture = createComponent(['/Untitled Note 4'], { path: '' });
+      component = fixture.component;
+
+      component.ngOnInit();
+      component.createNote();
+
+      expect(fixture.newNote).toHaveBeenCalledWith('Untitled Note 5', undefined);
+    });
+
+    it('cancels a pending create when the name is edited', () => {
+      const fixture = createComponent([], { path: '' });
+      component = fixture.component;
+
+      component.ngOnInit();
+      component.createNote();
+      component.setNoteName('/team/Custom');
+      fixture.notesInfo.next({ notes: [{ id: '1', path: '/Untitled Note 1' }] });
+
+      expect(fixture.newNote).not.toHaveBeenCalled();
+      expect(component.noteName).toBe('/team/Custom');
+    });
   });
 
   describe('clone note naming', () => {
@@ -154,16 +247,35 @@ describe('NoteCreateComponent', () => {
       expect(component.noteName).toBe('/team/Sales Report (11)');
     });
 
-    it('can clone with the default name before any note list reply', () => {
+    it('waits for a delayed note list reply before cloning an unedited suggestion', () => {
       const fixture = createComponent([], { cloneNote: sourceNote('/team/Report') });
       component = fixture.component;
 
       component.ngOnInit();
+      expect(component.noteName).toBe('/team/Report (1)');
+      component.createNote();
+      expect(fixture.listNodes).toHaveBeenCalledOnce();
+      expect(fixture.cloneNote).not.toHaveBeenCalled();
+
+      fixture.notesInfo.next({ notes: [{ id: 'copy', path: '/team/Report (4)' }] });
+
+      expect(component.noteName).toBe('/team/Report (5)');
+      expect(fixture.cloneNote).toHaveBeenCalledWith('source-note', '/team/Report (5)');
+    });
+
+    it('clones a typed name immediately without waiting for the note list reply', () => {
+      const fixture = createComponent([], { cloneNote: sourceNote('/team/Report') });
+      component = fixture.component;
+
+      component.ngOnInit();
+      component.setNoteName('/team/Custom');
       component.createNote();
 
-      expect(fixture.listNodes).toHaveBeenCalledOnce();
-      expect(component.noteName).toBe('/team/Report (1)');
-      expect(fixture.cloneNote).toHaveBeenCalledWith('source-note', '/team/Report (1)');
+      expect(fixture.cloneNote).toHaveBeenCalledWith('source-note', '/team/Custom');
+
+      fixture.notesInfo.next({ notes: [{ id: 'copy', path: '/team/Report (4)' }] });
+
+      expect(component.noteName).toBe('/team/Custom');
     });
 
     it('refreshes an untouched cached suggestion from the note list reply', () => {
@@ -234,7 +346,10 @@ describe('NoteCreateComponent clone dialog (TestBed)', () => {
         provideZoneChangeDetection(),
         { provide: NZ_MODAL_DATA, useValue: { cloneNote: sourceNote('/team/Report') } },
         { provide: NzModalRef, useValue: {} },
-        { provide: NoteListService, useValue: { notes: { flatList: [] } } },
+        {
+          provide: NoteListService,
+          useValue: new NoteListService('~Trash', new ArrayOrderingService('~Trash'))
+        },
         {
           provide: MessageService,
           useValue: { receive: (op: OP) => (op === OP.NOTES_INFO ? notesInfo : EMPTY), listNodes: vi.fn() }
