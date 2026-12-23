@@ -60,10 +60,10 @@ const setup = () => {
       { set: vi.fn() } as never,
       {} as never,
       { forkByElement: () => ({ bindShortcut: () => EMPTY }) } as never,
+      { confirmQueuedSave: vi.fn() } as OfflineParagraphDraftService,
       { isParagraphRunning: () => false, isEntireNoteRunning: () => false } as never,
       { markForCheck: vi.fn() } as never,
-      service,
-      { confirmQueuedSave: vi.fn() } as OfflineParagraphDraftService
+      service
     );
     component.paragraph = {
       id,

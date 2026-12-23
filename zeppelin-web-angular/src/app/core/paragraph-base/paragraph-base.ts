@@ -163,8 +163,8 @@ export abstract class ParagraphBase extends MessageListenersManager {
     if (!oldPara || message.data === undefined) {
       return;
     }
-    const newPara = message.data.paragraph;
-    if (this.revisionView || newPara.id !== oldPara.id) {
+    const { paragraph: newPara, noteId } = message.data;
+    if (this.revisionView || newPara.id !== oldPara.id || (noteId !== undefined && noteId !== this.currentNoteId)) {
       return;
     }
     if (!newPara.results) {

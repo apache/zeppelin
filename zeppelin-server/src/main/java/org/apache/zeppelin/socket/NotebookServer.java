@@ -1357,22 +1357,33 @@ public class NotebookServer implements AngularObjectRegistryListener,
     if (paragraphId == null) {
       return;
     }
-    String noteId = connectionManager.getAssociatedNoteId(conn);
+    String requestedNoteId = (String) fromMessage.get("noteId");
+    String noteId = StringUtils.isBlank(requestedNoteId)
+        ? connectionManager.getAssociatedNoteId(conn) : requestedNoteId;
     if (noteId == null) {
-      noteId = fromMessage.getType("noteId", LOGGER);
-      if (noteId == null) {
-        return;
-      }
+      return;
     }
 
+    boolean textOnly = Boolean.TRUE.equals(fromMessage.get("textOnly"));
     getNotebookService().getParagraph(noteId, paragraphId, context,
-        new WebSocketServiceCallback<Paragraph>(conn) {
+        new WebSocketServiceCallback<Paragraph>(conn, fromMessage.msgId) {
           @Override
           public void onSuccess(Paragraph p, ServiceContext context) throws IOException {
             super.onSuccess(p, context);
-            conn.send(serializeMessage(new Message(OP.PARAGRAPH)
-                .withMsgId(fromMessage.msgId)
-                .put("paragraph", p)));
+            Message reply = textOnly
+                ? new Message(OP.GET_PARAGRAPH).put("text", p.getText())
+                : new Message(OP.PARAGRAPH).put("noteId", noteId).put("paragraph", p);
+            conn.send(serializeMessage(reply.withMsgId(fromMessage.msgId)));
+          }
+
+          @Override
+          public void onFailure(Exception ex, ServiceContext context) throws IOException {
+            if (textOnly) {
+              // The draft service owns recovery UI, including when the paragraph is unavailable.
+              conn.send(serializeMessage(new Message(OP.GET_PARAGRAPH).withMsgId(fromMessage.msgId)));
+            } else {
+              super.onFailure(ex, context);
+            }
           }
         });
   }

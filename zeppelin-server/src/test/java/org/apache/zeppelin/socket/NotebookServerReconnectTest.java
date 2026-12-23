@@ -123,6 +123,39 @@ class NotebookServerReconnectTest {
   }
 
   @Test
+  void confirmationReadsTheRequestedNoteEvenAfterTheSocketJoinsAnotherNote() throws Exception {
+    when(connections.getAssociatedNoteId(socket)).thenReturn("other");
+    when(permissions.isReader(eq("n"), anySet())).thenReturn(true);
+    Paragraph paragraph = new Paragraph("p", note, null);
+    paragraph.setText("saved draft");
+    note.getParagraphs().add(paragraph);
+
+    server.onMessage(socket, new Message(OP.GET_PARAGRAPH).withMsgId("confirm")
+        .put("noteId", "n").put("id", "p").put("textOnly", true).toJson());
+
+    ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
+    verify(socket).send(sent.capture());
+    Message reply = server.deserializeMessage(sent.getValue());
+    assertEquals(OP.GET_PARAGRAPH, reply.op);
+    assertEquals("confirm", reply.msgId);
+    assertEquals("saved draft", reply.get("text"));
+  }
+
+  @Test
+  void missingParagraphTerminatesConfirmationWithoutAnEditorUpdate() throws Exception {
+    when(permissions.isReader(eq("n"), anySet())).thenReturn(true);
+    server.onMessage(socket, new Message(OP.GET_PARAGRAPH).withMsgId("confirm")
+        .put("noteId", "n").put("id", "missing").put("textOnly", true).toJson());
+
+    ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
+    verify(socket).send(sent.capture());
+    Message reply = server.deserializeMessage(sent.getValue());
+    assertEquals(OP.GET_PARAGRAPH, reply.op);
+    assertEquals("confirm", reply.msgId);
+    assertEquals(null, reply.get("text"));
+  }
+
+  @Test
   void failedSubmissionClearsPendingWithoutReportingSuccess() throws Exception {
     when(permissions.isRunner(eq("n"), anySet())).thenReturn(true);
     when(permissions.isWriter(eq("n"), anySet())).thenReturn(true);

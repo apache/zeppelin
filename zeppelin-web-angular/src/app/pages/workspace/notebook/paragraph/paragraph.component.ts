@@ -530,7 +530,10 @@ export class NotebookParagraphComponent
     const msgId = this.messageService.commitParagraph(id, title, text, config, params, this.note.id, baseChecksum);
     this.trackParagraphSave(msgId, baseChecksum !== undefined);
     if (queued && text !== undefined && text !== this.originalText) {
+      // The next queued commit follows this one, including commits from settings controls.
       this.offlineDrafts.confirmQueuedSave(this.note, id, text);
+      this.originalText = text;
+      this.dirtyText = undefined;
     }
     this.cdr.markForCheck();
   }
@@ -602,10 +605,10 @@ export class NotebookParagraphComponent
     private noteVarShareService: NoteVarShareService,
     private nzModalService: NzModalService,
     private shortcutService: ShortcutService,
+    private readonly offlineDrafts: OfflineParagraphDraftService,
     noteStatusService: NoteStatusService,
     cdr: ChangeDetectorRef,
-    ngZService: NgZService,
-    private readonly offlineDrafts: OfflineParagraphDraftService
+    ngZService: NgZService
   ) {
     super(messageService, noteStatusService, ngZService, cdr);
     this.keyBinderService = new KeyBinder(this.destroy$, this.host, this.shortcutService);

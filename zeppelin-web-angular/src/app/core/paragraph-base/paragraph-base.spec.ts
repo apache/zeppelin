@@ -199,6 +199,22 @@ describe('ParagraphBase streaming boundaries', () => {
     component.ngOnDestroy();
   });
 
+  it('keeps the current text when a reply targets a cloned paragraph in another note', () => {
+    const component = new TestParagraph({ ...paragraph('A', 'READY'), text: 'current note' });
+    component.paragraphData({
+      op: OP.PARAGRAPH,
+      data: { noteId: 'other', paragraph: { ...paragraph('A', 'READY'), text: 'other note' } }
+    });
+    expect(component.paragraph?.text).toBe('current note');
+
+    component.paragraphData({
+      op: OP.PARAGRAPH,
+      data: { noteId: 'note', paragraph: { ...paragraph('A', 'READY'), text: 'saved here' } }
+    });
+    expect(component.paragraph?.text).toBe('saved here');
+    component.ngOnDestroy();
+  });
+
   it('publishes the final result when terminal status arrives before its snapshot', () => {
     const component = new TestParagraph(paragraph('A'));
     beginOutput(component);
