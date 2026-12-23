@@ -316,6 +316,7 @@ Use separate E2E tests for production notebook integration, reconnection policy,
 | -------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | [capture/](capture/)                                                 | Isolated server start/stop helper and its tests                           |
 | [transport/](transport/)                                             | Version 1 format, redaction, transport recording/replay, and test doubles |
+| [execution/](execution/)                                             | Checks for the stored execution captures                                  |
 | [lifecycle/](lifecycle/)                                             | Version 2 validation, recording, replay, and browser drivers              |
 | [lifecycle/core/](lifecycle/core/)                                   | Wire-to-Core mapping, test runtime, and convergence checks                |
 | [port-proof/](port-proof/)                                           | Angular/React port identity and runtime import checks                     |
@@ -410,6 +411,38 @@ signed-in one. `metadata.source.repository` is `apache/zeppelin`, so capture fro
 The capture replaces the account names that `AUTH_INFO` prints in its text with `<user>`.
 `src/app/pages/workspace/notebook/core-read/notebook-read-fixture.spec.ts` replays both captures
 through the production read transport and Core.
+
+## Execution captures
+
+`e2e/fixtures/notebook-execution/` stores version 1 captures of running and cancelling a paragraph with the `sh`
+interpreter, with paragraph status and progress streaming enabled and disabled.
+`npm run check:core-contract-fixtures` validates and replays them.
+
+Prepare the baseline checkout and the server helper as in [Prepare the baseline](#prepare-the-baseline), and
+build the shell interpreter there with `./mvnw install -DskipTests -pl shell -am`. Use a regular clone, because the
+capture fails unless `/api/version` reports the baseline commit. Capture all three files from the same commit.
+
+Capture once with streaming enabled. This also captures cancellation:
+
+```bash
+export CAPTURE_ROOT="$(mktemp -d)"
+bash "$CAPTURE_HELPER" start --root "$CAPTURE_ROOT" --port 18081 --paragraph-status-progress true
+
+cd "$CANDIDATE_CHECKOUT/zeppelin-web-angular"
+export ZEPPELIN_CAPTURE_MASTER_COMMIT="$(git -C "$BASELINE_CHECKOUT" rev-parse HEAD)"
+export ZEPPELIN_CAPTURE_ENVIRONMENT="$CAPTURE_ROOT/capture-environment.json"
+export ZEPPELIN_E2E_SHIRO_INI="$CAPTURE_ROOT/conf/shiro.ini"
+export PLAYWRIGHT_BASE_URL=http://127.0.0.1:18081
+ZEPPELIN_CAPTURE_EXPECT_STREAMING=true ZEPPELIN_WRITE_EXECUTION_FIXTURES=1 \
+  npm run e2e:core-contract:live -- execution-fixtures
+
+bash "$CAPTURE_HELPER" stop --root "$CAPTURE_ROOT"
+```
+
+Repeat with a new capture root, `--paragraph-status-progress false`, and `ZEPPELIN_CAPTURE_EXPECT_STREAMING=false`.
+Set `ZEPPELIN_E2E_FIXTURE_OUTPUT_DIR` to write somewhere else for review.
+Then format the files with `npx prettier --write e2e/fixtures/notebook-execution`.
+The capture is skipped, not passed, when the `sh` interpreter is not installed.
 
 ## Authentication and permission captures
 

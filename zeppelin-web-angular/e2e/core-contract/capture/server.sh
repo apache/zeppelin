@@ -18,7 +18,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 start|stop --root <dir> [--mode anonymous|auth] [--storage vfs|git] [--job-manager] [--home-note <id>] [--port <port>]" >&2
+  echo "usage: $0 start|stop --root <dir> [--mode anonymous|auth] [--storage vfs|git] [--job-manager] [--home-note <id>] [--port <port>] [--paragraph-status-progress true|false]" >&2
 }
 
 command="${1:-}"
@@ -30,6 +30,7 @@ capture_job_manager=false
 capture_home_note=""
 zeppelin_port="8080"
 port_given="no"
+paragraph_status_progress="true"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -67,6 +68,14 @@ while [[ $# -gt 0 ]]; do
       # Stop reuses this port from the marker, so reject invalid values now.
       if [[ ! "${zeppelin_port}" =~ ^[0-9]+$ ]]; then
         echo "--port must be a number, got '${zeppelin_port}'" >&2
+        exit 2
+      fi
+      shift 2
+      ;;
+    --paragraph-status-progress)
+      paragraph_status_progress="${2:-}"
+      if [[ "${paragraph_status_progress}" != "true" && "${paragraph_status_progress}" != "false" ]]; then
+        echo "--paragraph-status-progress must be true or false, got '${paragraph_status_progress}'" >&2
         exit 2
       fi
       shift 2
@@ -267,7 +276,7 @@ start_zeppelin() {
   export ZEPPELIN_PID_DIR="${capture_root}/run"
   export ZEPPELIN_WAR_TEMPDIR="${capture_root}/webapps"
   # Zeppelin ignores this marker; verify_pid_identity matches it as a whole JVM argument.
-  export ZEPPELIN_JAVA_OPTS="-Dzeppelin.websocket.paragraph_status_progress.enable=true -Dzeppelin.server.port=${zeppelin_port} -Dzeppelin.notebook.dir=${capture_root}/notebook -Dzeppelin.search.index.path=${capture_root}/index -Dzeppelin.recovery.dir=${capture_root}/recovery ${capture_marker}"
+  export ZEPPELIN_JAVA_OPTS="-Dzeppelin.websocket.paragraph_status_progress.enable=${paragraph_status_progress} -Dzeppelin.server.port=${zeppelin_port} -Dzeppelin.notebook.dir=${capture_root}/notebook -Dzeppelin.search.index.path=${capture_root}/index -Dzeppelin.recovery.dir=${capture_root}/recovery ${capture_marker}"
   export ZEPPELIN_CAPTURE_ROOT="${capture_root}"
   export ZEPPELIN_PORT="${zeppelin_port}"
   # Do not inherit Hadoop settings for this fixture server.
@@ -276,8 +285,8 @@ start_zeppelin() {
   # Persist launch-only values that are not exposed by the configuration API.
   local json_root="${capture_root//\\/\\\\}"
   json_root="${json_root//\"/\\\"}"
-  printf '{"root":"%s","authentication":"%s","storage":"%s","port":%s,"paragraphStatusProgress":true}\n' \
-    "${json_root}" "${capture_mode}" "${capture_storage}" "${zeppelin_port}" \
+  printf '{"root":"%s","authentication":"%s","storage":"%s","port":%s,"paragraphStatusProgress":%s}\n' \
+    "${json_root}" "${capture_mode}" "${capture_storage}" "${zeppelin_port}" "${paragraph_status_progress}" \
     > "${capture_root}/capture-environment.json"
 
   # Give the server its own process group so stop can signal its children too.
