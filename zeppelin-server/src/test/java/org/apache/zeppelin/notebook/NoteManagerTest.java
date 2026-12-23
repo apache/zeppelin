@@ -116,6 +116,23 @@ class NoteManagerTest {
   }
 
   @Test
+  void testMoveFolderUpdatesCachedNotePath() throws IOException {
+    Note note = createNote("/team/Report");
+    Note nestedNote = createNote("/team/sub/Nested");
+    noteManager.addNote(note, AuthenticationInfo.ANONYMOUS);
+    noteManager.addNote(nestedNote, AuthenticationInfo.ANONYMOUS);
+
+    noteManager.moveFolder("/team", "/archive", AuthenticationInfo.ANONYMOUS);
+
+    // Both notes are still in the cache, so processNote does not reload them from the repo.
+    assertEquals(2, noteManager.getCacheSize());
+    assertEquals("/archive/Report",
+        noteManager.processNote(note.getId(), n -> n).getPath());
+    assertEquals("/archive/sub/Nested",
+        noteManager.processNote(nestedNote.getId(), n -> n).getPath());
+  }
+
+  @Test
   void testMoveNoteRejectsDuplicatePath() throws IOException {
     assertThrows(NotePathAlreadyExistsException.class,
             () -> {
