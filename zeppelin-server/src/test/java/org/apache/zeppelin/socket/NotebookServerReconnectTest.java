@@ -89,7 +89,7 @@ class NotebookServerReconnectTest {
     when(run.getId()).thenReturn("run");
     when(run.getNote()).thenReturn(note);
     when(run.isEnabled()).thenReturn(true);
-    when(run.execute(null, false)).thenReturn(true);
+    when(run.execute(eq(null), eq(false), eq("%md hello"), any())).thenReturn(true);
     note.getParagraphs().add(run);
     note.getParagraphs().add(new Paragraph("remove", note, null));
 
@@ -99,7 +99,7 @@ class NotebookServerReconnectTest {
         .put("id", "remove").toJson());
 
     verify(run).setText("%md hello");
-    verify(run).execute(null, false);
+    verify(run).execute(eq(null), eq(false), eq("%md hello"), any());
     assertEquals(List.of(run), note.getParagraphs());
     ArgumentCaptor<Message> event = ArgumentCaptor.forClass(Message.class);
     verify(connections).broadcast(eq("n"), event.capture());
@@ -125,22 +125,41 @@ class NotebookServerReconnectTest {
   @Test
   void failedSubmissionClearsPendingWithoutReportingSuccess() throws Exception {
     when(permissions.isRunner(eq("n"), anySet())).thenReturn(true);
+    when(permissions.isWriter(eq("n"), anySet())).thenReturn(true);
     Paragraph paragraph = mock(Paragraph.class);
     when(paragraph.getId()).thenReturn("p");
     when(paragraph.getNote()).thenReturn(note);
-    when(paragraph.execute(null, false)).thenReturn(false);
+    when(paragraph.execute(eq(null), eq(false), eq("%missing"), any())).thenReturn(false);
     note.getParagraphs().add(paragraph);
 
     server.onMessage(socket, new Message(OP.RUN_PARAGRAPH).withMsgId("failed")
         .put("noteId", "n").put("id", "p").put("paragraph", "%missing").toJson());
 
-    verify(paragraph).execute(null, false);
+    verify(paragraph).execute(eq(null), eq(false), eq("%missing"), any());
     ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
     verify(socket).send(sent.capture());
     Message status = server.deserializeMessage(sent.getValue());
     assertEquals(OP.PARAGRAPH_STATUS, status.op);
     assertEquals("failed", status.msgId);
     assertEquals("ERROR", status.get("status"));
+  }
+
+  @Test
+  void queuedRunWithoutWritePermissionSubmitsStoredText() throws Exception {
+    when(permissions.isRunner(eq("n"), anySet())).thenReturn(true);
+    Paragraph paragraph = mock(Paragraph.class);
+    when(paragraph.getId()).thenReturn("p");
+    when(paragraph.getNote()).thenReturn(note);
+    when(paragraph.getText()).thenReturn("%md stored");
+    when(paragraph.execute(eq(null), eq(false), eq("%md stored"), any())).thenReturn(true);
+    note.getParagraphs().add(paragraph);
+
+    server.onMessage(socket, new Message(OP.RUN_PARAGRAPH).withMsgId("runner")
+        .put("noteId", "n").put("id", "p").put("paragraph", "%md edited").toJson());
+
+    verify(paragraph).execute(eq(null), eq(false), eq("%md stored"), any());
+    verify(paragraph, never()).setText(any());
+    verify(socket, never()).send(any(String.class));
   }
 
   @ParameterizedTest

@@ -132,6 +132,7 @@ public abstract class AbstractScheduler implements Scheduler {
         LOGGER.info("Job {} is aborted", runningJob.getId());
         runningJob.setStatus(Job.Status.ABORT);
         runningJob.aborted = false;
+        jobs.remove(runningJob.getId());
         return;
       }
 
@@ -155,10 +156,11 @@ public abstract class AbstractScheduler implements Scheduler {
         LOGGER.debug("Job Finished, {}, Result: {}", runningJob.getId(), runningJob.getReturn());
         runningJob.setStatus(Job.Status.FINISHED);
       }
+      LOGGER.info("Job {} finished by scheduler {} with status {}", runningJob.getId(), name,
+          runningJob.getStatus());
+      // Finish registry cleanup before the job can be submitted again.
+      runningJob.aborted = false;
+      jobs.remove(runningJob.getId());
     }
-    LOGGER.info("Job {} finished by scheduler {} with status {}", runningJob.getId(), name, runningJob.getStatus());
-    // reset aborted flag to allow retry
-    runningJob.aborted = false;
-    jobs.remove(runningJob.getId());
   }
 }

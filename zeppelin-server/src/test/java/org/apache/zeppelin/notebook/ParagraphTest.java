@@ -37,6 +37,8 @@ import org.apache.zeppelin.interpreter.InterpreterSetting;
 import org.apache.zeppelin.interpreter.InterpreterSetting.Status;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.resource.ResourcePool;
+import org.apache.zeppelin.scheduler.AbstractScheduler;
+import org.apache.zeppelin.scheduler.Job;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.apache.zeppelin.user.Credentials;
 import org.apache.zeppelin.user.UserCredentials;
@@ -50,8 +52,10 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -61,6 +65,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -69,6 +74,69 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ParagraphTest extends AbstractInterpreterTest {
+
+  private static final class TestScheduler extends AbstractScheduler {
+    TestScheduler() {
+      super("paragraph-test");
+    }
+
+    @Override
+    public void runJobInScheduler(Job<?> job) {
+      runJob(job);
+    }
+
+    @Override
+    public void stop(int timeout, TimeUnit unit) {
+      stop();
+    }
+
+    void runNext() {
+      runJobInScheduler(queue.remove());
+    }
+  }
+
+  @Test
+  void runsOnlyTheAcceptedSourceEvenIfEditedDuringBindingAndSubmittedAgain() throws Throwable {
+    Note note = mock(Note.class);
+    when(note.getCredentials()).thenReturn(mock(Credentials.class));
+    Paragraph paragraph = spy(new Paragraph("queued", note, null));
+    paragraph.setAuthenticationInfo(new AuthenticationInfo("user"));
+    paragraph.setText("%test(marker=submitted) first");
+
+    Interpreter interpreter = mock(Interpreter.class);
+    ManagedInterpreterGroup group = mock(ManagedInterpreterGroup.class);
+    InterpreterSetting setting = mock(InterpreterSetting.class);
+    TestScheduler scheduler = new TestScheduler();
+    String edited = "%other(marker=edited) second";
+    doAnswer(invocation -> {
+      paragraph.setText(edited);
+      return interpreter;
+    }).when(paragraph).bindInterpreter("test", "user");
+    doReturn(interpreter).when(paragraph).bindInterpreter("other", "user");
+    when(interpreter.getScheduler()).thenReturn(scheduler);
+    when(interpreter.getInterpreterGroup()).thenReturn(group);
+    when(interpreter.getFormType()).thenReturn(FormType.NONE);
+    when(group.getInterpreterSetting()).thenReturn(setting);
+    when(setting.getStatus()).thenReturn(Status.READY);
+    when(setting.isUserAuthorized(any())).thenReturn(true);
+    when(interpreter.interpret(anyString(), any(InterpreterContext.class)))
+        .thenReturn(new InterpreterResult(Code.SUCCESS));
+
+    assertTrue(paragraph.execute(false));
+    assertFalse(paragraph.execute(false));
+    scheduler.runNext();
+    assertEquals(Job.Status.FINISHED, paragraph.getStatus());
+
+    verify(interpreter).interpret(eq("first"), Mockito.argThat(context ->
+        "%test(marker=submitted) first".equals(context.getParagraphText())
+            && "submitted".equals(context.getStringLocalProperty("marker", ""))));
+    assertEquals(edited, paragraph.getText());
+    assertTrue(paragraph.execute(false));
+    scheduler.runNext();
+    verify(interpreter).interpret(eq("second"), Mockito.argThat(context ->
+        edited.equals(context.getParagraphText())
+            && "edited".equals(context.getStringLocalProperty("marker", ""))));
+  }
 
   @Test
   void scriptBodyWithReplName() {
@@ -278,8 +346,9 @@ class ParagraphTest extends AbstractInterpreterTest {
     Paragraph spyParagraph = spy(new Paragraph("para_1", mockNote, null));
 
     Interpreter mockInterpreter = mock(Interpreter.class);
-    spyParagraph.setInterpreter(mockInterpreter);
-    doReturn(mockInterpreter).when(spyParagraph).getBindedInterpreter();
+    TestScheduler scheduler = new TestScheduler();
+    when(mockInterpreter.getScheduler()).thenReturn(scheduler);
+    doReturn(mockInterpreter).when(spyParagraph).bindInterpreter(anyString(), any());
 
     ManagedInterpreterGroup mockInterpreterGroup = mock(ManagedInterpreterGroup.class);
     when(mockInterpreter.getInterpreterGroup()).thenReturn(mockInterpreterGroup);
@@ -310,13 +379,15 @@ class ParagraphTest extends AbstractInterpreterTest {
     when(mockInterpreterResult.code()).thenReturn(Code.SUCCESS);
 
     // Actual test
+    spyParagraph.setText("show result");
     List<InterpreterResultMessage> result1 = new ArrayList<>();
     result1.add(new InterpreterResultMessage(Type.TEXT, "result1"));
     when(mockInterpreterResult.message()).thenReturn(result1);
 
     AuthenticationInfo user1 = new AuthenticationInfo("user1");
     spyParagraph.setAuthenticationInfo(user1);
-    spyParagraph.jobRun();
+    assertTrue(spyParagraph.execute(false));
+    scheduler.runNext();
     Paragraph p1 = spyParagraph.getUserParagraph(user1.getUser());
 
     mockInterpreterResult = mock(InterpreterResult.class);
@@ -329,7 +400,8 @@ class ParagraphTest extends AbstractInterpreterTest {
 
     AuthenticationInfo user2 = new AuthenticationInfo("user2");
     spyParagraph.setAuthenticationInfo(user2);
-    spyParagraph.jobRun();
+    assertTrue(spyParagraph.execute(false));
+    scheduler.runNext();
     Paragraph p2 = spyParagraph.getUserParagraph(user2.getUser());
 
     assertNotEquals(p1.getReturn().toString(), p2.getReturn().toString());
@@ -380,8 +452,9 @@ class ParagraphTest extends AbstractInterpreterTest {
     when(uc.getUsernamePassword("ent")).thenReturn(up);
 
     Interpreter mockInterpreter = mock(Interpreter.class);
-    spyParagraph.setInterpreter(mockInterpreter);
-    doReturn(mockInterpreter).when(spyParagraph).getBindedInterpreter();
+    TestScheduler scheduler = new TestScheduler();
+    when(mockInterpreter.getScheduler()).thenReturn(scheduler);
+    doReturn(mockInterpreter).when(spyParagraph).bindInterpreter(anyString(), any());
 
     InterpreterSetting mockInterpreterSetting = mock(InterpreterSetting.class);
     when(mockInterpreterSetting.getStatus()).thenReturn(InterpreterSetting.Status.READY);
@@ -409,18 +482,22 @@ class ParagraphTest extends AbstractInterpreterTest {
 
     // Credentials should only be injected when it is enabled for an interpreter or when specified in a local property
     when(mockInterpreter.getProperty(Constants.INJECT_CREDENTIALS, "false")).thenReturn("false");
-    spyParagraph.jobRun();
+    assertTrue(spyParagraph.execute(false));
+    scheduler.runNext();
     verify(mockInterpreter).interpret(eq("val x = \"usr={ent.user}&pass={ent.password}\""), any(InterpreterContext.class));
 
     when(mockInterpreter.getProperty(Constants.INJECT_CREDENTIALS, "false")).thenReturn("true");
     mockInterpreter.setProperty(Constants.INJECT_CREDENTIALS, "false");
-    spyParagraph.jobRun();
+    assertTrue(spyParagraph.execute(false));
+    scheduler.runNext();
     verify(mockInterpreter).interpret(eq("val x = \"usr=user&pass=pwd\""), any(InterpreterContext.class));
 
     // Check if local property override works
     when(mockInterpreter.getProperty(Constants.INJECT_CREDENTIALS, "false")).thenReturn("false");
-    spyParagraph.getLocalProperties().put(Constants.INJECT_CREDENTIALS, "true");
-    spyParagraph.jobRun();
+    spyParagraph.setText("%test(" + Constants.INJECT_CREDENTIALS
+        + "=true) val x = \"usr={ent.user}&pass={ent.password}\"");
+    assertTrue(spyParagraph.execute(false));
+    scheduler.runNext();
     verify(mockInterpreter, times(2)).interpret(eq("val x = \"usr=user&pass=pwd\""), any(InterpreterContext.class));
 
   }
