@@ -18,7 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { E2E_TEST_FOLDER } from '../../../models/base-page';
 import { NotebookOfflineRecoveryPage, type ConnectivitySnapshot } from '../../../models/notebook-offline-recovery-page';
-import { addPageAnnotationBeforeEach, PAGES, waitForZeppelinReady } from '../../../utils';
+import { addPageAnnotation, addPageAnnotationBeforeEach, PAGES, waitForZeppelinReady } from '../../../utils';
 
 const paragraphText = async (page: Page, noteId: string): Promise<string> => {
   const response = await page.request.get(`/api/notebook/${noteId}`);
@@ -51,7 +51,7 @@ test.describe('Notebook offline recovery', () => {
     },
     { title: 'saves the draft when the socket closes before Run notices the disconnect', closeBeforeRun: true }
   ]) {
-    test(title, async ({ page, request }) => {
+    test(title, async ({ page, request }, testInfo) => {
       const text = 'before editing';
       const draft = 'edited offline';
       const createdNotes: string[] = [];
@@ -126,6 +126,7 @@ test.describe('Notebook offline recovery', () => {
         await expect(view.editorText).toContainText(nextNoteId ? nextNoteText : savedText);
         expect(await paragraphText(page, noteId)).toBe(savedText);
         if (peerEdit !== undefined) {
+          addPageAnnotation(PAGES.WORKSPACE.NOTEBOOK_PARAGRAPH_OFFLINE_DRAFT_CONFLICT, testInfo);
           const dialog = page.getByRole('dialog', { name: 'Offline draft was not saved' });
           await expect(dialog).toContainText(noteName);
           const draftField = dialog.getByRole('textbox', { name: 'Offline draft' });
