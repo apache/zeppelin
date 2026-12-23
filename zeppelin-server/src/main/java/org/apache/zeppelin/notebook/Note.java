@@ -784,6 +784,12 @@ public class Note implements JsonSerializable {
     return p.execute(interpreterGroupId, blocking);
   }
 
+  public boolean run(Paragraph paragraph, String interpreterGroupId, boolean blocking,
+                     String submittedText, AuthenticationInfo subject) {
+    paragraph.setListener(paragraphJobListener);
+    return paragraph.execute(interpreterGroupId, blocking, submittedText, subject);
+  }
+
   /**
    * Return true if there is a running or pending paragraph
    */

@@ -467,6 +467,7 @@ public class NotebookService {
       return false;
     }
     boolean canWrite = authorizationService.isWriter(note.getId(), context.getUserAndRoles());
+    String runText = canWrite ? text : p.getText();
     // In personalized mode only the note owner may update the master paragraph, so that
     // new users inherit the owner's changes while a non-owner's changes stay in their copy.
     if (!note.isPersonalizedMode()
@@ -494,7 +495,7 @@ public class NotebookService {
           p.mergeConfig(config);
         }
       } else {
-        p.setText(master.getText());
+        p.setText(runText);
         p.setTitle(master.getTitle());
         p.setConfig(master.getConfig());
       }
@@ -506,7 +507,14 @@ public class NotebookService {
 
     try {
       notebook.saveNote(note, context.getAutheInfo());
-      boolean ran = note.run(p.getId(), sessionId, blocking, context.getAutheInfo().getUser());
+      boolean ran;
+      synchronized (p) {
+        if (p.hasActiveRun()) {
+          // Keep the async caller on the existing run's status stream.
+          return !blocking;
+        }
+        ran = note.run(p, sessionId, blocking, runText, context.getAutheInfo());
+      }
       // A blocking run can finish with a user-code error. An async false means submission failed.
       if (!blocking && !ran) {
         return false;
