@@ -17,7 +17,7 @@
 
 import { inject, Injectable } from '@angular/core';
 import { NzModalService } from 'ng-zorro-antd/modal';
-import { filter, take, takeUntil } from 'rxjs/operators';
+import { filter, finalize, switchMap, take, takeUntil } from 'rxjs/operators';
 
 import { OP } from '@zeppelin/sdk';
 import { MessageService, TicketService } from '@zeppelin/services';
@@ -29,21 +29,37 @@ export class OfflineParagraphDraftService {
   private readonly messages = inject(MessageService);
   private readonly modals = inject(NzModalService);
   private readonly logout = inject(TicketService).logout$.pipe(filter(Boolean));
+  private readonly queuedDrafts = new Map<string, { text: string }>();
 
   confirmQueuedSave({ id, name }: { id: string; name: string }, paragraphId: string, draft: string): void {
-    // Replay sends the commit before the socket joins the note, so the broadcast cannot confirm it.
-    // Queue a direct read next, and keep the draft even if its originating editor is destroyed.
-    const readId = this.messages.getParagraph(paragraphId, id);
+    const key = JSON.stringify([id, paragraphId]);
+    const existing = this.queuedDrafts.get(key);
+    if (existing) {
+      existing.text = draft;
+      return;
+    }
+
+    const pending = { text: draft };
+    this.queuedDrafts.set(key, pending);
     this.messages
-      .receiveEnvelope(OP.PARAGRAPH)
+      .opened()
       .pipe(
-        filter(message => message.msgId === readId),
+        // The complete replay precedes opened(), including any Run that persists the same draft.
+        switchMap(() => {
+          // A subsequent disconnect starts a new batch, even if this reply never arrived.
+          if (this.queuedDrafts.get(key) === pending) this.queuedDrafts.delete(key);
+          const readId = this.messages.send(OP.GET_PARAGRAPH, { id: paragraphId, noteId: id, textOnly: true });
+          return this.messages.receiveEnvelope(OP.GET_PARAGRAPH).pipe(filter(message => message.msgId === readId));
+        }),
         take(1),
-        takeUntil(this.logout)
+        takeUntil(this.logout),
+        finalize(() => {
+          if (this.queuedDrafts.get(key) === pending) this.queuedDrafts.delete(key);
+        })
       )
       .subscribe(({ data }) => {
-        if (data?.paragraph.text !== draft) {
-          this.showConflict(name, draft);
+        if (data?.text !== pending.text) {
+          this.showConflict(name, pending.text);
         }
       });
   }

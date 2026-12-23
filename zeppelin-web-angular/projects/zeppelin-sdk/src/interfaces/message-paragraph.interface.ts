@@ -330,6 +330,7 @@ export interface PatchParagraphReceived {
 export interface GetParagraph {
   id: string;
   noteId: string;
+  textOnly?: boolean;
 }
 
 export interface PatchParagraphSend {
