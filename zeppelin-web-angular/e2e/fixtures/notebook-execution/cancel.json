@@ -1,0 +1,179 @@
+{
+  "metadata": {
+    "owner": "zeppelin-web-angular",
+    "scenario": "Cancel a running paragraph",
+    "coveredOperations": [
+      "GET_NOTE",
+      "RUN_PARAGRAPH",
+      "CANCEL_PARAGRAPH",
+      "COLLABORATIVE_MODE_STATUS",
+      "NOTE",
+      "SAVE_NOTE_FORMS",
+      "PARAGRAPH",
+      "PARAGRAPH_ADDED",
+      "PARAGRAPH_UPDATE_OUTPUT",
+      "PARAGRAPH_APPEND_OUTPUT"
+    ],
+    "knownExclusions": [],
+    "environment": {
+      "authentication": "anonymous",
+      "browser": {
+        "name": "chromium",
+        "version": "140.0.7339.186"
+      },
+      "origin": "http://127.0.0.1:18081",
+      "serverPort": 18081,
+      "paragraphStatusProgress": "true",
+      "interpreterExecution": "sh",
+      "configuredInterpreterGroups": ["sh"],
+      "configurationSource": "configuration-api-and-capture-helper",
+      "storage": "org.apache.zeppelin.notebook.repo.VFSNotebookRepo",
+      "directories": {
+        "notebook": "<capture-root>/notebook",
+        "search": "<capture-root>/index",
+        "recovery": "<capture-root>/recovery",
+        "logs": "<capture-root>/logs",
+        "pid": "<capture-root>/run"
+      },
+      "serverPidFile": "<capture-root>/zeppelin.pid"
+    },
+    "capturedAt": "2026-12-23T15:56:22.507Z",
+    "zeppelinVersion": "0.13.0-SNAPSHOT",
+    "source": {
+      "repository": "apache/zeppelin",
+      "commit": "a0d243008016a668faf76cc606625bc8509059a9",
+      "serverCommit": "a0d2430"
+    }
+  },
+  "records": [
+    {
+      "kind": "websocket",
+      "websocket": {
+        "direction": "send",
+        "payloadText": "{\"op\":\"GET_NOTE\",\"msgId\":\"<msgId:1>\",\"data\":{\"id\":\"2NADGNB5K\"},\"principal\":\"<principal>\",\"ticket\":\"<ticket>\",\"roles\":\"<roles>\"}"
+      },
+      "sequence": 1
+    },
+    {
+      "kind": "websocket",
+      "websocket": {
+        "direction": "receive",
+        "payloadText": "{\"op\":\"COLLABORATIVE_MODE_STATUS\",\"data\":{\"status\":false},\"ticket\":\"<ticket>\",\"principal\":\"<principal>\",\"roles\":\"<roles>\"}"
+      },
+      "sequence": 2
+    },
+    {
+      "kind": "websocket",
+      "websocket": {
+        "direction": "receive",
+        "payloadText": "{\"op\":\"NOTE\",\"data\":{\"note\":{\"paragraphs\":[{\"user\":\"<user>\",\"progress\":0,\"config\":{},\"settings\":{\"params\":{},\"forms\":{}},\"runtimeInfos\":{},\"progressUpdateIntervalMs\":500,\"jobName\":\"paragraph_1798041382479_1230933710\",\"id\":\"paragraph_1798041382479_1230933710\",\"dateCreated\":\"<dateCreated>\",\"status\":\"READY\"}],\"name\":\"ExecutionContractCapture_1798041382475\",\"id\":\"2NADGNB5K\",\"defaultInterpreterGroup\":\"sh\",\"version\":\"0.13.0-SNAPSHOT\",\"noteParams\":{},\"noteForms\":{},\"angularObjects\":{},\"config\":{\"isZeppelinNotebookCronEnable\":false},\"info\":{},\"path\":\"/E2E_TEST_FOLDER/ExecutionContractCapture_1798041382475\"}},\"ticket\":\"<ticket>\",\"principal\":\"<principal>\",\"roles\":\"<roles>\",\"msgId\":\"<msgId:1>\"}"
+      },
+      "sequence": 3
+    },
+    {
+      "kind": "websocket",
+      "websocket": {
+        "direction": "send",
+        "payloadText": "{\"op\":\"RUN_PARAGRAPH\",\"msgId\":\"<msgId:2>\",\"data\":{\"id\":\"paragraph_1798041382479_1230933710\",\"title\":\"\",\"paragraph\":\"%sh\\necho started\\nexec sleep 30\",\"config\":{},\"params\":{}},\"principal\":\"<principal>\",\"ticket\":\"<ticket>\",\"roles\":\"<roles>\"}"
+      },
+      "sequence": 4
+    },
+    {
+      "kind": "websocket",
+      "websocket": {
+        "direction": "receive",
+        "payloadText": "{\"op\":\"SAVE_NOTE_FORMS\",\"data\":{\"formsData\":{\"params\":{},\"forms\":{}}},\"ticket\":\"<ticket>\",\"principal\":\"<principal>\",\"roles\":\"<roles>\"}"
+      },
+      "sequence": 5
+    },
+    {
+      "kind": "websocket",
+      "websocket": {
+        "direction": "receive",
+        "payloadText": "{\"op\":\"PARAGRAPH\",\"data\":{\"paragraph\":{\"title\":\"\",\"text\":\"%sh\\necho started\\nexec sleep 30\",\"user\":\"<user>\",\"dateUpdated\":\"<dateUpdated>\",\"progress\":0,\"config\":{},\"settings\":{\"params\":{},\"forms\":{}},\"runtimeInfos\":{},\"progressUpdateIntervalMs\":500,\"jobName\":\"paragraph_1798041382479_1230933710\",\"id\":\"paragraph_1798041382479_1230933710\",\"dateCreated\":\"<dateCreated>\",\"status\":\"PENDING\"}},\"ticket\":\"<ticket>\",\"principal\":\"<principal>\",\"roles\":\"<roles>\"}"
+      },
+      "sequence": 6
+    },
+    {
+      "kind": "websocket",
+      "websocket": {
+        "direction": "receive",
+        "payloadText": "{\"op\":\"PARAGRAPH_ADDED\",\"data\":{\"paragraph\":{\"text\":\"%sh\\n\",\"user\":\"<user>\",\"dateUpdated\":\"<dateUpdated>\",\"progress\":0,\"config\":{},\"settings\":{\"params\":{},\"forms\":{}},\"runtimeInfos\":{},\"progressUpdateIntervalMs\":500,\"jobName\":\"paragraph_1798041383133_101058289\",\"id\":\"paragraph_1798041383133_101058289\",\"dateCreated\":\"<dateCreated>\",\"status\":\"READY\"},\"index\":1},\"ticket\":\"<ticket>\",\"principal\":\"<principal>\",\"roles\":\"<roles>\",\"msgId\":\"<msgId:2>\"}"
+      },
+      "sequence": 7
+    },
+    {
+      "kind": "websocket",
+      "websocket": {
+        "direction": "receive",
+        "payloadText": "{\"op\":\"SAVE_NOTE_FORMS\",\"data\":{\"formsData\":{\"params\":{},\"forms\":{}}},\"ticket\":\"<ticket>\",\"principal\":\"<principal>\",\"roles\":\"<roles>\"}"
+      },
+      "sequence": 8
+    },
+    {
+      "kind": "websocket",
+      "websocket": {
+        "direction": "receive",
+        "payloadText": "{\"op\":\"PARAGRAPH\",\"data\":{\"paragraph\":{\"title\":\"\",\"text\":\"%sh\\necho started\\nexec sleep 30\",\"user\":\"<user>\",\"dateUpdated\":\"<dateUpdated>\",\"progress\":0,\"config\":{},\"settings\":{\"params\":{},\"forms\":{}},\"runtimeInfos\":{},\"progressUpdateIntervalMs\":500,\"jobName\":\"paragraph_1798041382479_1230933710\",\"id\":\"paragraph_1798041382479_1230933710\",\"dateCreated\":\"<dateCreated>\",\"dateStarted\":\"<dateStarted>\",\"status\":\"PENDING\"}},\"ticket\":\"<ticket>\",\"principal\":\"<principal>\",\"roles\":\"<roles>\"}"
+      },
+      "sequence": 9
+    },
+    {
+      "kind": "websocket",
+      "websocket": {
+        "direction": "receive",
+        "payloadText": "{\"op\":\"SAVE_NOTE_FORMS\",\"data\":{\"formsData\":{\"params\":{},\"forms\":{}}},\"ticket\":\"<ticket>\",\"principal\":\"<principal>\",\"roles\":\"<roles>\"}"
+      },
+      "sequence": 10
+    },
+    {
+      "kind": "websocket",
+      "websocket": {
+        "direction": "receive",
+        "payloadText": "{\"op\":\"PARAGRAPH\",\"data\":{\"paragraph\":{\"title\":\"\",\"text\":\"%sh\\necho started\\nexec sleep 30\",\"user\":\"<user>\",\"dateUpdated\":\"<dateUpdated>\",\"progress\":0,\"config\":{},\"settings\":{\"params\":{},\"forms\":{}},\"runtimeInfos\":{},\"progressUpdateIntervalMs\":500,\"jobName\":\"paragraph_1798041382479_1230933710\",\"id\":\"paragraph_1798041382479_1230933710\",\"dateCreated\":\"<dateCreated>\",\"dateStarted\":\"<dateStarted>\",\"status\":\"RUNNING\"}},\"ticket\":\"<ticket>\",\"principal\":\"<principal>\",\"roles\":\"<roles>\"}"
+      },
+      "sequence": 11
+    },
+    {
+      "kind": "websocket",
+      "websocket": {
+        "direction": "receive",
+        "payloadText": "{\"op\":\"PARAGRAPH_UPDATE_OUTPUT\",\"data\":{\"data\":\"\",\"index\":0,\"noteId\":\"2NADGNB5K\",\"paragraphId\":\"paragraph_1798041382479_1230933710\",\"type\":\"TEXT\"},\"ticket\":\"<ticket>\",\"principal\":\"<principal>\",\"roles\":\"<roles>\"}"
+      },
+      "sequence": 12
+    },
+    {
+      "kind": "websocket",
+      "websocket": {
+        "direction": "receive",
+        "payloadText": "{\"op\":\"PARAGRAPH_APPEND_OUTPUT\",\"data\":{\"data\":\"started\\n\",\"index\":0,\"noteId\":\"2NADGNB5K\",\"paragraphId\":\"paragraph_1798041382479_1230933710\"},\"ticket\":\"<ticket>\",\"principal\":\"<principal>\",\"roles\":\"<roles>\"}"
+      },
+      "sequence": 13
+    },
+    {
+      "kind": "websocket",
+      "websocket": {
+        "direction": "send",
+        "payloadText": "{\"op\":\"CANCEL_PARAGRAPH\",\"msgId\":\"<msgId:3>\",\"data\":{\"id\":\"paragraph_1798041382479_1230933710\"},\"principal\":\"<principal>\",\"ticket\":\"<ticket>\",\"roles\":\"<roles>\"}"
+      },
+      "sequence": 14
+    },
+    {
+      "kind": "websocket",
+      "websocket": {
+        "direction": "receive",
+        "payloadText": "{\"op\":\"SAVE_NOTE_FORMS\",\"data\":{\"formsData\":{\"params\":{},\"forms\":{}}},\"ticket\":\"<ticket>\",\"principal\":\"<principal>\",\"roles\":\"<roles>\"}"
+      },
+      "sequence": 15
+    },
+    {
+      "kind": "websocket",
+      "websocket": {
+        "direction": "receive",
+        "payloadText": "{\"op\":\"PARAGRAPH\",\"data\":{\"paragraph\":{\"title\":\"\",\"text\":\"%sh\\necho started\\nexec sleep 30\",\"user\":\"<user>\",\"dateUpdated\":\"<dateUpdated>\",\"progress\":0,\"config\":{},\"settings\":{\"params\":{},\"forms\":{}},\"results\":{\"code\":\"INCOMPLETE\",\"msg\":[{\"type\":\"TEXT\",\"data\":\"started\\n\"},{\"type\":\"TEXT\",\"data\":\"Paragraph received a SIGTERM\\nExitValue: 143\"}]},\"runtimeInfos\":{},\"progressUpdateIntervalMs\":500,\"jobName\":\"paragraph_1798041382479_1230933710\",\"id\":\"paragraph_1798041382479_1230933710\",\"dateCreated\":\"<dateCreated>\",\"dateStarted\":\"<dateStarted>\",\"dateFinished\":\"<dateFinished>\",\"status\":\"ABORT\"}},\"ticket\":\"<ticket>\",\"principal\":\"<principal>\",\"roles\":\"<roles>\"}"
+      },
+      "sequence": 16
+    }
+  ],
+  "version": 1
+}
