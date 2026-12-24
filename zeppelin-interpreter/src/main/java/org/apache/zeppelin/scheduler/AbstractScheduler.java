@@ -22,11 +22,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Abstract class for scheduler implementation. Implementor just need to implement method
@@ -38,9 +42,13 @@ public abstract class AbstractScheduler implements Scheduler {
 
   protected final String name;
   protected volatile boolean terminate = false;
+  private volatile boolean admissionClosed;
   protected BlockingQueue<Job<?>> queue = new LinkedBlockingQueue<>();
   // JobId -> Job
   protected Map<String, Job<?>> jobs = new ConcurrentHashMap<>();
+  // Guarded by jobs. A dispatched task isn't running until its worker claims it.
+  private final Set<Job<?>> pending = Collections.newSetFromMap(new IdentityHashMap<>());
+  private final Set<Job<?>> running = Collections.newSetFromMap(new IdentityHashMap<>());
   private Thread schedulerThread;
 
   protected AbstractScheduler(String name) {
@@ -54,7 +62,12 @@ public abstract class AbstractScheduler implements Scheduler {
 
   @Override
   public List<Job<?>> getAllJobs() {
-    return new ArrayList<>(jobs.values());
+    synchronized (jobs) {
+      List<Job<?>> all = new ArrayList<>(pending.size() + running.size());
+      all.addAll(pending);
+      all.addAll(running);
+      return all;
+    }
   }
 
   @Override
@@ -65,22 +78,26 @@ public abstract class AbstractScheduler implements Scheduler {
   @Override
   public void submit(Job<?> job) {
     job.setStatus(Job.Status.PENDING);
-    try {
-      queue.put(job);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new RuntimeException(String.format("Unable to submit job %s", job.getId()), e);
+    synchronized (jobs) {
+      if (admissionClosed || terminate) {
+        throw new RejectedExecutionException("Scheduler is stopped: " + name);
+      }
+      jobs.put(job.getId(), job);
+      pending.add(job);
+      queue.add(job);
     }
-    jobs.put(job.getId(), job);
   }
 
   @Override
   public Job<?> cancel(String jobId) {
-    Job<?> job = jobs.remove(jobId);
-    // Synchronize on the same monitor as runJob()'s abort gate so that a cancellation
-    // happening right before the job is run is never missed (ZEPPELIN-6129).
-    synchronized (job) {
-      job.abort();
+    Job<?> job = jobs.get(jobId);
+    if (job != null) {
+      // Keep the registry entry until the worker releases the job.
+      synchronized (job) {
+        if (jobs.get(jobId) == job && !job.isTerminated()) {
+          job.abort();
+        }
+      }
     }
     return job;
   }
@@ -99,22 +116,67 @@ public abstract class AbstractScheduler implements Scheduler {
         break;
       }
 
-      runJobInScheduler(runningJob);
+      try {
+        runJobInScheduler(runningJob);
+      } catch (RejectedExecutionException e) {
+        discard(runningJob);
+      }
     }
     stop();
   }
 
   public abstract void runJobInScheduler(Job<?> job);
 
+  /** Prevent new work during interpreter close without interrupting its current jobs. */
+  public void closeAdmission() {
+    synchronized (jobs) {
+      admissionClosed = true;
+    }
+  }
+
   @Override
   public void stop() {
-    terminate = true;
-    for (Job<?> job : queue) {
-      job.aborted = true;
-      job.jobAbort();
+    List<Job<?>> discarded;
+    synchronized (jobs) {
+      terminate = true;
+      discarded = new ArrayList<>(pending);
+      pending.clear();
+      discarded.forEach(this::removeRegistryEntry);
+      queue.clear();
+    }
+    for (Job<?> job : discarded) {
+      finishDiscarded(job);
     }
     if (schedulerThread != null) {
       schedulerThread.interrupt();
+    }
+  }
+
+  // Guarded by jobs. Different job instances may share the same paragraph ID.
+  private void removeRegistryEntry(Job<?> job) {
+    if (jobs.get(job.getId()) == job) {
+      jobs.remove(job.getId());
+    }
+  }
+
+  private void discard(Job<?> job) {
+    synchronized (jobs) {
+      if (!pending.remove(job)) {
+        return;
+      }
+      removeRegistryEntry(job);
+    }
+    finishDiscarded(job);
+  }
+
+  private void finishDiscarded(Job<?> job) {
+    synchronized (job) {
+      try {
+        job.setStatus(Job.Status.ABORT);
+      } finally {
+        job.aborted = false;
+        job.onSchedulerRelease(this, true);
+      }
     }
   }
 
@@ -122,45 +184,72 @@ public abstract class AbstractScheduler implements Scheduler {
    * This is the logic of running job.
    * Subclass can use this method and can customize where and when to run this method.
    *
-   * @param runningJob
+   * @param job the submitted job
    */
-  protected void runJob(Job<?> runningJob) {
-    // Synchronize the abort gate on the same monitor cancel() uses, so a cancellation
-    // submitted right before the job runs is never missed (ZEPPELIN-6129).
-    synchronized (runningJob) {
-      if (runningJob.isAborted()) {
-        LOGGER.info("Job {} is aborted", runningJob.getId());
-        runningJob.setStatus(Job.Status.ABORT);
-        runningJob.aborted = false;
-        jobs.remove(runningJob.getId());
-        return;
-      }
+  protected void runJob(Job<?> job) {
+    runJob(job, null, null);
+  }
 
-      LOGGER.info("Job {} started by scheduler {}", runningJob.getId(), name);
-      // Don't set RUNNING status when it is RemoteScheduler, update it via JobStatusPoller
-      if (!getClass().getSimpleName().equals("RemoteScheduler")) {
-        runningJob.setStatus(Job.Status.RUNNING);
+  protected void runJob(Job<?> job, Runnable startWorker, Runnable retireWorker) {
+    synchronized (job) {
+      synchronized (jobs) {
+        if (terminate || !pending.remove(job)) {
+          return;
+        }
+        running.add(job);
       }
     }
-    runningJob.run();
-    Object jobResult = runningJob.getReturn();
-    synchronized (runningJob) {
-      if (runningJob.isAborted()) {
-        LOGGER.debug("Job Aborted, {}, {}", runningJob.getId(), runningJob.getErrorMessage());
-        runningJob.setStatus(Job.Status.ABORT);
-      } else if (runningJob.getException() != null || (jobResult instanceof InterpreterResult
-          && ((InterpreterResult) jobResult).code() == InterpreterResult.Code.ERROR)) {
-        LOGGER.debug("Job Error, {}, {}", runningJob.getId(), runningJob.getReturn());
-        runningJob.setStatus(Job.Status.ERROR);
-      } else {
-        LOGGER.debug("Job Finished, {}, Result: {}", runningJob.getId(), runningJob.getReturn());
-        runningJob.setStatus(Job.Status.FINISHED);
+
+    try {
+      synchronized (job) {
+        if (!job.mayStart()) {
+          job.setStatus(Job.Status.ABORT);
+          return;
+        }
+        LOGGER.info("Job {} started by scheduler {}", job.getId(), name);
+        // The remote scheduler reports RUNNING only after the remote process starts the job.
+        if (retireWorker == null) {
+          job.setStatus(Job.Status.RUNNING);
+        }
       }
-      LOGGER.info("Job {} finished by scheduler {} with status {}", runningJob.getId(), name,
-          runningJob.getStatus());
-      // Finish registry cleanup before the job can be submitted again.
-      runningJob.aborted = false;
-      jobs.remove(runningJob.getId());
+      if (startWorker != null) {
+        startWorker.run();
+      }
+      job.run();
+      synchronized (job) {
+        Object result = job.getExecutionResult();
+        if (job.isAborted() || job.getStatus().isAbort()) {
+          job.setStatus(Job.Status.ABORT);
+        } else if (job.getException() != null || (result instanceof InterpreterResult
+            && ((InterpreterResult) result).code() == InterpreterResult.Code.ERROR)) {
+          job.setStatus(Job.Status.ERROR);
+        } else {
+          job.setStatus(Job.Status.FINISHED);
+        }
+        LOGGER.info("Job {} finished by scheduler {} with status {}", job.getId(), name,
+            job.getStatus());
+      }
+    } finally {
+      try {
+        if (retireWorker != null) {
+          retireWorker.run();
+        }
+      } finally {
+        synchronized (job) {
+          try {
+            if (!job.isTerminated()) {
+              job.setStatus(Job.Status.ERROR);
+            }
+          } finally {
+            job.aborted = false;
+            synchronized (jobs) {
+              running.remove(job);
+              removeRegistryEntry(job);
+            }
+            job.onSchedulerRelease(this, admissionClosed || terminate);
+          }
+        }
+      }
     }
   }
 }

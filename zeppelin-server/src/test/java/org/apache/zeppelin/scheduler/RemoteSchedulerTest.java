@@ -35,10 +35,14 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class RemoteSchedulerTest extends AbstractInterpreterTest {
   private static final Logger LOGGER = LoggerFactory.getLogger(RemoteSchedulerTest.class);
@@ -63,6 +67,74 @@ class RemoteSchedulerTest extends AbstractInterpreterTest {
   @AfterEach
   public void tearDown() {
     interpreterSetting.close();
+  }
+
+  @Test
+  void releasesTheJobOnlyAfterItsRemoteStatusPollerExits() throws Exception {
+    RemoteInterpreter remote = mock(RemoteInterpreter.class);
+    CountDownLatch polling = new CountDownLatch(1);
+    CountDownLatch finishPoll = new CountDownLatch(1);
+    CountDownLatch released = new CountDownLatch(1);
+    when(remote.isOpened()).thenReturn(true);
+    when(remote.getProperty(".execution.mode", "paragraph")).thenReturn("paragraph");
+    when(remote.getStatus("retiring")).thenAnswer(invocation -> {
+      polling.countDown();
+      assertTrue(finishPoll.await(10, TimeUnit.SECONDS));
+      return Status.RUNNING.name();
+    });
+    RemoteScheduler scheduler = new RemoteScheduler("retire-poller", remote);
+    Job<Object> job = new Job<Object>("retiring", "retiring", null) {
+      @Override
+      public Object getReturn() {
+        return null;
+      }
+
+      @Override
+      public int progress() {
+        return 0;
+      }
+
+      @Override
+      public Map<String, Object> info() {
+        return Map.of();
+      }
+
+      @Override
+      protected Object jobRun() throws InterruptedException {
+        assertTrue(polling.await(5, TimeUnit.SECONDS));
+        return null;
+      }
+
+      @Override
+      protected boolean jobAbort() {
+        return true;
+      }
+
+      @Override
+      public void setResult(Object result) {
+      }
+
+      @Override
+      protected void onSchedulerRelease(Scheduler owner, boolean stopped) {
+        released.countDown();
+      }
+    };
+    Thread dispatcher = new Thread(scheduler);
+    try {
+      scheduler.submit(job);
+      dispatcher.start();
+      await().until(() -> job.getStatus() == Status.FINISHED);
+      assertSame(job, scheduler.getJob(job.getId()));
+      assertEquals(1, released.getCount());
+      finishPoll.countDown();
+      assertTrue(released.await(5, TimeUnit.SECONDS));
+      assertEquals(Status.FINISHED, job.getStatus());
+      assertNull(scheduler.getJob(job.getId()));
+    } finally {
+      finishPoll.countDown();
+      scheduler.stop(5, TimeUnit.SECONDS);
+      dispatcher.join(5000);
+    }
   }
 
   @Test

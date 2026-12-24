@@ -480,7 +480,7 @@ public class RemoteInterpreterServer extends Thread
       InterpreterContext context = convert(interpreterContext);
       context.setInterpreterClassName(intp.getClassName());
 
-      InterpretJob interpretJob = null;
+      InterpretJob interpretJob;
       boolean isRecover = Boolean.parseBoolean(
               context.getLocalProperties().getOrDefault("isRecover", "false"));
       if (isRecover) {
@@ -521,7 +521,8 @@ public class RemoteInterpreterServer extends Thread
 
       progressMap.remove(context.getParagraphId());
       resultCleanService.schedule(() -> {
-        runningJobs.remove(context.getParagraphId());
+        runningJobs.computeIfPresent(context.getParagraphId(),
+            (id, current) -> current == interpretJob ? null : current);
       }, resultCacheInSeconds, TimeUnit.SECONDS);
 
       InterpreterResult result = interpretJob.getReturn();
@@ -852,18 +853,22 @@ public class RemoteInterpreterServer extends Thread
     String jobId = interpreterContext.getParagraphId();
     Job<?> job = intp.getScheduler().getJob(jobId);
 
-    if (job != null && job.getStatus() == Status.PENDING) {
-      job.setStatus(Status.ABORT);
-    } else {
-      Thread thread = new Thread( ()-> {
-        try {
-          intp.cancel(convert(interpreterContext, null));
-        } catch (InterpreterException e) {
-          LOGGER.error("Fail to cancel paragraph: {}", interpreterContext.getParagraphId());
+    if (job != null) {
+      synchronized (job) {
+        if (job.getStatus() == Status.PENDING) {
+          job.setStatus(Status.ABORT);
+          return;
         }
-      });
-      thread.start();
+      }
     }
+    Thread thread = new Thread(() -> {
+      try {
+        intp.cancel(convert(interpreterContext, null));
+      } catch (InterpreterException e) {
+        LOGGER.error("Fail to cancel paragraph: {}", interpreterContext.getParagraphId());
+      }
+    });
+    thread.start();
   }
 
   @Override

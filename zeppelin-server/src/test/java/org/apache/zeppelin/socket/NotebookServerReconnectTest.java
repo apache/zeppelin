@@ -37,21 +37,31 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import org.apache.zeppelin.common.Message;
 import org.apache.zeppelin.common.Message.OP;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
+import org.apache.zeppelin.interpreter.Interpreter;
 import org.apache.zeppelin.interpreter.InterpreterFactory;
+import org.apache.zeppelin.interpreter.InterpreterNotFoundException;
+import org.apache.zeppelin.interpreter.InterpreterResult;
+import org.apache.zeppelin.interpreter.InterpreterSetting;
 import org.apache.zeppelin.interpreter.InterpreterSettingManager;
+import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.notebook.AuthorizationService;
 import org.apache.zeppelin.notebook.Note;
 import org.apache.zeppelin.notebook.Notebook;
 import org.apache.zeppelin.notebook.Paragraph;
+import org.apache.zeppelin.scheduler.AbstractScheduler;
+import org.apache.zeppelin.scheduler.Job;
+import org.apache.zeppelin.user.Credentials;
 import org.apache.zeppelin.service.NotebookService;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 class NotebookServerReconnectTest {
@@ -81,15 +91,50 @@ class NotebookServerReconnectTest {
     server.setConnectionManager(connections);
   }
 
+  private TestScheduler stubInterpreter() throws Exception {
+    TestScheduler scheduler = new TestScheduler();
+    Interpreter interpreter = mock(Interpreter.class);
+    ManagedInterpreterGroup group = mock(ManagedInterpreterGroup.class);
+    InterpreterSetting setting = mock(InterpreterSetting.class);
+    when(note.getInterpreterFactory().getInterpreter(eq("md"), any())).thenReturn(interpreter);
+    when(interpreter.getScheduler()).thenReturn(scheduler);
+    when(interpreter.getInterpreterGroup()).thenReturn(group);
+    when(interpreter.getFormType()).thenReturn(Interpreter.FormType.NONE);
+    when(interpreter.interpret(any(String.class), any()))
+        .thenReturn(new InterpreterResult(InterpreterResult.Code.SUCCESS));
+    when(group.getInterpreterSetting()).thenReturn(setting);
+    when(setting.getStatus()).thenReturn(InterpreterSetting.Status.READY);
+    when(setting.isUserAuthorized(any())).thenReturn(true);
+    note.setCredentials(new Credentials());
+    return scheduler;
+  }
+
+  private static final class TestScheduler extends AbstractScheduler {
+    TestScheduler() {
+      super("reconnect");
+    }
+
+    @Override
+    public void runJobInScheduler(Job<?> job) {
+      runJob(job);
+    }
+
+    @Override
+    public void stop(int timeout, TimeUnit unit) {
+      stop();
+    }
+
+    void runNext() {
+      runJobInScheduler(queue.remove());
+    }
+  }
+
   @Test
-  void runsOnceAndRemovesOnlyTheRequestedParagraphBeforeGetNote() {
+  void runsOnceAndRemovesOnlyTheRequestedParagraphBeforeGetNote() throws Exception {
     when(permissions.isRunner(eq("n"), anySet())).thenReturn(true);
     when(permissions.isWriter(eq("n"), anySet())).thenReturn(true);
-    Paragraph run = mock(Paragraph.class);
-    when(run.getId()).thenReturn("run");
-    when(run.getNote()).thenReturn(note);
-    when(run.isEnabled()).thenReturn(true);
-    when(run.execute(eq(null), eq(false), eq("%md hello"), any())).thenReturn(true);
+    stubInterpreter();
+    Paragraph run = spy(new Paragraph("run", note, null));
     note.getParagraphs().add(run);
     note.getParagraphs().add(new Paragraph("remove", note, null));
 
@@ -99,7 +144,7 @@ class NotebookServerReconnectTest {
         .put("id", "remove").toJson());
 
     verify(run).setText("%md hello");
-    verify(run).execute(eq(null), eq(false), eq("%md hello"), any());
+    verify(run).submit(eq(null), eq("%md hello"), any());
     assertEquals(List.of(run), note.getParagraphs());
     ArgumentCaptor<Message> event = ArgumentCaptor.forClass(Message.class);
     verify(connections).broadcast(eq("n"), event.capture());
@@ -155,42 +200,53 @@ class NotebookServerReconnectTest {
     assertEquals(null, reply.get("text"));
   }
 
-  @Test
-  void failedSubmissionClearsPendingWithoutReportingSuccess() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void preStartFailureRepliesToTheOriginatingSocket(boolean stopped) throws Exception {
+    when(connections.getAssociatedNoteId(socket)).thenReturn("other");
     when(permissions.isRunner(eq("n"), anySet())).thenReturn(true);
     when(permissions.isWriter(eq("n"), anySet())).thenReturn(true);
-    Paragraph paragraph = mock(Paragraph.class);
-    when(paragraph.getId()).thenReturn("p");
-    when(paragraph.getNote()).thenReturn(note);
-    when(paragraph.execute(eq(null), eq(false), eq("%missing"), any())).thenReturn(false);
+    TestScheduler scheduler = stubInterpreter();
+    when(note.getInterpreterFactory().getInterpreter(eq("missing"), any()))
+        .thenThrow(new InterpreterNotFoundException("missing"));
+    Paragraph paragraph = new Paragraph("p", note, null);
     note.getParagraphs().add(paragraph);
 
+    if (!stopped) {
+      server.onMessage(socket, new Message(OP.RUN_PARAGRAPH).withMsgId("first")
+          .put("noteId", "n").put("id", "p").put("paragraph", "%md active").toJson());
+    }
     server.onMessage(socket, new Message(OP.RUN_PARAGRAPH).withMsgId("failed")
-        .put("noteId", "n").put("id", "p").put("paragraph", "%missing").toJson());
+        .put("noteId", "n").put("id", "p").put("paragraph", stopped ? "%md queued" : "%missing")
+        .toJson());
 
-    verify(paragraph).execute(eq(null), eq(false), eq("%missing"), any());
+    verify(socket, never()).send(any(String.class));
+    if (stopped) {
+      scheduler.stop();
+    } else {
+      scheduler.runNext();
+    }
     ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
     verify(socket).send(sent.capture());
     Message status = server.deserializeMessage(sent.getValue());
     assertEquals(OP.PARAGRAPH_STATUS, status.op);
     assertEquals("failed", status.msgId);
-    assertEquals("ERROR", status.get("status"));
+    assertEquals(stopped ? "ABORT" : "ERROR", status.get("status"));
   }
 
   @Test
   void queuedRunWithoutWritePermissionSubmitsStoredText() throws Exception {
     when(permissions.isRunner(eq("n"), anySet())).thenReturn(true);
-    Paragraph paragraph = mock(Paragraph.class);
-    when(paragraph.getId()).thenReturn("p");
-    when(paragraph.getNote()).thenReturn(note);
-    when(paragraph.getText()).thenReturn("%md stored");
-    when(paragraph.execute(eq(null), eq(false), eq("%md stored"), any())).thenReturn(true);
+    stubInterpreter();
+    Paragraph stored = new Paragraph("p", note, null);
+    stored.setText("%md stored");
+    Paragraph paragraph = spy(stored);
     note.getParagraphs().add(paragraph);
 
     server.onMessage(socket, new Message(OP.RUN_PARAGRAPH).withMsgId("runner")
         .put("noteId", "n").put("id", "p").put("paragraph", "%md edited").toJson());
 
-    verify(paragraph).execute(eq(null), eq(false), eq("%md stored"), any());
+    verify(paragraph).submit(eq(null), eq("%md stored"), any());
     verify(paragraph, never()).setText(any());
     verify(socket, never()).send(any(String.class));
   }

@@ -21,6 +21,7 @@ import com.google.gson.JsonArray;
 
 import java.io.IOException;
 import java.security.SecureRandom;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
@@ -28,7 +29,11 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.function.Consumer;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
@@ -54,6 +59,7 @@ import org.apache.zeppelin.interpreter.thrift.InterpreterCompletion;
 import org.apache.zeppelin.resource.ResourcePool;
 import org.apache.zeppelin.scheduler.Job;
 import org.apache.zeppelin.scheduler.JobWithProgressPoller;
+import org.apache.zeppelin.scheduler.Scheduler;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.apache.zeppelin.user.Credentials;
 import org.apache.zeppelin.user.UserCredentials;
@@ -89,6 +95,10 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
   private transient String scriptText;
   private transient Interpreter interpreter;
   private transient volatile RunSource runSource;
+  private transient volatile boolean runInProgress;
+  private transient boolean removed;
+  // Guarded by this paragraph's monitor. Allocate only when runs overlap.
+  private transient ArrayDeque<Run> queuedRuns;
   private transient String interpreterGroupId;
   private transient Note note;
   private transient AuthenticationInfo subject;
@@ -100,23 +110,134 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
   private transient List<InterpreterResultMessage> outputBuffer = new ArrayList<>();
 
 
-  /** The source bound to the scheduler, independent of subsequent edits to the paragraph. */
-  private static final class RunSource {
+  public static final class RunResult {
+    private final Status status;
+    private final InterpreterResult result;
+
+    private RunResult(Status status, InterpreterResult result) {
+      this.status = status;
+      this.result = result;
+    }
+
+    public Status getStatus() {
+      return status;
+    }
+
+    public InterpreterResult getResult() {
+      return result;
+    }
+  }
+
+  /** One admitted invocation, independent of the editor and any later invocation. */
+  public static final class Run {
+    private final String interpreterGroupId;
     private final String text;
+    private final String title;
+    private final AuthenticationInfo subject;
+    private final Map<String, Object> config;
+    private final Map<String, Object> editorConfig;
+    private final Map<String, Object> editorParams;
+    private final GUI gui = new GUI();
+    private final Map<String, Object> noteInputParams;
+    private final Map<String, Input> noteInputForms;
+    private final GUI noteGui = new GUI();
+    private final CompletableFuture<Status> dispatch = new CompletableFuture<>();
+    private final CompletableFuture<Status> start = new CompletableFuture<>();
+    private final CompletableFuture<RunResult> completion = new CompletableFuture<>();
+    private boolean hasScript;
+
+    private Run(String interpreterGroupId, String text, AuthenticationInfo subject,
+                Paragraph paragraph) {
+      this.interpreterGroupId = interpreterGroupId;
+      this.text = text;
+      this.title = paragraph.title;
+      this.subject = subject == null ? null : new AuthenticationInfo(subject.getUser(),
+          subject.getRoles() == null ? null : new HashSet<>(subject.getRoles()), subject.getTicket());
+      this.editorConfig = copyRunValues(paragraph.config);
+      this.config = copyRunValues(editorConfig);
+      this.editorParams = copyRunValues(paragraph.settings.getParams());
+      gui.setParams(copyRunValues(editorParams));
+      synchronized (paragraph.note) {
+        noteInputParams = copyRunValues(paragraph.note.getNoteParams());
+        noteGui.setParams(copyRunValues(noteInputParams));
+        noteInputForms = new LinkedHashMap<>(paragraph.note.getNoteForms());
+        noteGui.setForms(new LinkedHashMap<>(noteInputForms));
+      }
+    }
+
+    /** PENDING indicates successful dispatch; ERROR and ABORT indicate pre-start failures. */
+    public void onDispatch(Consumer<Status> callback) {
+      dispatch.thenAccept(callback);
+    }
+
+    /** PENDING denotes worker start; FINISHED denotes a skip without a worker. */
+    public void onStart(Consumer<Status> callback) {
+      start.thenAccept(callback);
+    }
+
+    public boolean hasScript() {
+      return hasScript;
+    }
+
+    public boolean wasDispatched() {
+      return dispatch.getNow(null) == Status.PENDING;
+    }
+
+    public RunResult await() {
+      try {
+        return completion.get();
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return new RunResult(Status.ABORT, null);
+      } catch (ExecutionException e) {
+        throw new IllegalStateException(e);
+      }
+    }
+
+    private void finish(Status status, InterpreterResult result) {
+      completion.complete(new RunResult(status, result));
+      dispatch.complete(status);
+      start.complete(status);
+    }
+  }
+
+  private static Map<String, Object> copyRunValues(Map<String, Object> values) {
+    Map<String, Object> copy = new HashMap<>();
+    values.forEach((key, value) -> copy.put(key, copyRunValue(value)));
+    return copy;
+  }
+
+  private static Object copyRunValue(Object value) {
+    if (value instanceof Map) {
+      Map<Object, Object> copy = new LinkedHashMap<>();
+      ((Map<?, ?>) value).forEach((key, entry) -> copy.put(key, copyRunValue(entry)));
+      return copy;
+    }
+    if (value instanceof List) {
+      List<Object> copy = new ArrayList<>(((List<?>) value).size());
+      for (Object entry : (List<?>) value) {
+        copy.add(copyRunValue(entry));
+      }
+      return copy;
+    }
+    return value;
+  }
+
+  private static final class RunSource {
+    private final Run run;
     private final String interpreterName;
     private final String script;
     private final Map<String, String> properties;
-    private final AuthenticationInfo subject;
     private final Interpreter interpreter;
-    private Status completedStatus;
+    private Scheduler scheduler;
+    private boolean closing;
+    private InterpreterResult result;
 
-    private RunSource(String text, ParagraphTextParser.ParseResult parsed,
-                      AuthenticationInfo subject, Interpreter interpreter) {
-      this.text = text;
+    private RunSource(Run run, ParagraphTextParser.ParseResult parsed, Interpreter interpreter) {
+      this.run = run;
       this.interpreterName = parsed.getIntpText();
       this.script = parsed.getScriptText();
       this.properties = parsed.getLocalProperties();
-      this.subject = subject;
       this.interpreter = interpreter;
     }
   }
@@ -158,7 +279,7 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
     return userParagraphMap;
   }
 
-  public Paragraph getUserParagraph(String user) {
+  public synchronized Paragraph getUserParagraph(String user) {
     if (!userParagraphMap.containsKey(user)) {
       cloneParagraphForUser(user);
     }
@@ -331,8 +452,13 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
       RunSource source = runSource;
       Interpreter activeInterpreter = source == null ? interpreter : source.interpreter;
       if (activeInterpreter != null) {
-        this.progress = activeInterpreter.getProgress(getInterpreterContext(source));
-        return this.progress;
+        int value = activeInterpreter.getProgress(getInterpreterContext(source));
+        synchronized (this) {
+          if (runSource == source) {
+            progress = value;
+          }
+        }
+        return value;
       } else {
         return 0;
       }
@@ -347,8 +473,8 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
   }
 
   private boolean shouldSkipRunParagraph(RunSource source) {
-    boolean checkEmptyConfig =
-            (Boolean) config.getOrDefault(InterpreterSetting.PARAGRAPH_CONFIG_CHECK_EMTPY, true);
+    boolean checkEmptyConfig = (Boolean) source.run.config
+        .getOrDefault(InterpreterSetting.PARAGRAPH_CONFIG_CHECK_EMTPY, true);
     // Local properties can customize the behavior of the interpreter, e.g. %spark(pool=pool1).
     return checkEmptyConfig && StringUtils.isEmpty(source.script) && source.properties.isEmpty();
   }
@@ -363,75 +489,66 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
    * @return
    */
   public boolean execute(String interpreterGroupId, boolean blocking) {
-    return execute(interpreterGroupId, blocking, text, subject);
+    Run run = submit(interpreterGroupId, text, subject);
+    return blocking ? run.await().getStatus() == Status.FINISHED
+        : run.dispatch.getNow(Status.PENDING) == Status.PENDING;
   }
 
-  public boolean hasActiveRun() {
-    return runSource != null;
-  }
-
-  public synchronized boolean execute(String interpreterGroupId, boolean blocking,
-                                      String submittedText, AuthenticationInfo submittedSubject) {
-    // The scheduler queues this Paragraph itself. Only one submission may own it at a time.
-    if (runSource != null) {
-      return false;
-    }
-
-    RunSource source = prepareRun(interpreterGroupId, submittedText, submittedSubject, false);
-    if (source == null) {
-      return false;
-    }
-    if (!blocking) {
-      return true;
-    }
-    try {
-      while (source.completedStatus == null) {
-        wait();
+  public synchronized Run submit(String interpreterGroupId, String submittedText,
+                                 AuthenticationInfo submittedSubject) {
+    Run run = new Run(interpreterGroupId, submittedText, submittedSubject, this);
+    if (removed || note.isRemoved()) {
+      run.finish(Status.ABORT, null);
+    } else if (runInProgress) {
+      if (runSource != null && runSource.closing) {
+        run.finish(Status.ABORT, null);
+      } else {
+        if (queuedRuns == null) {
+          queuedRuns = new ArrayDeque<>();
+        }
+        queuedRuns.addLast(run);
       }
-      return source.completedStatus == Status.FINISHED;
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      return false;
+    } else {
+      runInProgress = true;
+      startRun(run, false);
+      dispatchQueuedRuns();
     }
+    return run;
   }
 
-  private RunSource prepareRun(String interpreterGroupId, String submittedText,
-                               AuthenticationInfo submittedSubject, boolean recovering) {
-    this.interpreterGroupId = interpreterGroupId;
-    ParagraphTextParser.ParseResult parsed;
+  private void startRun(Run run, boolean recovering) {
+    this.interpreterGroupId = run.interpreterGroupId;
+    String interpreterName = null;
     try {
-      parsed = ParagraphTextParser.parse(StringUtils.defaultString(submittedText));
-    } catch (RuntimeException e) {
-      setUnexpectedException(e);
-      return null;
-    }
-
-    try {
-      interpreter = bindInterpreter(parsed.getIntpText(),
-          submittedSubject == null ? user : submittedSubject.getUser());
-      RunSource source = new RunSource(submittedText, parsed, submittedSubject, interpreter);
+      ParagraphTextParser.ParseResult parsed =
+          ParagraphTextParser.parse(StringUtils.defaultString(run.text));
+      interpreterName = parsed.getIntpText();
+      run.hasScript = StringUtils.isNotEmpty(parsed.getScriptText());
+      interpreter = bindInterpreter(interpreterName,
+          run.subject == null ? user : run.subject.getUser());
+      RunSource source = new RunSource(run, parsed, interpreter);
       InterpreterSetting interpreterSetting = ((ManagedInterpreterGroup)
           interpreter.getInterpreterGroup()).getInterpreterSetting();
-      mergeConfig(interpreterSetting.getConfig(interpreter.getClassName()));
+      run.config.putAll(interpreterSetting.getConfig(interpreter.getClassName()));
 
       runSource = source;
+      boolean enabled = !Boolean.FALSE.equals(run.config.get("enabled"));
       if (!recovering) {
-        setResult(null);
+        setReturn(null, null);
         cleanOutputBuffer();
         cleanRuntimeInfos();
         setStatus(Status.PENDING);
       }
-      if (shouldSkipRunParagraph(source) || (!recovering && !isEnabled())) {
+      if (shouldSkipRunParagraph(source) || !enabled) {
+        mergeRunChanges(config, run.editorConfig, run.config);
         setStatus(Status.FINISHED);
-        return source;
+        run.dispatch.complete(Status.PENDING);
+        finishRun(run, Status.FINISHED);
+        return;
       }
 
       if (recovering) {
         setStatus(Status.READY);
-        if (!isEnabled()) {
-          runSource = null;
-          return source;
-        }
         source.properties.put("isRecover", "true");
         for (List<Interpreter> sessions : interpreter.getInterpreterGroup().values()) {
           for (Interpreter intp : sessions) {
@@ -442,36 +559,158 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
         }
       }
 
-      interpreter.getScheduler().submit(this);
-      return source;
+      source.scheduler = interpreter.getScheduler();
+      source.scheduler.submit(this);
+      run.dispatch.complete(Status.PENDING);
     } catch (InterpreterNotFoundException e) {
-      setInterpreterNotFound(e, parsed.getIntpText());
-    } catch (Throwable e) {
+      setInterpreterNotFound(e, interpreterName);
+      finishRun(run, Status.ERROR);
+    } catch (RuntimeException e) {
       setUnexpectedException(e);
+      finishRun(run, Status.ERROR);
     }
-    return null;
+  }
+
+  private void finishRun(Run run, Status status) {
+    InterpreterResult result = getReturn();
+    runSource = null;
+    interpreterGroupId = null;
+    run.finish(status, result);
   }
 
   @Override
-  public synchronized void setStatus(Status status) {
-    try {
-      super.setStatus(status);
-    } finally {
-      if (status.isCompleted()) {
-        this.interpreterGroupId = null;
-        if (runSource != null) {
-          runSource.completedStatus = status;
-          runSource = null;
-          notifyAll();
-        }
+  protected synchronized void onSchedulerRelease(Scheduler scheduler, boolean stopped) {
+    RunSource source = runSource;
+    if (source == null || source.scheduler != scheduler) {
+      return;
+    }
+    // Detach canceled requests before completing the active run and invoking callbacks.
+    if (stopped || source.closing || note.isRemoved()) {
+      cancelQueuedRuns();
+    }
+    source.run.finish(getStatus(), source.result);
+    runSource = null;
+    interpreterGroupId = null;
+    dispatchQueuedRuns();
+  }
+
+  private void dispatchQueuedRuns() {
+    while (runSource == null && queuedRuns != null) {
+      Run next = queuedRuns.removeFirst();
+      if (queuedRuns.isEmpty()) {
+        queuedRuns = null;
+      }
+      startRun(next, false);
+    }
+    runInProgress = runSource != null;
+  }
+
+  synchronized void removeFromNote() {
+    removed = true;
+    cancelQueuedRuns();
+  }
+
+  private void cancelQueuedRuns() {
+    ArrayDeque<Run> canceled = queuedRuns;
+    queuedRuns = null;
+    if (canceled != null) {
+      for (Run run : canceled) {
+        run.finish(Status.ABORT, null);
       }
     }
+  }
+
+  public synchronized void cancelRuns() {
+    cancelQueuedRuns();
+    if (!isTerminated() && (runInProgress || isRunning() || getStatus().isPending())) {
+      abort();
+    }
+  }
+
+  /** Retain scheduler ownership across the early ABORT published during interpreter close. */
+  public synchronized void closeRuns(Scheduler scheduler, boolean cancel) {
+    if (runSource != null && runSource.scheduler == scheduler) {
+      runSource.closing = true;
+      cancelQueuedRuns();
+      if (cancel && !isTerminated()) {
+        abort();
+        setStatus(Status.ABORT);
+      }
+    }
+  }
+
+  public boolean hasRunInProgress() {
+    return runInProgress;
+  }
+
+  @Override
+  protected boolean mayStart() {
+    return !removed && !note.isRemoved() && super.mayStart();
+  }
+
+  @Override
+  public void onJobStarted() {
+    runSource.run.start.complete(Status.PENDING);
+    super.onJobStarted();
+  }
+
+  @Override
+  protected void setExecutionResult(InterpreterResult result) {
+    runSource.result = result;
+    super.setExecutionResult(result);
+  }
+
+  @Override
+  protected InterpreterResult getExecutionResult() {
+    RunSource source = runSource;
+    return source == null ? getReturn() : source.result;
+  }
+
+  synchronized List<Paragraph> snapshotUserParagraphs() {
+    return new ArrayList<>(userParagraphMap.values());
+  }
+
+  public AuthenticationInfo getRunAuthenticationInfo() {
+    RunSource source = runSource;
+    return source == null || source.run.subject == null ? subject : source.run.subject;
+  }
+
+  // Apply only interpreter-produced changes whose editor values still match the run's input.
+  private static <T> boolean mergeRunChanges(Map<String, T> editor, Map<String, T> input,
+                                             Map<String, T> updated) {
+    boolean changed = false;
+    Set<String> keys = new HashSet<>(input.keySet());
+    keys.addAll(updated.keySet());
+    for (String key : keys) {
+      if ((input.containsKey(key) != updated.containsKey(key)
+          || !Objects.equals(input.get(key), updated.get(key)))
+          && input.containsKey(key) == editor.containsKey(key)
+          && Objects.equals(input.get(key), editor.get(key))) {
+        if (updated.containsKey(key)) {
+          editor.put(key, updated.get(key));
+        } else {
+          editor.remove(key);
+        }
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private synchronized void publishRunGui(Run run) {
+    mergeRunChanges(config, run.editorConfig, run.config);
+    Map<String, Object> params = new HashMap<>(settings.getParams());
+    if (mergeRunChanges(params, run.editorParams, run.gui.getParams())) {
+      settings.setParams(params);
+    }
+    settings.setForms(run.gui.getForms());
   }
 
   @Override
   protected InterpreterResult jobRun() throws Throwable {
     RunSource source = runSource;
-    AuthenticationInfo subject = source.subject;
+    Run run = source.run;
+    AuthenticationInfo subject = run.subject;
     try {
       if (source.properties.getOrDefault("isRecover", "false").equals("false")) {
         this.runtimeInfos.clear();
@@ -509,23 +748,15 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
                 interpreter.getInterpreterGroup().getAngularObjectRegistry();
         String scriptBody = extractVariablesFromAngularRegistry(script, inputs, angularRegistry);
 
-        settings.setForms(inputs);
-        if (!noteInputs.isEmpty()) {
-          if (!note.getNoteForms().isEmpty()) {
-            Map<String, Input> currentNoteForms = note.getNoteForms();
-            for (String s : noteInputs.keySet()) {
-              if (!currentNoteForms.containsKey(s)) {
-                currentNoteForms.put(s, noteInputs.get(s));
-              }
-            }
-          } else {
-            note.setNoteForms(noteInputs);
-          }
+        run.gui.setForms(inputs);
+        noteInputs.forEach(run.noteGui.getForms()::putIfAbsent);
+        synchronized (note) {
+          publishNoteRunForms(run);
         }
-        script = Input.getSimpleQuery(note.getNoteParams(), scriptBody, true);
-        script = Input.getSimpleQuery(settings.getParams(), script, false);
+        script = Input.getSimpleQuery(run.noteGui.getParams(), scriptBody, true);
+        script = Input.getSimpleQuery(run.gui.getParams(), script, false);
       } else {
-        settings.clear();
+        run.gui.clear();
       }
 
       LOGGER.debug("RUN : {}", script);
@@ -550,10 +781,16 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
         }
 
         if (interpreter.getFormType() == FormType.NATIVE) {
-          note.setNoteParams(context.getNoteGui().getParams());
-          note.setNoteForms(context.getNoteGui().getForms());
+          synchronized (note) {
+            Map<String, Object> params = new HashMap<>(note.getNoteParams());
+            if (mergeRunChanges(params, run.noteInputParams, run.noteGui.getParams())) {
+              note.setNoteParams(params);
+            }
+            publishNoteRunForms(run);
+          }
         }
 
+        publishRunGui(run);
         if (Code.KEEP_PREVIOUS_RESULT == ret.code()) {
           return getReturn();
         }
@@ -561,7 +798,7 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
         Paragraph p = getUserParagraph(runUser);
         if (null != p) {
           p.setResult(ret);
-          p.settings.setParams(settings.getParams());
+          p.settings.setParams(run.gui.getParams());
         }
 
         return ret;
@@ -572,6 +809,13 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
       return new InterpreterResult(Code.ERROR, ExceptionUtils.getStackTrace(e));
     } finally {
       source.properties.remove("isRecover");
+    }
+  }
+
+  private void publishNoteRunForms(Run run) {
+    Map<String, Input> forms = new LinkedHashMap<>(note.getNoteForms());
+    if (mergeRunChanges(forms, run.noteInputForms, run.noteGui.getForms())) {
+      note.setNoteForms(forms);
     }
   }
 
@@ -605,7 +849,7 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
     }
 
     Credentials credentials = note.getCredentials();
-    AuthenticationInfo subject = source == null ? this.subject : source.subject;
+    AuthenticationInfo subject = source == null ? this.subject : source.run.subject;
     if (subject != null) {
       UserCredentials userCredentials;
       try {
@@ -622,22 +866,23 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
             .setNoteName(note.getName())
             .setParagraphId(getId())
             .setReplName(replName)
-            .setParagraphTitle(title)
-            .setParagraphText(source == null ? text : source.text)
+            .setParagraphTitle(source == null ? title : source.run.title)
+            .setParagraphText(source == null ? text : source.run.text)
             .setAuthenticationInfo(subject)
             .setLocalProperties(source == null ? localProperties : source.properties)
-            .setConfig(config)
-            .setGUI(settings)
-            .setNoteGUI(getNoteGui())
+            .setConfig(source == null ? config : source.run.config)
+            .setGUI(source == null ? settings : source.run.gui)
+            .setNoteGUI(source == null ? getNoteGui() : source.run.noteGui)
             .setAngularObjectRegistry(registry)
             .setResourcePool(resourcePool)
             .build();
   }
 
   public void setStatusToUserParagraph(Status status) {
-    String user = getUser();
+    AuthenticationInfo actor = getRunAuthenticationInfo();
+    String user = actor == null ? getUser() : actor.getUser();
     if (null != user) {
-      getUserParagraph(getUser()).setStatus(status);
+      getUserParagraph(user).setStatus(status);
     }
   }
 
@@ -845,9 +1090,11 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
   }
 
   public synchronized void recover() {
-    if (runSource == null) {
+    if (!runInProgress) {
       LOGGER.info("Recovering paragraph: {}", getId());
-      prepareRun(null, text, subject, true);
+      runInProgress = true;
+      startRun(new Run(null, text, subject, this), true);
+      dispatchQueuedRuns();
     }
   }
 

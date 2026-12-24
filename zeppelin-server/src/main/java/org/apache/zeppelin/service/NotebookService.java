@@ -18,8 +18,6 @@
 package org.apache.zeppelin.service;
 
 import static org.apache.zeppelin.conf.ZeppelinConfiguration.ConfVars.ZEPPELIN_NOTEBOOK_HOMESCREEN;
-import static org.apache.zeppelin.interpreter.InterpreterResult.Code.ERROR;
-import static org.apache.zeppelin.scheduler.Job.Status.ABORT;
 
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
@@ -40,7 +38,6 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.display.AngularObject;
 import org.apache.zeppelin.display.AngularObjectRegistry;
-import org.apache.zeppelin.interpreter.InterpreterResult;
 import org.apache.zeppelin.interpreter.InterpreterSetting;
 import org.apache.zeppelin.interpreter.thrift.InterpreterCompletion;
 import org.apache.zeppelin.notebook.Note;
@@ -413,8 +410,8 @@ public class NotebookService {
    * such as note ID, paragraph ID, title, text, and execution parameters.
    *
    * This method validates the provided note and paragraph ID, checks user permissions, applies
-   * settings such as text, title, parameters, and configurations to the paragraph, and executes it
-   * in either blocking or non-blocking mode based on the input. Supports personalized mode for
+   * settings such as text, title, parameters, and configurations to the paragraph, then submits it
+   * and returns a handle for that invocation. Supports personalized mode for
    * executing user-specific paragraph versions.
    *
    * @param note             the note object containing the paragraph
@@ -425,14 +422,12 @@ public class NotebookService {
    * @param config           a map of configuration settings for the paragraph
    * @param sessionId        session ID for the execution context
    * @param failIfDisabled   if true, execution fails if the paragraph is disabled
-   * @param blocking         specifies whether the execution should be blocking
    * @param context          the context providing authentication and execution info
    * @param callback         callback to handle success or failure results of the paragraph execution
-   * @return                 true if the paragraph completes execution successfully (either with success or error due to user code),
-   *                         false if execution fails due to an internal Zeppelin issue
+   * @return                 the invocation, or null if the service rejected the request
    * @throws IOException     if an I/O error occurs during execution
    */
-  public boolean runParagraph(Note note,
+  public Paragraph.Run runParagraph(Note note,
                               String paragraphId,
                               String title,
                               String text,
@@ -440,94 +435,83 @@ public class NotebookService {
                               Map<String, Object> config,
                               String sessionId,
                               boolean failIfDisabled,
-                              boolean blocking,
                               ServiceContext context,
                               ServiceCallback<Paragraph> callback) throws IOException {
 
     if (note == null) {
       LOGGER.info("Failed to run paragraph {}, Note is null", paragraphId);
-      return false;
+      return null;
     }
 
     LOGGER.info("Start to run paragraph: {} of note: {}", paragraphId, note.getId());
     if (!checkPermission(note.getId(), Permission.RUNNER, Message.OP.RUN_PARAGRAPH, context, callback)) {
       LOGGER.info("Permission check failed for running paragraph {} of note {}", paragraphId, note.getId());
-      return false;
+      return null;
     }
 
-    Paragraph p = note.getParagraph(paragraphId);
-    if (p == null) {
+    Paragraph master = note.getParagraph(paragraphId);
+    if (master == null) {
       LOGGER.info("Paragraph {} not found in note {}", paragraphId, note.getId());
       callback.onFailure(new ParagraphNotFoundException(paragraphId), context);
-      return false;
-    }
-    if (failIfDisabled && !p.isEnabled()) {
-      LOGGER.info("Paragraph {} in note {} is disabled, and 'failIfDisabled' flag is set.", paragraphId, note.getId());
-      callback.onFailure(new IOException("paragraph is disabled."), context);
-      return false;
+      return null;
     }
     boolean canWrite = authorizationService.isWriter(note.getId(), context.getUserAndRoles());
-    String runText = canWrite ? text : p.getText();
-    // In personalized mode only the note owner may update the master paragraph, so that
-    // new users inherit the owner's changes while a non-owner's changes stay in their copy.
-    if (!note.isPersonalizedMode()
-        || authorizationService.isOwner(note.getId(), context.getUserAndRoles())) {
-      if (canWrite) {
-        p.setText(text);
-        p.setTitle(title);
-        if (config != null && !config.isEmpty()) {
-          p.mergeConfig(config);
-        }
+    Paragraph target;
+    Paragraph.Run run;
+    synchronized (master) {
+      if (note.isRemoved() || note.getParagraph(paragraphId) != master) {
+        return null;
       }
-      p.setAuthenticationInfo(context.getAutheInfo());
-      if (params != null && !params.isEmpty()) {
-        p.settings.setParams(params);
+      if (failIfDisabled && !master.isEnabled()) {
+        callback.onFailure(new IOException("paragraph is disabled."), context);
+        return null;
+      }
+      String runText = canWrite ? text : master.getText();
+      boolean personalized = note.isPersonalizedMode();
+      AuthenticationInfo actor = context.getAutheInfo();
+      // Only the owner updates the master in personalized mode. New copies inherit those edits.
+      if (!personalized || authorizationService.isOwner(note.getId(), context.getUserAndRoles())) {
+        updateRunEditor(master, canWrite, title, text, params, config, actor);
+      }
+      target = personalized ? master.getUserParagraph(actor.getUser()) : master;
+      synchronized (target) {
+        if (personalized) {
+          if (!canWrite) {
+            target.setText(runText);
+            target.setTitle(master.getTitle());
+            target.setConfig(master.getConfig());
+          }
+          updateRunEditor(target, canWrite, title, text, params, config, actor);
+        }
+        notebook.saveNote(note, actor);
+        run = note.submitRun(target, sessionId, runText, actor);
       }
     }
-
-    if (note.isPersonalizedMode()) {
-      Paragraph master = p;
-      p = p.getUserParagraph(context.getAutheInfo().getUser());
-      if (canWrite) {
-        p.setText(text);
-        p.setTitle(title);
-        if (config != null && !config.isEmpty()) {
-          p.mergeConfig(config);
+    run.onDispatch(status -> {
+      if (status == Job.Status.PENDING) {
+        try {
+          callback.onSuccess(target, context);
+        } catch (IOException e) {
+          LOGGER.warn("Cannot notify caller of paragraph run {}", paragraphId, e);
         }
-      } else {
-        p.setText(runText);
-        p.setTitle(master.getTitle());
-        p.setConfig(master.getConfig());
       }
-      p.setAuthenticationInfo(context.getAutheInfo());
-      if (params != null && !params.isEmpty()) {
-        p.settings.setParams(params);
+    });
+    return run;
+  }
+
+  private void updateRunEditor(Paragraph paragraph, boolean canWrite, String title, String text,
+                               Map<String, Object> params, Map<String, Object> config,
+                               AuthenticationInfo actor) {
+    if (canWrite) {
+      paragraph.setText(text);
+      paragraph.setTitle(title);
+      if (config != null && !config.isEmpty()) {
+        paragraph.mergeConfig(config);
       }
     }
-
-    try {
-      notebook.saveNote(note, context.getAutheInfo());
-      boolean ran;
-      synchronized (p) {
-        if (p.hasActiveRun()) {
-          // Keep the async caller on the existing run's status stream.
-          return !blocking;
-        }
-        ran = note.run(p, sessionId, blocking, runText, context.getAutheInfo());
-      }
-      // A blocking run can finish with a user-code error. An async false means submission failed.
-      if (!blocking && !ran) {
-        return false;
-      }
-      callback.onSuccess(p, context);
-      return true;
-    } catch (Exception ex) {
-      LOGGER.error("Exception from run", ex);
-      p.setReturn(new InterpreterResult(InterpreterResult.Code.ERROR, ex.getMessage()), ex);
-      p.setStatus(Job.Status.ERROR);
-      // don't call callback.onFailure, we just need to display the error message
-      // in paragraph result section instead of pop up the error window.
-      return false;
+    paragraph.setAuthenticationInfo(actor);
+    if (params != null && !params.isEmpty()) {
+      paragraph.settings.setParams(params);
     }
   }
 
@@ -575,18 +559,9 @@ public class NotebookService {
                 Map<String, Object> params = (Map<String, Object>) raw.get("params");
                 Map<String, Object> config = (Map<String, Object>) raw.get("config");
 
-                if (!runParagraph(note, paragraphId, title, text, params, config, null, false, true,
-                        context, callback)) {
-                  // stop execution when one paragraph fails.
-                  return false;
-                }
-                // also stop execution when user code in a paragraph fails
-                Paragraph p = note.getParagraph(paragraphId);
-                InterpreterResult result = p.getReturn();
-                if (result != null && result.code() == ERROR) {
-                  return false;
-                }
-                if (p.getStatus() == ABORT || p.isAborted()) {
+                Paragraph.Run run = runParagraph(note, paragraphId, title, text, params, config,
+                    null, false, context, callback);
+                if (run == null || run.await().getStatus() != Job.Status.FINISHED) {
                   return false;
                 }
               } catch (Exception e) {
@@ -630,7 +605,16 @@ public class NotebookService {
         if (p == null) {
           throw new ParagraphNotFoundException(paragraphId);
         }
-        p.abort();
+        p.cancelRuns();
+        if (note.isPersonalizedMode()) {
+          Paragraph personal;
+          synchronized (p) {
+            personal = p.getUserParagraphMap().get(context.getAutheInfo().getUser());
+          }
+          if (personal != null) {
+            personal.cancelRuns();
+          }
+        }
         callback.onSuccess(p, context);
         return null;
       });
@@ -841,36 +825,36 @@ public class NotebookService {
           callback.onFailure(new ParagraphNotFoundException(paragraphId), context);
           return null;
         }
-        // The client edits the paragraph GET_NOTE handed it, which in personalized mode is the
-        // user's copy, so that is the text its checksum describes and the one to send back.
-        Paragraph edited = note.isPersonalizedMode()
-            ? p.getUserParagraph(context.getAutheInfo().getUser()) : p;
-        if (baseChecksum != null && baseChecksum != checksum(edited.getText())) {
-          LOGGER.info("Rejecting stale commit of paragraph {} in note {}", paragraphId, noteId);
-          callback.onSuccess(edited, context);
-          return null;
+        Paragraph edited;
+        synchronized (p) {
+          // The checksum describes the paragraph GET_NOTE handed the client.
+          boolean personalized = note.isPersonalizedMode();
+          edited = personalized ? p.getUserParagraph(context.getAutheInfo().getUser()) : p;
+          synchronized (edited) {
+            if (baseChecksum != null && baseChecksum != checksum(edited.getText())) {
+              LOGGER.info("Rejecting stale commit of paragraph {} in note {}", paragraphId, noteId);
+              callback.onSuccess(edited, context);
+              return null;
+            }
+            if (personalized && authorizationService.isOwner(noteId, context.getUserAndRoles())) {
+              applyParagraphEdit(p, title, text, params, config);
+            }
+            applyParagraphEdit(edited, title, text, params, config);
+            notebook.saveNote(note, context.getAutheInfo());
+          }
         }
-        // In personalized mode only the note owner may update the master paragraph, so that
-        // new users inherit the owner's changes while a non-owner's changes stay in their copy.
-        if (!note.isPersonalizedMode()
-            || authorizationService.isOwner(noteId, context.getUserAndRoles())) {
-          p.settings.setParams(params);
-          p.mergeConfig(config);
-          p.setTitle(title);
-          p.setText(text);
-        }
-        if (note.isPersonalizedMode()) {
-          p = p.getUserParagraph(context.getAutheInfo().getUser());
-          p.settings.setParams(params);
-          p.mergeConfig(config);
-          p.setTitle(title);
-          p.setText(text);
-        }
-        notebook.saveNote(note, context.getAutheInfo());
-        note.fireParagraphUpdateEvent(p);
-        callback.onSuccess(p, context);
+        note.fireParagraphUpdateEvent(edited);
+        callback.onSuccess(edited, context);
         return null;
       });
+  }
+
+  private void applyParagraphEdit(Paragraph paragraph, String title, String text,
+                                  Map<String, Object> params, Map<String, Object> config) {
+    paragraph.settings.setParams(params);
+    paragraph.mergeConfig(config);
+    paragraph.setTitle(title);
+    paragraph.setText(text);
   }
 
   /**
@@ -1080,7 +1064,9 @@ public class NotebookService {
           return null;
         }
 
-        note.setNoteParams(noteParams);
+        synchronized (note) {
+          note.setNoteParams(noteParams);
+        }
         notebook.saveNote(note, context.getAutheInfo());
         callback.onSuccess(note, context);
         return null;
@@ -1103,8 +1089,10 @@ public class NotebookService {
           return null;
         }
 
-        note.getNoteForms().remove(formName);
-        note.getNoteParams().remove(formName);
+        synchronized (note) {
+          note.getNoteForms().remove(formName);
+          note.getNoteParams().remove(formName);
+        }
         notebook.saveNote(note, context.getAutheInfo());
         callback.onSuccess(note, context);
         return null;

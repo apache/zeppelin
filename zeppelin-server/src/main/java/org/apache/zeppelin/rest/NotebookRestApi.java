@@ -40,7 +40,6 @@ import jakarta.ws.rs.core.Response.Status;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.zeppelin.annotation.ZeppelinApi;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
-import org.apache.zeppelin.interpreter.InterpreterResult;
 import org.apache.zeppelin.notebook.Note;
 import org.apache.zeppelin.notebook.NoteInfo;
 import org.apache.zeppelin.notebook.Notebook;
@@ -976,7 +975,7 @@ public class NotebookRestApi extends AbstractRestApi {
         }
         notebookService.runParagraph(note, paragraphId, paragraph.getTitle(),
                 paragraph.getText(), params, new HashMap<>(), sessionId,
-                false, false, getServiceContext(), new RestServiceCallback<>());
+                false, getServiceContext(), new RestServiceCallback<>());
         return new JsonResponse<>(Status.OK).build();
       });
   }
@@ -1014,18 +1013,17 @@ public class NotebookRestApi extends AbstractRestApi {
           params = request.getParams();
         }
 
-        if (notebookService.runParagraph(note, paragraphId, paragraph.getTitle(),
-                paragraph.getText(), params,
-                new HashMap<>(), sessionId, false, true, getServiceContext(), new RestServiceCallback<>())) {
-          return notebookService.getNote(noteId, getServiceContext(), new RestServiceCallback<>(),
-            noteRun -> {
-              Paragraph p = noteRun.getParagraph(paragraphId);
-              InterpreterResult result = p.getReturn();
-              return new JsonResponse<>(Status.OK, result).build();
-            });
-        } else {
-          return new JsonResponse<>(Status.INTERNAL_SERVER_ERROR, "Fail to run paragraph").build();
+        Paragraph.Run run = notebookService.runParagraph(note, paragraphId, paragraph.getTitle(),
+            paragraph.getText(), params, new HashMap<>(), sessionId, false, getServiceContext(),
+            new RestServiceCallback<>());
+        if (run != null) {
+          Paragraph.RunResult result = run.await();
+          if (run.wasDispatched()) {
+            return notebookService.getNote(noteId, getServiceContext(), new RestServiceCallback<>(),
+                noteRun -> new JsonResponse<>(Status.OK, result.getResult()).build());
+          }
         }
+        return new JsonResponse<>(Status.INTERNAL_SERVER_ERROR, "Fail to run paragraph").build();
       });
   }
 

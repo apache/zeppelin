@@ -45,6 +45,9 @@ import org.apache.zeppelin.user.UserCredentials;
 import org.apache.zeppelin.user.UsernamePassword;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.util.ArrayList;
@@ -54,6 +57,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -68,6 +72,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -123,19 +128,56 @@ class ParagraphTest extends AbstractInterpreterTest {
         .thenReturn(new InterpreterResult(Code.SUCCESS));
 
     assertTrue(paragraph.execute(false));
-    assertFalse(paragraph.execute(false));
+    assertTrue(paragraph.execute(false));
     scheduler.runNext();
-    assertEquals(Job.Status.FINISHED, paragraph.getStatus());
 
     verify(interpreter).interpret(eq("first"), Mockito.argThat(context ->
         "%test(marker=submitted) first".equals(context.getParagraphText())
             && "submitted".equals(context.getStringLocalProperty("marker", ""))));
     assertEquals(edited, paragraph.getText());
-    assertTrue(paragraph.execute(false));
+    await().until(() -> scheduler.getJob(paragraph.getId()) != null);
     scheduler.runNext();
+    assertEquals(Job.Status.FINISHED, paragraph.getStatus());
     verify(interpreter).interpret(eq("second"), Mockito.argThat(context ->
         edited.equals(context.getParagraphText())
             && "edited".equals(context.getStringLocalProperty("marker", ""))));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  @Timeout(10)
+  void closeOrDeletionCancelsWaitingRunsAndRetainsTheJobUntilRelease(boolean deleted)
+      throws Throwable {
+    Note note = mock(Note.class);
+    when(note.getCredentials()).thenReturn(mock(Credentials.class));
+    Paragraph paragraph = spy(new Paragraph("closing", note, null));
+    AuthenticationInfo actor = new AuthenticationInfo("user");
+    Interpreter interpreter = mock(Interpreter.class);
+    ManagedInterpreterGroup group = mock(ManagedInterpreterGroup.class);
+    InterpreterSetting setting = mock(InterpreterSetting.class);
+    TestScheduler scheduler = new TestScheduler();
+    doReturn(interpreter).when(paragraph).bindInterpreter("test", "user");
+    when(interpreter.getScheduler()).thenReturn(scheduler);
+    when(interpreter.getInterpreterGroup()).thenReturn(group);
+    when(group.getInterpreterSetting()).thenReturn(setting);
+
+    Paragraph.Run active = paragraph.submit(null, "%test first", actor);
+    Paragraph.Run queued = paragraph.submit(null, "%test second", actor);
+    if (deleted) {
+      paragraph.removeFromNote();
+    } else {
+      paragraph.closeRuns(scheduler, true);
+      assertEquals(Job.Status.ABORT, paragraph.getStatus());
+    }
+    assertTrue(paragraph.hasRunInProgress());
+    assertEquals(Job.Status.ABORT, queued.await().getStatus());
+    assertFalse(queued.wasDispatched());
+    assertEquals(Job.Status.ABORT, paragraph.submit(null, "%test third", actor).await().getStatus());
+
+    scheduler.runNext();
+    assertEquals(Job.Status.ABORT, active.await().getStatus());
+    assertFalse(paragraph.hasRunInProgress());
+    verify(interpreter, never()).interpret(anyString(), any(InterpreterContext.class));
   }
 
   @Test
