@@ -43,6 +43,8 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -54,6 +56,7 @@ import org.apache.zeppelin.eventbus.ZeppelinEventBus;
 import org.apache.zeppelin.interpreter.Interpreter;
 import org.apache.zeppelin.interpreter.Interpreter.FormType;
 import org.apache.zeppelin.interpreter.InterpreterFactory;
+import org.apache.zeppelin.interpreter.InterpreterContext;
 import org.apache.zeppelin.interpreter.InterpreterResult;
 import org.apache.zeppelin.interpreter.InterpreterResult.Code;
 import org.apache.zeppelin.interpreter.InterpreterSetting;
@@ -83,6 +86,7 @@ import org.apache.zeppelin.user.Credentials;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.TestInfo;
 
@@ -94,6 +98,7 @@ class NotebookServiceTest {
   private File confDir;
   private SearchService searchService;
   private Notebook notebook;
+  private Interpreter mockInterpreter;
   private AuthorizationService authorizationService;
   private ZeppelinConfiguration zConf;
   private ServiceContext context =
@@ -136,7 +141,7 @@ class NotebookServiceTest {
 
     InterpreterSettingManager mockInterpreterSettingManager = mock(InterpreterSettingManager.class);
     InterpreterFactory mockInterpreterFactory = mock(InterpreterFactory.class);
-    Interpreter mockInterpreter = mock(Interpreter.class);
+    mockInterpreter = mock(Interpreter.class);
     when(mockInterpreterFactory.getInterpreter(any(), any()))
         .thenReturn(mockInterpreter);
     when(mockInterpreter.interpret(eq("invalid_code"), any()))
@@ -640,24 +645,19 @@ class NotebookServiceTest {
     reset(callback);
     p.getConfig().put("colWidth", "6.0");
     p.getConfig().put("title", true);
-    boolean runStatus = notebook.processNote(note1Id,
-      note1 -> {
-        return notebookService.runParagraph(note1, p.getId(), "my_title", "1+1",
-          new HashMap<>(), new HashMap<>(), null, false, false, context, callback);
-      });
-    assertTrue(runStatus);
+    Paragraph.Run run = notebook.processNote(note1Id,
+      note1 -> notebookService.runParagraph(note1, p.getId(), "my_title", "1+1",
+          new HashMap<>(), new HashMap<>(), null, false, context, callback));
+    assertTrue(run.wasDispatched());
     verify(callback).onSuccess(p, context);
     assertEquals(2, p.getConfig().size());
 
     // run paragraph synchronously via correct code
     reset(callback);
-    runStatus = notebook.processNote(note1Id,
-      note1 -> {
-        return notebookService.runParagraph(note1, p.getId(), "my_title", "1+1",
-          new HashMap<>(), new HashMap<>(), null, false, true, context, callback);
-      });
-
-    assertTrue(runStatus);
+    run = notebook.processNote(note1Id,
+      note1 -> notebookService.runParagraph(note1, p.getId(), "my_title", "1+1",
+          new HashMap<>(), new HashMap<>(), null, false, context, callback));
+    assertEquals(Status.FINISHED, run.await().getStatus());
     verify(callback).onSuccess(p, context);
     assertEquals(2, p.getConfig().size());
 
@@ -669,14 +669,10 @@ class NotebookServiceTest {
             context, callback));
 
     reset(callback);
-    runStatus = notebook.processNote(note1Id,
-      note1 -> {
-        return notebookService.runParagraph(note1, p.getId(), "my_title", "invalid_code",
-          new HashMap<>(), new HashMap<>(), null, false, true, context, callback);
-      });
-    assertTrue(runStatus);
-    // TODO(zjffdu) Enable it after ZEPPELIN-3699
-    // assertNotNull(p.getResult());
+    run = notebook.processNote(note1Id,
+      note1 -> notebookService.runParagraph(note1, p.getId(), "my_title", "invalid_code",
+          new HashMap<>(), new HashMap<>(), null, false, context, callback));
+    assertEquals(Code.ERROR, run.await().getResult().code());
     verify(callback).onSuccess(p, context);
 
     // clean output
@@ -684,6 +680,126 @@ class NotebookServiceTest {
     notebookService.clearParagraphOutput(note1Id, p.getId(), context, callback);
     assertNull(p.getReturn());
     verify(callback).onSuccess(p, context);
+  }
+
+  @Test
+  @Timeout(15)
+  void testQueuedRunsKeepTheirInputsAndResults() throws Exception {
+    String noteId = notebookService.createNote("/queued_run", "test", true, context, callback);
+    Paragraph paragraph = notebook.processNote(noteId, note -> note.getParagraph(0));
+    CountDownLatch firstStarted = new CountDownLatch(1);
+    CountDownLatch finishFirst = new CountDownLatch(1);
+    CountDownLatch secondStarted = new CountDownLatch(1);
+    CountDownLatch finishSecond = new CountDownLatch(1);
+    when(mockInterpreter.interpret(eq("first"), any())).thenAnswer(invocation -> {
+      firstStarted.countDown();
+      assertTrue(finishFirst.await(10, TimeUnit.SECONDS));
+      return new InterpreterResult(Code.ERROR, "first result");
+    });
+    when(mockInterpreter.interpret(eq("second"), any())).thenAnswer(invocation -> {
+      secondStarted.countDown();
+      assertTrue(finishSecond.await(10, TimeUnit.SECONDS));
+      InterpreterContext execution = invocation.getArgument(1);
+      return new InterpreterResult(Code.SUCCESS, execution.getParagraphTitle() + " "
+          + execution.getConfig().get("colWidth") + " " + execution.getGui().getParams().get("name")
+          + " " + execution.getNoteGui().getParams().get("shared"));
+    });
+    try {
+      Paragraph.Run first = notebook.processNote(noteId, note -> notebookService.runParagraph(
+          note, paragraph.getId(), "", "first", null, null, null, false, context, callback));
+      assertTrue(firstStarted.await(5, TimeUnit.SECONDS));
+      Paragraph.Run second = notebook.processNote(noteId, note -> {
+        note.setNoteParams(Map.of("shared", "at submission"));
+        return notebookService.runParagraph(note, paragraph.getId(), "second title", "second",
+            Map.of("name", "second parameter"), Map.of("colWidth", 6), null, false, context, callback);
+      });
+      assertFalse(second.wasDispatched());
+      assertEquals(1, secondStarted.getCount());
+
+      notebookService.updateParagraph(noteId, paragraph.getId(), "new title", "new text",
+          Map.of("name", "new parameter"), Map.of("colWidth", 12), context, callback);
+      notebook.processNote(noteId, note -> {
+        note.setNoteParams(Map.of("shared", "later edit"));
+        return null;
+      });
+
+      FutureTask<Paragraph.RunResult> waiter = new FutureTask<>(second::await);
+      Thread waiting = new Thread(waiter);
+      waiting.start();
+      finishFirst.countDown();
+      assertTrue(secondStarted.await(5, TimeUnit.SECONDS));
+      assertTrue(second.wasDispatched());
+      assertFalse(waiter.isDone());
+      Paragraph.RunResult firstResult = first.await();
+      assertEquals(Status.ERROR, firstResult.getStatus());
+      assertEquals("first result", firstResult.getResult().message().get(0).getData());
+
+      finishSecond.countDown();
+      assertEquals("second title 6 second parameter at submission",
+          waiter.get(5, TimeUnit.SECONDS).getResult().message().get(0).getData());
+      assertEquals("new text", paragraph.getText());
+      assertEquals("new title", paragraph.getTitle());
+      assertEquals(12, paragraph.getConfig().get("colWidth"));
+      assertEquals("new parameter", paragraph.settings.getParams().get("name"));
+    } finally {
+      finishFirst.countDown();
+      finishSecond.countDown();
+    }
+  }
+
+  @Test
+  @Timeout(15)
+  void testStopAllCancelsAcceptedRunsThatHaveNotStarted() throws Exception {
+    String noteId = notebookService.createNote("/cancel_queued_run", "test", true, context, callback);
+    Paragraph paragraph = notebook.processNote(noteId, note -> note.getParagraph(0));
+    CountDownLatch firstStarted = new CountDownLatch(1);
+    CountDownLatch finishFirst = new CountDownLatch(1);
+    when(mockInterpreter.interpret(eq("first"), any())).thenAnswer(invocation -> {
+      firstStarted.countDown();
+      assertTrue(finishFirst.await(10, TimeUnit.SECONDS));
+      return new InterpreterResult(Code.SUCCESS, "first result");
+    });
+    try {
+      Paragraph.Run first = notebook.processNote(noteId, note -> notebookService.runParagraph(
+          note, paragraph.getId(), "", "first", null, null, null, false, context, callback));
+      assertTrue(firstStarted.await(5, TimeUnit.SECONDS));
+      Paragraph.Run queued = notebook.processNote(noteId, note -> notebookService.runParagraph(
+          note, paragraph.getId(), "", "second", null, null, null, false, context, callback));
+      notebookService.cancelAllParagraphs(noteId, context, callback);
+      assertEquals(Status.ABORT, queued.await().getStatus());
+      assertFalse(queued.wasDispatched());
+      finishFirst.countDown();
+      assertEquals(Status.ABORT, first.await().getStatus());
+      verify(mockInterpreter, never()).interpret(eq("second"), any());
+    } finally {
+      finishFirst.countDown();
+    }
+  }
+
+  @Test
+  @Timeout(15)
+  void testStopParagraphCancelsTheMasterRunInPersonalizedMode() throws Exception {
+    String noteId = notebookService.createNote("/cancel_master", "test", true, context, callback);
+    CountDownLatch started = new CountDownLatch(1);
+    CountDownLatch finish = new CountDownLatch(1);
+    when(mockInterpreter.interpret(eq("master"), any())).thenAnswer(invocation -> {
+      started.countDown();
+      assertTrue(finish.await(10, TimeUnit.SECONDS));
+      return new InterpreterResult(Code.SUCCESS);
+    });
+    try {
+      Paragraph paragraph = notebook.processNote(noteId, note -> {
+        note.setPersonalizedMode(true);
+        return note.getParagraph(0);
+      });
+      Paragraph.Run run = paragraph.submit(null, "master", context.getAutheInfo());
+      assertTrue(started.await(5, TimeUnit.SECONDS));
+      notebookService.cancelParagraph(noteId, paragraph.getId(), context, callback);
+      finish.countDown();
+      assertEquals(Status.ABORT, run.await().getStatus());
+    } finally {
+      finish.countDown();
+    }
   }
 
   @Test
@@ -708,11 +824,11 @@ class NotebookServiceTest {
     assertEquals("1+1", paragraph.getText());
 
     reset(callback);
-    Boolean runnerRunStatus = notebook.processNote(noteId,
+    Paragraph.Run runnerRun = notebook.processNote(noteId,
       note -> notebookService.runParagraph(note, paragraph.getId(), "Injected title",
           "invalid_code", runnerParams, Collections.singletonMap("colWidth", 12), null,
-          false, true, runner, callback));
-    assertEquals(Boolean.TRUE, runnerRunStatus);
+          false, runner, callback));
+    assertEquals(Status.FINISHED, runnerRun.await().getStatus());
 
     assertEquals("1+1", paragraph.getText());
     assertEquals("Stored title", paragraph.getTitle());
@@ -725,11 +841,11 @@ class NotebookServiceTest {
     ServiceContext writer = new ServiceContext(new AuthenticationInfo("writer"),
         Collections.singleton("writer"));
     reset(callback);
-    Boolean writerRunStatus = notebook.processNote(noteId,
+    Paragraph.Run writerRun = notebook.processNote(noteId,
       note -> notebookService.runParagraph(note, paragraph.getId(), "Writer title",
           "invalid_code", Collections.emptyMap(), Collections.singletonMap("colWidth", 12), null,
-          false, true, writer, callback));
-    assertEquals(Boolean.TRUE, writerRunStatus);
+          false, writer, callback));
+    assertEquals(Status.ERROR, writerRun.await().getStatus());
 
     assertEquals("invalid_code", paragraph.getText());
     assertEquals("Writer title", paragraph.getTitle());
@@ -763,12 +879,12 @@ class NotebookServiceTest {
     Map<String, Object> runtimeParams = Collections.singletonMap("name", "runner value");
 
     reset(callback);
-    Boolean runStatus = notebook.processNote(noteId,
+    Paragraph.Run run = notebook.processNote(noteId,
       note -> notebookService.runParagraph(note, paragraphId, "Injected title",
           "injected_code", runtimeParams, Collections.singletonMap("colWidth", 12), null,
-          false, true, runner, callback));
+          false, runner, callback));
 
-    assertEquals(Boolean.TRUE, runStatus);
+    assertEquals(Status.FINISHED, run.await().getStatus());
     notebook.processNote(noteId,
       note -> {
         Paragraph master = note.getParagraph(paragraphId);
@@ -809,12 +925,12 @@ class NotebookServiceTest {
         Collections.singleton("runner"));
 
     reset(callback);
-    Boolean runStatus = notebook.processNote(noteId,
+    Paragraph.Run run = notebook.processNote(noteId,
       note -> notebookService.runParagraph(note, paragraphId, "Injected title",
           "injected_code", Collections.emptyMap(), Collections.emptyMap(), null,
-          false, true, runner, callback));
+          false, runner, callback));
 
-    assertEquals(Boolean.TRUE, runStatus);
+    assertEquals(Status.FINISHED, run.await().getStatus());
     notebook.processNote(noteId,
       note -> {
         Paragraph master = note.getParagraph(paragraphId);
@@ -855,12 +971,10 @@ class NotebookServiceTest {
     user1Params.put("name", "user1");
 
     reset(callback);
-    boolean runStatus = notebook.processNote(note1Id,
-      note1 -> {
-        return notebookService.runParagraph(note1, paragraphId, "user1_title", "1+1",
-          user1Params, new HashMap<>(), null, false, true, user1Context, callback);
-      });
-    assertTrue(runStatus);
+    Paragraph.Run run = notebook.processNote(note1Id,
+      note1 -> notebookService.runParagraph(note1, paragraphId, "user1_title", "1+1",
+          user1Params, new HashMap<>(), null, false, user1Context, callback));
+    assertEquals(Status.FINISHED, run.await().getStatus());
 
     notebook.processNote(note1Id,
       note1 -> {

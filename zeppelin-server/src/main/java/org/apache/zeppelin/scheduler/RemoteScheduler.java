@@ -224,16 +224,29 @@ public class RemoteScheduler extends AbstractScheduler {
     @Override
     public void run() {
       JobStatusPoller jobStatusPoller = new JobStatusPoller(job, this, 100);
-      jobStatusPoller.start();
-      scheduler.runJob(job);
+      try {
+        scheduler.runJob(job, jobStatusPoller::start, () -> retirePoller(jobStatusPoller));
+      } finally {
+        retirePoller(jobStatusPoller);
+      }
+    }
+
+    private void retirePoller(JobStatusPoller poller) {
+      if (jobExecuted) {
+        return;
+      }
       jobExecuted = true;
       jobSubmittedRemotely = true;
-      jobStatusPoller.shutdown();
-      try {
-        jobStatusPoller.join();
-      } catch (InterruptedException e) {
-        LOGGER.error("JobStatusPoller interrupted", e);
-        // Restore interrupted state...
+      poller.shutdown();
+      boolean interrupted = false;
+      while (poller.isAlive()) {
+        try {
+          poller.join();
+        } catch (InterruptedException e) {
+          interrupted = true;
+        }
+      }
+      if (interrupted) {
         Thread.currentThread().interrupt();
       }
     }
@@ -249,26 +262,12 @@ public class RemoteScheduler extends AbstractScheduler {
         LOGGER.error("StatusChange for an unkown job. {} != {}", this.job.getId(), job.getId());
         return;
       }
-      if (!jobExecuted) {
-        if (after == Status.FINISHED || after == Status.ABORT
-                || after == Status.ERROR) {
-          // it can be status of last run.
-          // so not updating the remoteStatus
-          return;
-        } else if (after == Status.RUNNING) {
-          jobSubmittedRemotely = true;
-          this.job.setStatus(Status.RUNNING);
-        }
-      } else {
+      if (after == Status.RUNNING) {
         jobSubmittedRemotely = true;
-      }
-
-      // only set status when the status fetched from JobStatusPoller is RUNNING,
-      // the status of job itself is still in PENDING.
-      // Because the status from JobStatusPoller may happen after the job is finished.
-      synchronized (this.job) {
-        if (after == Status.RUNNING && this.job.getStatus() == Status.PENDING) {
-          this.job.setStatus(Status.RUNNING);
+        synchronized (this.job) {
+          if (!jobExecuted && this.job.getStatus() == Status.PENDING) {
+            this.job.setStatus(Status.RUNNING);
+          }
         }
       }
     }

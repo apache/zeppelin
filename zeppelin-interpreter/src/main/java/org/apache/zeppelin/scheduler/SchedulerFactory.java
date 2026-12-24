@@ -68,13 +68,14 @@ public class SchedulerFactory {
 
   public void destroy() {
     LOGGER.info("Destroy all executors");
+    Map<String, Scheduler> stopping;
     synchronized (schedulers) {
-      // stop all child thread of schedulers
-      for (Entry<String, Scheduler> scheduler : schedulers.entrySet()) {
-        LOGGER.info("Stopping Scheduler {}", scheduler.getKey());
-        scheduler.getValue().stop();
-      }
+      stopping = new HashMap<>(schedulers);
       schedulers.clear();
+    }
+    for (Entry<String, Scheduler> scheduler : stopping.entrySet()) {
+      LOGGER.info("Stopping Scheduler {}", scheduler.getKey());
+      scheduler.getValue().stop();
     }
     ExecutorUtil.softShutdown("SchedulerFactoryExecutor", executor, 60, TimeUnit.SECONDS);
   }
@@ -112,12 +113,13 @@ public class SchedulerFactory {
   }
 
   public void removeScheduler(String name) {
+    Scheduler scheduler;
     synchronized (schedulers) {
+      scheduler = schedulers.remove(name);
+    }
+    if (scheduler != null) {
       LOGGER.info("Remove scheduler: {}", name);
-      Scheduler s = schedulers.remove(name);
-      if (s != null) {
-        s.stop();
-      }
+      scheduler.stop();
     }
   }
 

@@ -1770,11 +1770,15 @@ public class NotebookServer implements AngularObjectRegistryListener,
   }
 
   private void sendRunFailureStatus(NotebookSocket conn, Message request) throws IOException {
+    sendRunStatus(conn, request, Status.ERROR);
+  }
+
+  private void sendRunStatus(NotebookSocket conn, Message request, Status status) throws IOException {
     conn.send(serializeMessage(new Message(OP.PARAGRAPH_STATUS)
         .withMsgId(request.msgId)
         .put("noteId", request.get("noteId"))
         .put("id", request.get("id"))
-        .put("status", "ERROR")));
+        .put("status", status.name())));
   }
 
   private void runParagraph(NotebookSocket conn,
@@ -1786,38 +1790,50 @@ public class NotebookServer implements AngularObjectRegistryListener,
     String title = (String) fromMessage.get("title");
     Map<String, Object> params = (Map<String, Object>) fromMessage.get("params");
     Map<String, Object> config = (Map<String, Object>) fromMessage.get("config");
-    boolean accepted = getNotebook().processNote(noteId,
+    Paragraph.Run run = getNotebook().processNote(noteId,
       note -> {
         if (note == null) {
           throw new NoteNotFoundException(noteId);
         }
-        return getNotebookService().runParagraph(note, paragraphId, title, text, params, config, null,
-          false, false, context,
-          new WebSocketServiceCallback<Paragraph>(conn) {
-            @Override
-            public void onSuccess(Paragraph p, ServiceContext context)
-                throws IOException {
-              super.onSuccess(p, context);
-              if (p.getNote().isPersonalizedMode()) {
-                Paragraph p2 = p.getNote().clearPersonalizedParagraphOutput(paragraphId,
-                    context.getAutheInfo().getUser());
-                connectionManager.unicastParagraph(p.getNote(), p2, context.getAutheInfo().getUser(), fromMessage.msgId);
-              }
-
-              // if it's the last paragraph and not empty, let's add a new one
-              boolean isTheLastParagraph = p.getNote().isLastParagraph(paragraphId);
-              if (!(StringUtils.isEmpty(p.getText()) ||
-                StringUtils.isEmpty(p.getScriptText())) &&
-                  isTheLastParagraph &&
-                  authorizationService.isWriter(noteId, context.getUserAndRoles())) {
-                Paragraph newPara = p.getNote().addNewParagraph(p.getAuthenticationInfo());
-                broadcastNewParagraph(p.getNote(), newPara, fromMessage.msgId);
+        Paragraph.Run submitted = getNotebookService().runParagraph(note, paragraphId, title,
+            text, params, config, null, false, context, new WebSocketServiceCallback<>(conn));
+        if (submitted != null) {
+          submitted.onStart(status -> {
+            if (status != Status.PENDING) {
+              return;
+            }
+            Paragraph p = note.getParagraph(paragraphId);
+            if (p == null || note.isRemoved()) {
+              return;
+            }
+            if (note.isPersonalizedMode()) {
+              String user = context.getAutheInfo().getUser();
+              Paragraph personal = p.getUserParagraphMap().get(user);
+              if (personal != null) {
+                connectionManager.unicastParagraph(note, personal, user, fromMessage.msgId);
               }
             }
+            if (submitted.hasScript() && note.isLastParagraph(paragraphId)
+                && authorizationService.isWriter(noteId, context.getUserAndRoles())) {
+              Paragraph newPara = note.addNewParagraph(context.getAutheInfo());
+              broadcastNewParagraph(note, newPara, fromMessage.msgId);
+            }
           });
+        }
+        return submitted;
       });
-    if (!accepted) {
+    if (run == null) {
       sendRunFailureStatus(conn, fromMessage);
+    } else {
+      run.onStart(status -> {
+        if (status == Status.ERROR || status == Status.ABORT) {
+          try {
+            sendRunStatus(conn, fromMessage, status);
+          } catch (IOException e) {
+            LOGGER.debug("Cannot notify originating socket of paragraph run {}", paragraphId, e);
+          }
+        }
+      });
     }
   }
 
@@ -2248,7 +2264,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
                   LOGGER.warn("Note {} doesn't existed.", noteId);
                   return null;
                 } else {
-                  getNotebook().saveNote(p.getNote(), p.getAuthenticationInfo());
+                  getNotebook().saveNote(p.getNote(), p.getRunAuthenticationInfo());
                 }
                 return null;
               });
