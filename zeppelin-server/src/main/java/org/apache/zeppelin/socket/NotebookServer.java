@@ -1795,6 +1795,9 @@ public class NotebookServer implements AngularObjectRegistryListener,
         if (note == null) {
           throw new NoteNotFoundException(noteId);
         }
+        Paragraph requested = note.getParagraph(paragraphId);
+        // A later replayed Delete must not make this Run eligible to append a paragraph.
+        boolean wasLast = requested != null && note.isLastParagraph(paragraphId);
         Paragraph.Run submitted = getNotebookService().runParagraph(note, paragraphId, title,
             text, params, config, null, false, context, new WebSocketServiceCallback<>(conn));
         if (submitted != null) {
@@ -1813,7 +1816,8 @@ public class NotebookServer implements AngularObjectRegistryListener,
                 connectionManager.unicastParagraph(note, personal, user, fromMessage.msgId);
               }
             }
-            if (submitted.hasScript() && note.isLastParagraph(paragraphId)
+            if (wasLast && p == requested && submitted.hasScript()
+                && note.isLastParagraph(paragraphId)
                 && authorizationService.isWriter(noteId, context.getUserAndRoles())) {
               Paragraph newPara = note.addNewParagraph(context.getAutheInfo());
               broadcastNewParagraph(note, newPara, fromMessage.msgId);

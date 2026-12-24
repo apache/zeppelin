@@ -89,6 +89,7 @@ class NotebookServerReconnectTest {
     server.setNotebook(() -> notebook);
     server.setNotebookService(() -> service);
     server.setConnectionManager(connections);
+    server.setAuthorizationService(permissions);
   }
 
   private TestScheduler stubInterpreter() throws Exception {
@@ -129,27 +130,43 @@ class NotebookServerReconnectTest {
     }
   }
 
-  @Test
-  void runsOnceAndRemovesOnlyTheRequestedParagraphBeforeGetNote() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void replayedRunAppendsOnlyIfTheParagraphWasLastWhenRequested(boolean deleteFirst)
+      throws Exception {
     when(permissions.isRunner(eq("n"), anySet())).thenReturn(true);
     when(permissions.isWriter(eq("n"), anySet())).thenReturn(true);
-    stubInterpreter();
+    TestScheduler scheduler = stubInterpreter();
     Paragraph run = spy(new Paragraph("run", note, null));
     note.getParagraphs().add(run);
     note.getParagraphs().add(new Paragraph("remove", note, null));
 
-    server.onMessage(socket, new Message(OP.RUN_PARAGRAPH).put("noteId", "n")
-        .put("id", "run").put("paragraph", "%md hello").toJson());
-    server.onMessage(socket, new Message(OP.PARAGRAPH_REMOVE).put("noteId", "n")
-        .put("id", "remove").toJson());
+    String runRequest = new Message(OP.RUN_PARAGRAPH).withMsgId("run-request")
+        .put("noteId", "n").put("id", "run").put("paragraph", "%md hello").toJson();
+    String deleteRequest = new Message(OP.PARAGRAPH_REMOVE).put("noteId", "n")
+        .put("id", "remove").toJson();
+    server.onMessage(socket, deleteFirst ? deleteRequest : runRequest);
+    server.onMessage(socket, deleteFirst ? runRequest : deleteRequest);
 
-    verify(run).setText("%md hello");
     verify(run).submit(eq(null), eq("%md hello"), any());
     assertEquals(List.of(run), note.getParagraphs());
-    ArgumentCaptor<Message> event = ArgumentCaptor.forClass(Message.class);
-    verify(connections).broadcast(eq("n"), event.capture());
-    assertEquals(OP.PARAGRAPH_REMOVED, event.getValue().op);
-    assertEquals("remove", event.getValue().get("id"));
+    assertEquals(Job.Status.PENDING, run.getStatus());
+    scheduler.runNext();
+    assertEquals(Job.Status.FINISHED, run.getStatus());
+
+    ArgumentCaptor<Message> events = ArgumentCaptor.forClass(Message.class);
+    verify(connections, times(deleteFirst ? 2 : 1)).broadcast(eq("n"), events.capture());
+    assertEquals(OP.PARAGRAPH_REMOVED, events.getAllValues().get(0).op);
+    assertEquals("remove", events.getAllValues().get(0).get("id"));
+    if (deleteFirst) {
+      assertEquals(2, note.getParagraphCount());
+      Message added = events.getAllValues().get(1);
+      assertEquals(OP.PARAGRAPH_ADDED, added.op);
+      assertEquals("run-request", added.msgId);
+      assertEquals(note.getParagraph(1), added.get("paragraph"));
+    } else {
+      assertEquals(List.of(run), note.getParagraphs());
+    }
   }
 
   @Test
