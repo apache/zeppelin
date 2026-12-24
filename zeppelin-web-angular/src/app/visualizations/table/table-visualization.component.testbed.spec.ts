@@ -18,12 +18,17 @@ import { NzDropDownModule } from 'ng-zorro-antd/dropdown';
 import { NzTableModule } from 'ng-zorro-antd/table';
 import { describe, expect, it } from 'vitest';
 
-import { VISUALIZATION } from '@zeppelin/visualization';
+import { DatasetType } from '@zeppelin/sdk';
+import { TableData, VISUALIZATION } from '@zeppelin/visualization';
 
 import { TableVisualizationComponent } from './table-visualization.component';
 import template from './table-visualization.component.html?raw';
 
-const mountTable = async () => {
+const mountTable = async (transformed?: {
+  columns: string[];
+  columnKeys?: string[];
+  rows: Record<string, unknown>[];
+}) => {
   const rows = [
     { city: 'City1', sales: '1' },
     { city: 'City2', sales: '2' },
@@ -34,7 +39,7 @@ const mountTable = async () => {
     imports: [FormsModule, NzDropDownModule, NzTableModule],
     providers: [
       provideZoneChangeDetection(),
-      { provide: VISUALIZATION, useValue: { transformed: { columns: ['city', 'sales'], rows } } }
+      { provide: VISUALIZATION, useValue: { transformed: transformed ?? { columns: ['city', 'sales'], rows } } }
     ],
     schemas: [NO_ERRORS_SCHEMA]
   })
@@ -75,5 +80,38 @@ describe('TableVisualizationComponent header clicks (TestBed)', () => {
 
     expect(fixture.componentInstance.getColOptionOrThrow('city').sort).toBe('asc');
     expect(fixture.componentInstance.rows.map(row => row.city)).toEqual(['City1', 'City10', 'City2']);
+  });
+
+  it('renders and operates on duplicate column names independently', async () => {
+    const tableData = new TableData();
+    tableData.loadParagraphResult({ type: DatasetType.TABLE, data: 'a\ta\n1\t20\n2\t10' });
+    const { fixture } = await mountTable(tableData);
+    const component = fixture.componentInstance;
+    const element = fixture.nativeElement as HTMLElement;
+
+    const headers = Array.from(element.querySelectorAll('thead th')).map(th => th.textContent?.trim());
+    const cells = () =>
+      Array.from(element.querySelectorAll('tbody tr.ant-table-row td')).map(td => td.textContent?.trim());
+
+    expect(headers).toEqual(['a', 'a']);
+    expect(cells()).toEqual(['1', '20', '2', '10']);
+
+    // Sort only the second duplicate column ascending
+    const headerEls = element.querySelectorAll<HTMLElement>('thead th');
+    headerEls[1].click();
+    fixture.detectChanges();
+    expect(cells()).toEqual(['2', '10', '1', '20']);
+
+    // Filter only the first duplicate column
+    component.onTermChange(component.columnDefs[0].key, '1');
+    component.onSearch();
+    fixture.detectChanges();
+    expect(cells()).toEqual(['1', '20']);
+
+    // Aggregate each duplicate column independently
+    component.onChangeAggregation('sum', component.columnDefs[0].key);
+    component.onChangeAggregation('max', component.columnDefs[1].key);
+    expect(component.getColOptionOrThrow(component.columnDefs[0].key).aggregationValue).toBe(3);
+    expect(component.getColOptionOrThrow(component.columnDefs[1].key).aggregationValue).toBe('20');
   });
 });

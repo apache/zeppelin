@@ -15,7 +15,7 @@ import { GraphConfig } from '@zeppelin/sdk';
 import { DataSet } from '@antv/data-set';
 import { get } from 'lodash';
 
-import { TableData } from './table-data';
+import { getTableColumnKeys, resolveTableColumnKey, TableData } from './table-data';
 import { Transformation } from './transformation';
 
 /**
@@ -94,7 +94,7 @@ export class PivotTransformation extends Transformation {
     this.removeUnknown(config.values, tableData);
     this.removeUnknown(config.groups, tableData);
     if (config.keys.length === 0 && config.groups.length === 0 && config.values.length === 0) {
-      if (config.keys.length === 0 && tableData.columns[0]) {
+      if (config.keys.length === 0 && tableData.columns.length > 0) {
         config.keys = [
           {
             name: tableData.columns[0],
@@ -104,7 +104,7 @@ export class PivotTransformation extends Transformation {
         ];
       }
 
-      if (config.values.length === 0 && tableData.columns[1]) {
+      if (config.values.length === 0 && tableData.columns.length > 1) {
         config.values = [
           {
             name: tableData.columns[1],
@@ -123,37 +123,64 @@ export class PivotTransformation extends Transformation {
     const ds = new DataSet();
     let dv = ds.createView().source(tableData.rows);
 
-    let firstKey = '';
-    if (config.keys && config.keys[0]) {
-      firstKey = config.keys[0].name;
-    }
     let keys: string[];
     let groups: string[];
+    let valueFields: string[];
     let values: string[];
     let aggregates: string[];
+    let scatterYLabel: string | undefined;
+    const aggregationLabels = new Map<string, string>();
+    const usedAggregationLabels = new Set<string>();
 
     // set values from config
     if (config.mode !== 'scatterChart') {
-      keys = config.keys.map(e => e.name);
-      groups = config.groups.map(e => e.name);
-      values = config.values.map(v => `${v.name}(${v.aggr})`);
+      keys = config.keys.map(e => resolveTableColumnKey(tableData, e));
+      groups = config.groups.map(e => resolveTableColumnKey(tableData, e));
+      valueFields = config.values.map(v => resolveTableColumnKey(tableData, v));
+      const usedFields = new Set(getTableColumnKeys(tableData));
+      values = config.values.map((v, index) => {
+        let key = JSON.stringify([valueFields[index], v.aggr]);
+        while (usedFields.has(key)) {
+          key = `_${key}`;
+        }
+        usedFields.add(key);
+        const baseLabel = `${v.name}(${v.aggr})`;
+        let label = baseLabel;
+        let suffix = 2;
+        // G2 matches legend items by __key__, so same-named value columns need distinct labels.
+        while (usedAggregationLabels.has(label)) {
+          label = `${baseLabel} (${suffix++})`;
+        }
+        usedAggregationLabels.add(label);
+        aggregationLabels.set(key, label);
+        return key;
+      });
       aggregates = config.values.map(v => (v.aggr === 'avg' ? 'mean' : v.aggr));
     } else {
-      const xAxis = get(config.setting, 'scatterChart.xAxis.name', tableData.columns[0]);
-      const yAxis = get(config.setting, 'scatterChart.yAxis.name', tableData.columns[1]);
-      const group = get(config.setting, 'scatterChart.group.name');
-      keys = xAxis ? [xAxis] : [];
-      values = yAxis ? [yAxis] : [];
-      groups = group ? [group] : [];
+      const columnKeys = getTableColumnKeys(tableData);
+      const xAxisItem = get(config.setting, 'scatterChart.xAxis');
+      const yAxisItem = get(config.setting, 'scatterChart.yAxis');
+      const groupItem = get(config.setting, 'scatterChart.group');
+      const xAxis = xAxisItem ? resolveTableColumnKey(tableData, xAxisItem) : columnKeys[0];
+      const yAxis = yAxisItem ? resolveTableColumnKey(tableData, yAxisItem) : columnKeys[1];
+      const group = groupItem ? resolveTableColumnKey(tableData, groupItem) : undefined;
+      scatterYLabel = yAxisItem ? yAxisItem.name : tableData.columns[1];
+      keys = xAxis !== undefined ? [xAxis] : [];
+      valueFields = yAxis !== undefined ? [yAxis] : [];
+      values = valueFields;
+      groups = group !== undefined ? [group] : [];
       aggregates = [];
     }
 
+    const firstKey = keys[0] ?? '';
+
     // keys and groups are categories: parseFloat would merge '2019-01' and '2019-02' into 2019.
     // Scatter mode takes its axes from the setting, so it keeps coercing everything but config.keys.
-    const categoryColumns = config.mode !== 'scatterChart' ? [...keys, ...groups] : config.keys.map(e => e.name);
+    const categoryColumns =
+      config.mode !== 'scatterChart' ? [...keys, ...groups] : config.keys.map(e => resolveTableColumnKey(tableData, e));
     // Helper columns get names that no column of the result uses.
-    const unusedName = (name: string): string =>
-      tableData.columns.indexOf(name) === -1 ? name : unusedName(`_${name}`);
+    const columnKeys = getTableColumnKeys(tableData);
+    const unusedName = (name: string): string => (columnKeys.indexOf(name) === -1 ? name : unusedName(`_${name}`));
     // a category column that is also a value is aggregated from a numeric copy
     const numericCopy = (name: string) => unusedName(`__number__${name}`);
     // AntV keys a group by joining its group-by values with '-', so ('1-2', '3') and ('1', '2-3') would
@@ -171,7 +198,7 @@ export class PivotTransformation extends Transformation {
           const coerced = Number.isFinite(numberValue) ? numberValue : row[k];
           if (categoryColumns.indexOf(k) === -1) {
             row[k] = coerced;
-          } else if (config.values.some(v => v.name === k)) {
+          } else if (valueFields.indexOf(k) !== -1) {
             row[numericCopy(k)] = coerced;
           }
         });
@@ -186,7 +213,7 @@ export class PivotTransformation extends Transformation {
       // aggregate values
       dv.transform({
         type: 'aggregate',
-        fields: config.values.map(v => (categoryColumns.indexOf(v.name) === -1 ? v.name : numericCopy(v.name))),
+        fields: valueFields.map(field => (categoryColumns.indexOf(field) === -1 ? field : numericCopy(field))),
         operations: aggregates,
         as: values,
         groupBy: [keyTuple, groupTuple, ...keys, ...groups]
@@ -222,17 +249,15 @@ export class PivotTransformation extends Transformation {
        * ]
        * ```
        */
-      config.values
-        .map(v => `${v.name}(${v.aggr})`)
-        .forEach(field => {
-          dv.transform({
-            field,
-            type: 'impute',
-            groupBy: [keyTuple, ...keys],
-            method: 'value',
-            value: config.mode === 'stackedAreaChart' ? 0 : null
-          });
+      values.forEach(field => {
+        dv.transform({
+          field,
+          type: 'impute',
+          groupBy: [keyTuple, ...keys],
+          method: 'value',
+          value: config.mode === 'stackedAreaChart' ? 0 : null
         });
+      });
     }
 
     dv.transform({
@@ -251,7 +276,14 @@ export class PivotTransformation extends Transformation {
     Object.keys(dv.rows).forEach(groupKey => {
       // @ts-ignore: TODO - Should write type declaration file.
       dv.rows[groupKey].forEach(row => {
-        const name = config.mode !== 'pieChart' ? row.__key__ : keys.map(k => row[k]).join('.');
+        let name: string;
+        if (config.mode === 'pieChart') {
+          name = keys.map(k => row[k]).join('.');
+        } else if (config.mode === 'scatterChart') {
+          name = scatterYLabel ?? row.__key__;
+        } else {
+          name = aggregationLabels.get(row.__key__) ?? row.__key__;
+        }
         groupsData.push({
           ...row,
           __key__: JSON.stringify([name, ...groups.map(g => row[g])])
