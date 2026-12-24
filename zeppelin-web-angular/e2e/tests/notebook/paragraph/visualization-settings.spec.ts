@@ -31,10 +31,14 @@ const readSavedGraph = async (page: Page): Promise<unknown> => {
   return body.config?.results?.[0]?.graph;
 };
 
-const reloadChart = async (page: Page, mode: Locator, panel: Locator): Promise<void> => {
+const reloadChart = async (page: Page, mode: Locator): Promise<void> => {
   await page.reload();
   await waitForZeppelinReady(page);
   await expect(visualizationPage.modeRadio(mode)).toBeChecked({ timeout: 30000 });
+};
+
+const reloadChartAndOpenSettings = async (page: Page, mode: Locator, panel: Locator): Promise<void> => {
+  await reloadChart(page, mode);
   await panel.waitFor({ state: 'attached' });
   // JUSTIFIED: the mounted panel may already be open. Only toggle it when closed.
   if (await panel.isHidden()) {
@@ -149,7 +153,7 @@ test.describe('Pivot Settings', () => {
     });
 
     await test.step('Then the reloaded bar chart still counts sales', async () => {
-      await reloadChart(page, barChartMode, pivotSetting);
+      await reloadChartAndOpenSettings(page, barChartMode, pivotSetting);
       await expect(values).toHaveText(['sales COUNT']);
     });
   });
@@ -217,7 +221,7 @@ test.describe('Scatter Settings', () => {
     });
   }
 
-  test('replaces and saves the assigned Y-axis field', async ({ page }) => {
+  test('restores the open settings panel and the assigned Y-axis field after reload', async ({ page }) => {
     const { scatterChartMode, scatterSetting } = visualizationPage;
     const yAxis = visualizationPage.fields(scatterSetting, 'y-axis');
 
@@ -225,7 +229,7 @@ test.describe('Scatter Settings', () => {
       await visualizationPage.dragField(scatterSetting, 'cost', 'y-axis');
     });
 
-    await test.step('Then cost is visible and saved before closing the panel', async () => {
+    await test.step('Then cost is visible and the paragraph stores the open panel', async () => {
       await expect(yAxis).toHaveText(['cost']);
       await expect
         .poll(() => readSavedGraph(page))
@@ -236,16 +240,9 @@ test.describe('Scatter Settings', () => {
         });
     });
 
-    await test.step('When closing the panel before reloading', async () => {
-      // Reloading an open panel leaves it hidden and the first click closes it.
-      // TODO(ZEPPELIN-6799): Remove this workaround and verify the panel stays open after reload.
-      await visualizationPage.settingTrigger.click();
-      await expect(scatterSetting).toBeHidden();
-      await expect.poll(() => readSavedGraph(page)).toMatchObject({ optionOpen: false });
-    });
-
-    await test.step('Then the reloaded scatter chart still uses cost on the Y axis', async () => {
-      await reloadChart(page, scatterChartMode, scatterSetting);
+    await test.step('Then the reloaded scatter chart shows the open panel with cost on the Y axis', async () => {
+      await reloadChart(page, scatterChartMode);
+      await expect(scatterSetting).toBeVisible();
       await expect(yAxis).toHaveText(['cost']);
     });
   });
@@ -283,7 +280,7 @@ test.describe('X-Axis Settings', () => {
     });
 
     await test.step('Then the reloaded chart still rotates labels by 30 degrees', async () => {
-      await reloadChart(page, barChartMode, xAxisSetting);
+      await reloadChartAndOpenSettings(page, barChartMode, xAxisSetting);
       await expect(xAxisSetting.getByRole('radio', { name: 'Rotate', exact: true })).toBeChecked();
       await expect(degree).toHaveValue('30');
     });
@@ -307,7 +304,7 @@ test.describe('X-Axis Settings', () => {
     });
 
     await test.step('Then the reloaded chart still hides x-axis labels', async () => {
-      await reloadChart(page, barChartMode, xAxisSetting);
+      await reloadChartAndOpenSettings(page, barChartMode, xAxisSetting);
       await expect(xAxisSetting.getByRole('radio', { name: 'Hide', exact: true })).toBeChecked();
       await expect(degree).toBeHidden();
     });
