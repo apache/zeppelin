@@ -183,10 +183,42 @@ describe('ParagraphBase streaming boundaries', () => {
     component.ngOnDestroy();
   });
 
+  it.each(['ERROR', 'ABORT'] as const)('only applies %s to the latest pending run in the current note', outcome => {
+    const component = new TestParagraph(paragraph('A'));
+    const status = (msgId: string, state: ParagraphState, noteId = 'note') =>
+      component.onParagraphStatus({ op: OP.PARAGRAPH_STATUS, msgId, data: { noteId, id: 'A', status: state } });
+
+    status('first', 'PENDING');
+    status('second', 'PENDING');
+    status('first', outcome);
+    status('second', outcome, 'other');
+    expect(component.paragraph?.status).toBe('PENDING');
+
+    status('second', outcome);
+    expect(component.paragraph?.status).toBe(outcome);
+    component.ngOnDestroy();
+  });
+
+  it('keeps the current text when a reply targets a cloned paragraph in another note', () => {
+    const component = new TestParagraph({ ...paragraph('A', 'READY'), text: 'current note' });
+    component.paragraphData({
+      op: OP.PARAGRAPH,
+      data: { noteId: 'other', paragraph: { ...paragraph('A', 'READY'), text: 'other note' } }
+    });
+    expect(component.paragraph?.text).toBe('current note');
+
+    component.paragraphData({
+      op: OP.PARAGRAPH,
+      data: { noteId: 'note', paragraph: { ...paragraph('A', 'READY'), text: 'saved here' } }
+    });
+    expect(component.paragraph?.text).toBe('saved here');
+    component.ngOnDestroy();
+  });
+
   it('publishes the final result when terminal status arrives before its snapshot', () => {
     const component = new TestParagraph(paragraph('A'));
     beginOutput(component);
-    component.onParagraphStatus({ id: 'A', status: 'FINISHED' });
+    component.onParagraphStatus({ op: OP.PARAGRAPH_STATUS, data: { id: 'A', status: 'FINISHED' } });
     const finished = paragraph('A', 'FINISHED');
     delete finished.dateStarted;
     finished.results = { msg: [{ type: DatasetType.TEXT, data: 'first\nfinal\n' }] };

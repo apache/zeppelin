@@ -69,6 +69,7 @@ export abstract class ParagraphBase extends MessageListenersManager {
     { sequence: number; originalText?: string; checked: boolean; ownPatches: SentPatch[] }
   >();
   private paragraphSaveSequence = 0;
+  private pendingRunId?: string;
   // Recovery requests are tracked apart from saves: a save acknowledges text this client sent,
   // while a recovery answer carries text it has not seen and must not discard edits made since.
   private readonly pendingParagraphFetches = new Map<string, { ownPatches: SentPatch[] }>();
@@ -94,12 +95,17 @@ export abstract class ParagraphBase extends MessageListenersManager {
     }
   }
 
-  @MessageListener(OP.PARAGRAPH_STATUS)
-  onParagraphStatus(data: MessageReceiveDataTypeMap[OP.PARAGRAPH_STATUS]) {
-    if (data.id === this.paragraph?.id) {
-      this.paragraph.status = data.status;
-      this.cdr.markForCheck();
+  @MessageEnvelopeListener(OP.PARAGRAPH_STATUS)
+  onParagraphStatus({ data, msgId }: WebSocketMessage<MessageReceiveDataTypeMap, OP.PARAGRAPH_STATUS>) {
+    if (!data || data.id !== this.paragraph?.id || (data.noteId && data.noteId !== this.currentNoteId)) {
+      return;
     }
+    if ((data.status === 'ERROR' || data.status === 'ABORT') && msgId !== this.pendingRunId) {
+      return;
+    }
+    this.pendingRunId = data.status === 'PENDING' ? msgId : undefined;
+    this.paragraph.status = data.status;
+    this.cdr.markForCheck();
   }
 
   @MessageListener(OP.NOTE_RUNNING_STATUS)
@@ -157,8 +163,8 @@ export abstract class ParagraphBase extends MessageListenersManager {
     if (!oldPara || message.data === undefined) {
       return;
     }
-    const newPara = message.data.paragraph;
-    if (this.revisionView || newPara.id !== oldPara.id) {
+    const { paragraph: newPara, noteId } = message.data;
+    if (this.revisionView || newPara.id !== oldPara.id || (noteId !== undefined && noteId !== this.currentNoteId)) {
       return;
     }
     if (!newPara.results) {
@@ -536,7 +542,8 @@ export abstract class ParagraphBase extends MessageListenersManager {
       this.paragraph.title,
       paragraphText,
       this.paragraph.config,
-      this.paragraph.settings.params
+      this.paragraph.settings.params,
+      this.currentNoteId ?? undefined
     );
   }
 
@@ -544,7 +551,7 @@ export abstract class ParagraphBase extends MessageListenersManager {
     if (!this.paragraph) {
       throw new Error('paragraph is not defined');
     }
-    this.messageService.cancelParagraph(this.paragraph.id);
+    this.messageService.cancelParagraph(this.paragraph.id, this.currentNoteId ?? undefined);
   }
   protected setParagraphSnapshot(paragraph: ParagraphItem | undefined): void {
     this.paragraph = paragraph;

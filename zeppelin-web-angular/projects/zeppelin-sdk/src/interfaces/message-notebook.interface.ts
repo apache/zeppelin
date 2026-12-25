@@ -169,6 +169,7 @@ export interface ParagraphMoved {
 
 export interface UpdateParagraph {
   paragraph: ParagraphItem;
+  noteId?: string;
 }
 
 export interface SaveNoteFormsSend {

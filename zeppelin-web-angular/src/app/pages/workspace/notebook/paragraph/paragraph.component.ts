@@ -62,6 +62,7 @@ import {
 import { NzResizeEvent } from 'ng-zorro-antd/resizable';
 import { NotebookParagraphResultComponent } from '../../share/result/result.component';
 import { NotebookParagraphCodeEditorComponent } from './code-editor/code-editor.component';
+import { OfflineParagraphDraftService } from './offline-paragraph-draft.service';
 import { makeParagraphPatch } from './paragraph-patch';
 
 type Mode = 'edit' | 'command';
@@ -280,7 +281,7 @@ export class NotebookParagraphComponent
             // In the modal, clicking "Cancel" makes result undefined.
             // Clicking "OK" makes result defined and passes the condition below.
             if (result) {
-              this.messageService.paragraphRemove(this.paragraph.id);
+              this.messageService.paragraphRemove(this.paragraph.id, this.note.id);
               this.cdr.markForCheck();
             }
           });
@@ -407,6 +408,10 @@ export class NotebookParagraphComponent
   runParagraph(paragraphText?: string) {
     const text = paragraphText || this.paragraph.text;
     if (text && !this.isParagraphRunning) {
+      if (!this.messageService.canSendImmediately) {
+        // A queued run can be cancelled, so persist editor changes independently of it.
+        this.saveParagraph();
+      }
       this.runParagraphUsingBackendInterpreter(text);
       this.runParagraphAfter(text);
     }
@@ -519,11 +524,17 @@ export class NotebookParagraphComponent
       config,
       settings: { params }
     } = this.paragraph;
-    // in collaborative mode let the server reject this commit when our text is based on a
-    // paragraph state the server no longer holds
-    const baseChecksum = this.collaborativeMode ? textChecksum(this.originalText || '') : undefined;
+    const queued = !this.messageService.canSendImmediately;
+    // A queued commit can be stale even when the editor was not in collaborative mode.
+    const baseChecksum = queued || this.collaborativeMode ? textChecksum(this.originalText ?? '') : undefined;
     const msgId = this.messageService.commitParagraph(id, title, text, config, params, this.note.id, baseChecksum);
     this.trackParagraphSave(msgId, baseChecksum !== undefined);
+    if (queued && text !== undefined && text !== this.originalText) {
+      // The next queued commit follows this one, including commits from settings controls.
+      this.offlineDrafts.confirmQueuedSave(this.note, id, text);
+      this.originalText = text;
+      this.dirtyText = undefined;
+    }
     this.cdr.markForCheck();
   }
 
@@ -594,6 +605,7 @@ export class NotebookParagraphComponent
     private noteVarShareService: NoteVarShareService,
     private nzModalService: NzModalService,
     private shortcutService: ShortcutService,
+    private readonly offlineDrafts: OfflineParagraphDraftService,
     noteStatusService: NoteStatusService,
     cdr: ChangeDetectorRef,
     ngZService: NgZService

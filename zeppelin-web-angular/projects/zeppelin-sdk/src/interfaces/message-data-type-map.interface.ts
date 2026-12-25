@@ -94,6 +94,7 @@ import { OP } from './message-operator.interface';
 export type MessageDataTypeMap = MessageSendDataTypeMap | MessageReceiveDataTypeMap;
 
 export interface MessageReceiveDataTypeMap {
+  [OP.GET_PARAGRAPH]: { text?: string };
   [OP.ASSISTANT_EVENT]: AssistantEvent;
   [OP.COMPLETION_LIST]: CompletionReceived;
   [OP.NOTES_INFO]: NotesInfo;

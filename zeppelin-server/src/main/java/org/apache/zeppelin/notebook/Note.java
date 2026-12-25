@@ -104,7 +104,7 @@ public class Note implements JsonSerializable {
    * The fair behavior can therefore create a DeadLock.
    */
   private transient final ReentrantReadWriteLock lock = new ReentrantReadWriteLock(false);
-  private transient boolean removed = false;
+  private transient volatile boolean removed = false;
   private transient InterpreterFactory interpreterFactory;
   private transient InterpreterSettingManager interpreterSettingManager;
   private transient ParagraphJobListener paragraphJobListener;
@@ -504,7 +504,11 @@ public class Note implements JsonSerializable {
     interpreterSettingManager.removeResourcesBelongsToParagraph(getId(), paragraphId);
     for (Paragraph p : paragraphs) {
       if (p.getId().equals(paragraphId)) {
-        paragraphs.remove(p);
+        synchronized (p) {
+          p.removeFromNote();
+          p.snapshotUserParagraphs().forEach(Paragraph::removeFromNote);
+          paragraphs.remove(p);
+        }
         fireParagraphRemoveEvent(p);
         return p;
       }
@@ -725,6 +729,7 @@ public class Note implements JsonSerializable {
           }
         } catch (InterpreterNotFoundException e) {
           p.setInterpreterNotFound(e);
+          return;
         } finally {
           // reset params to the original value
           p.settings.setParams(originalParams);
@@ -784,13 +789,19 @@ public class Note implements JsonSerializable {
     return p.execute(interpreterGroupId, blocking);
   }
 
+  public Paragraph.Run submitRun(Paragraph paragraph, String interpreterGroupId,
+                                 String submittedText, AuthenticationInfo subject) {
+    paragraph.setListener(paragraphJobListener);
+    return paragraph.submit(interpreterGroupId, submittedText, subject);
+  }
+
   /**
    * Return true if there is a running or pending paragraph
    */
   public boolean haveRunningOrPendingParagraphs() {
     for (Paragraph p : paragraphs) {
-      Status status = p.getStatus();
-      if (status.isRunning() || status.isPending()) {
+      if (p.hasRunInProgress() || p.getStatus().isRunning() || p.getStatus().isPending()
+          || p.snapshotUserParagraphs().stream().anyMatch(Paragraph::hasRunInProgress)) {
         return true;
       }
     }
@@ -820,9 +831,8 @@ public class Note implements JsonSerializable {
    */
   public void abortAll() {
     for (Paragraph p : getParagraphs()) {
-      if (!p.isTerminated()) {
-        p.abort();
-      }
+      p.cancelRuns();
+      p.snapshotUserParagraphs().forEach(Paragraph::cancelRuns);
     }
   }
 
