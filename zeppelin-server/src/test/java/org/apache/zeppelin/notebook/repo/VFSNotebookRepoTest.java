@@ -157,6 +157,64 @@ class VFSNotebookRepoTest {
   }
 
   @Test
+  void testMoveFolderDoesNotOverwriteDestination() throws IOException {
+    Note sourceNote = new Note();
+    sourceNote.setPath("/source/source-note");
+    sourceNote.setNoteParser(noteParser);
+    notebookRepo.save(sourceNote, AuthenticationInfo.ANONYMOUS);
+
+    Note destinationNote = new Note();
+    destinationNote.setPath("/destination/source-note");
+    destinationNote.setNoteParser(noteParser);
+    notebookRepo.save(destinationNote, AuthenticationInfo.ANONYMOUS);
+
+    assertThrows(IOException.class,
+        () -> notebookRepo.move("/source", "/destination", AuthenticationInfo.ANONYMOUS));
+
+    assertEquals(2, notebookRepo.list(AuthenticationInfo.ANONYMOUS).size());
+    assertEquals(destinationNote, notebookRepo.get(destinationNote.getId(),
+        destinationNote.getPath(), AuthenticationInfo.ANONYMOUS));
+  }
+
+  @Test
+  void testMoveFolderMergesNonConflictingExistingDestination() throws IOException {
+    Note sourceNote = new Note();
+    sourceNote.setPath("/source/source-note");
+    sourceNote.setNoteParser(noteParser);
+    notebookRepo.save(sourceNote, AuthenticationInfo.ANONYMOUS);
+
+    Note destinationNote = new Note();
+    destinationNote.setPath("/destination/destination-note");
+    destinationNote.setNoteParser(noteParser);
+    notebookRepo.save(destinationNote, AuthenticationInfo.ANONYMOUS);
+
+    notebookRepo.move("/source", "/destination", AuthenticationInfo.ANONYMOUS);
+
+    Map<String, NoteInfo> noteInfos = notebookRepo.list(AuthenticationInfo.ANONYMOUS);
+    assertEquals(2, noteInfos.size());
+    assertEquals("/destination/source-note", noteInfos.get(sourceNote.getId()).getPath());
+    assertEquals(
+        "/destination/destination-note", noteInfos.get(destinationNote.getId()).getPath());
+  }
+
+  @Test
+  void testValidateFolderMoveCanonicalizesTrailingSlashes() throws IOException {
+    Note sourceNote = new Note();
+    sourceNote.setPath("/source/note");
+    sourceNote.setNoteParser(noteParser);
+    notebookRepo.save(sourceNote, AuthenticationInfo.ANONYMOUS);
+
+    notebookRepo.validateFolderMove("/source/", "/destination/");
+
+    Note collision = new Note();
+    collision.setPath("/destination/note");
+    collision.setNoteParser(noteParser);
+    notebookRepo.save(collision, AuthenticationInfo.ANONYMOUS);
+    assertThrows(IOException.class,
+        () -> notebookRepo.validateFolderMove("/source/", "/destination/"));
+  }
+
+  @Test
   void testUpdateSettings() throws IOException {
     List<NotebookRepoSettingsInfo> repoSettings = notebookRepo.getSettings(AuthenticationInfo.ANONYMOUS);
     assertEquals(1, repoSettings.size());

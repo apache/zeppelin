@@ -18,6 +18,11 @@
 package org.apache.zeppelin.notebook;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Date;
@@ -39,6 +44,7 @@ import java.util.stream.Collectors;
 
 import jakarta.inject.Inject;
 
+import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.conf.ZeppelinConfiguration.ConfVars;
@@ -53,8 +59,6 @@ import org.apache.zeppelin.interpreter.InterpreterNotFoundException;
 import org.apache.zeppelin.interpreter.InterpreterSetting;
 import org.apache.zeppelin.interpreter.InterpreterSettingManager;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
-import org.apache.zeppelin.notebook.NoteManager.Folder;
-import org.apache.zeppelin.notebook.NoteManager.NoteNode;
 import org.apache.zeppelin.notebook.repo.NotebookRepo;
 import org.apache.zeppelin.notebook.repo.NotebookRepoSync;
 import org.apache.zeppelin.notebook.repo.NotebookRepoWithVersionControl;
@@ -320,9 +324,14 @@ public class Notebook {
             new Note(notePath, defaultInterpreterGroup, replFactory, interpreterSettingManager,
                     paragraphJobListener, credentials, noteEventListeners, zConf,
                     notebookRepo.getNoteParser());
-    noteManager.addNote(note, subject);
-    // init noteMeta
+    // Initialize ACLs before the note is visible to a folder operation.
     authorizationService.createNoteAuth(note.getId(), subject);
+    try {
+      noteManager.addNote(note, subject);
+    } catch (IOException e) {
+      authorizationService.removeNoteAuth(note.getId());
+      throw e;
+    }
     authorizationService.saveNoteAuth();
     if (save) {
       noteManager.saveNote(note, subject);
@@ -499,17 +508,21 @@ public class Notebook {
       if (note == null) {
         return noteProcessor.process(note);
       }
-      note.setInterpreterFactory(replFactory);
-      note.setInterpreterSettingManager(interpreterSettingManager);
-      note.setParagraphJobListener(paragraphJobListener);
-      note.setNoteEventListeners(noteEventListeners);
-      note.setCredentials(credentials);
-      for (final Paragraph p : note.getParagraphs()) {
-        p.setNote(note);
-      }
+      initializeNote(note);
       return noteProcessor.process(note);
     });
 
+  }
+
+  private void initializeNote(Note note) {
+    note.setInterpreterFactory(replFactory);
+    note.setInterpreterSettingManager(interpreterSettingManager);
+    note.setParagraphJobListener(paragraphJobListener);
+    note.setNoteEventListeners(noteEventListeners);
+    note.setCredentials(credentials);
+    for (final Paragraph p : note.getParagraphs()) {
+      p.setNote(note);
+    }
   }
 
   public String getNoteIdByPath(String notePath) throws IOException {
@@ -558,52 +571,173 @@ public class Notebook {
   }
 
   public void moveFolder(String folderPath, String newFolderPath, AuthenticationInfo subject) throws IOException {
+    moveFolder(folderPath, newFolderPath, subject, -1);
+  }
+
+  public void moveFolder(String folderPath, String newFolderPath, AuthenticationInfo subject,
+                         long expectedMetadataVersion) throws IOException {
     LOGGER.info("Move folder from {} to {}", folderPath, newFolderPath);
-    noteManager.moveFolder(folderPath, newFolderPath, subject);
+    noteManager.moveFolder(folderPath, newFolderPath, subject, expectedMetadataVersion);
   }
 
   public void removeFolder(String folderPath, AuthenticationInfo subject) throws IOException {
+    removeFolder(folderPath, subject, -1);
+  }
+
+  public void removeFolder(String folderPath, AuthenticationInfo subject,
+                           long expectedMetadataVersion) throws IOException {
     LOGGER.info("Remove folder {}", folderPath);
-    // Notes must be loaded and their remove listeners fired before the folder (and its
-    // underlying repo storage) is deleted, otherwise the note content is no longer
-    // available to run the same per-note cleanup as removeNote(String, AuthenticationInfo).
-    List<NoteInfo> noteInfos = noteManager.getNoteInfoRecursively(folderPath);
-    for (NoteInfo noteInfo : noteInfos) {
-      processNote(noteInfo.getId(),
-        note -> {
-          if (note != null) {
-            note.setRemoved(true);
-            authorizationService.removeNoteAuth(note.getId());
-            fireNoteRemoveEvent(note, subject);
-            if (zConf.isEventBusEnabled()) {
-              eventBus.post(new NoteRemovedEvent(note, subject));
-            }
-          }
-          return null;
-        });
+    try (NoteManager.FolderRemovalPreparation preparation =
+             noteManager.beginFolderRemoval(folderPath, expectedMetadataVersion);
+         FolderRemovalSnapshot snapshot = new FolderRemovalSnapshot()) {
+      for (NoteInfo noteInfo : preparation.getNoteInfos()) {
+        Note note = preparation.getCachedNote(noteInfo.getId());
+        if (note == null) {
+          note = noteManager.loadNoteForRemoval(noteInfo);
+        }
+        initializeNote(note);
+        note.getLock().readLock().lock();
+        try {
+          snapshot.capture(note);
+        } finally {
+          note.getLock().readLock().unlock();
+        }
+      }
+      List<NoteInfo> removedNotes = noteManager.removePreparedFolder(
+          preparation, subject, expectedMetadataVersion);
+      for (NoteInfo noteInfo : removedNotes) {
+        completeFolderNoteRemoval(
+            noteInfo, preparation.takeCachedNote(noteInfo.getId()), snapshot, subject);
+      }
     }
-    noteManager.removeFolder(folderPath, subject);
+  }
+
+  private void completeFolderNoteRemoval(
+      NoteInfo noteInfo,
+      Note originalCachedNote,
+      FolderRemovalSnapshot snapshot,
+      AuthenticationInfo subject) {
+    Note note = originalCachedNote;
+    if (note == null) {
+      try {
+        note = snapshot.load(noteInfo);
+      } catch (IOException e) {
+        LOGGER.error("Unable to load removed note {} for cleanup", noteInfo.getId(), e);
+      }
+    }
+    if (note != null) {
+      initializeNote(note);
+      note.setRemoved(true);
+      try {
+        fireNoteRemoveEvent(note, subject);
+      } catch (RuntimeException e) {
+        LOGGER.error("Unable to notify listeners after removing note {}", noteInfo.getId(), e);
+      }
+      if (zConf.isEventBusEnabled()) {
+        try {
+          eventBus.post(new NoteRemovedEvent(note, subject));
+        } catch (RuntimeException e) {
+          LOGGER.error("Unable to publish removal of note {}", noteInfo.getId(), e);
+        }
+      }
+    }
+    authorizationService.removeNoteAuth(noteInfo.getId());
+  }
+
+  private final class FolderRemovalSnapshot implements AutoCloseable {
+    private final Path directory;
+    private final Map<String, Path> noteFiles = new HashMap<>();
+    private int nextFile;
+
+    private FolderRemovalSnapshot() throws IOException {
+      this.directory = createPrivateTempDirectory();
+    }
+
+    private void capture(Note note) throws IOException {
+      Path file = directory.resolve(String.format("note-%08d.json", nextFile++));
+      createPrivateFile(file);
+      Files.write(
+          file,
+          note.toJson().getBytes(StandardCharsets.UTF_8),
+          StandardOpenOption.WRITE,
+          StandardOpenOption.TRUNCATE_EXISTING);
+      noteFiles.put(note.getId(), file);
+    }
+
+    private Note load(NoteInfo noteInfo) throws IOException {
+      Path file = noteFiles.get(noteInfo.getId());
+      if (file == null) {
+        throw new IOException("Missing removal snapshot for note " + noteInfo.getId());
+      }
+      String json = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+      Note note = new GsonNoteParser(zConf).fromJson(noteInfo.getId(), json);
+      note.setPath(noteInfo.getPath());
+      return note;
+    }
+
+    @Override
+    public void close() {
+      if (!FileUtils.deleteQuietly(directory.toFile())) {
+        LOGGER.warn("Unable to delete folder-removal snapshot {}", directory);
+      }
+    }
+  }
+
+  private static Path createPrivateTempDirectory() throws IOException {
+    try {
+      return Files.createTempDirectory(
+          "zeppelin-folder-removal-",
+          PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+    } catch (UnsupportedOperationException e) {
+      Path directory = Files.createTempDirectory("zeppelin-folder-removal-");
+      restrictToOwner(directory, true);
+      return directory;
+    }
+  }
+
+  private static void createPrivateFile(Path file) throws IOException {
+    try {
+      Files.createFile(
+          file,
+          PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+    } catch (UnsupportedOperationException e) {
+      Files.createFile(file);
+      restrictToOwner(file, false);
+    }
+  }
+
+  private static void restrictToOwner(Path path, boolean directory) throws IOException {
+    java.io.File file = path.toFile();
+    boolean restricted = file.setReadable(false, false)
+        && file.setWritable(false, false)
+        && file.setExecutable(false, false)
+        && file.setReadable(true, true)
+        && file.setWritable(true, true);
+    if (directory) {
+      restricted = restricted && file.setExecutable(true, true);
+    }
+    if (!restricted) {
+      throw new IOException("Unable to restrict temporary removal snapshot permissions");
+    }
   }
 
   public void emptyTrash(AuthenticationInfo subject) throws IOException {
+    emptyTrash(subject, -1);
+  }
+
+  public void emptyTrash(AuthenticationInfo subject, long expectedMetadataVersion)
+      throws IOException {
     LOGGER.info("Empty Trash");
-    removeFolder("/" + NoteManager.TRASH_FOLDER, subject);
+    removeFolder("/" + NoteManager.TRASH_FOLDER, subject, expectedMetadataVersion);
   }
 
   public void restoreAll(AuthenticationInfo subject) throws IOException {
-    NoteManager.Folder trash = noteManager.getTrashFolder();
-    // restore notes under trash folder
-    // If the value changes in the loop, a concurrent modification exception is thrown.
-    // Collector implementation of collect methods to maintain immutability.
-    List<NoteNode> notes = trash.getNotes().values().stream().collect(Collectors.toList());
-    for (NoteManager.NoteNode noteNode : notes) {
-      moveNote(noteNode.getNoteId(), noteNode.getNotePath().replace("/~Trash", ""), subject);
-    }
-    // restore folders under trash folder
-    List<Folder> folders = trash.getFolders().values().stream().collect(Collectors.toList());
-    for (NoteManager.Folder folder : folders) {
-      moveFolder(folder.getPath(), folder.getPath().replace("/~Trash", ""), subject);
-    }
+    restoreAll(subject, -1);
+  }
+
+  public void restoreAll(AuthenticationInfo subject, long expectedMetadataVersion)
+      throws IOException {
+    noteManager.restoreAllFromTrash(subject, expectedMetadataVersion);
   }
 
   public Revision checkpointNote(String noteId, String notePath, String checkpointMessage,

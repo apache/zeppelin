@@ -29,6 +29,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.vfs2.FileObject;
@@ -40,6 +41,7 @@ import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.conf.ZeppelinConfiguration.ConfVars;
 import org.apache.zeppelin.notebook.Note;
 import org.apache.zeppelin.notebook.NoteInfo;
+import org.apache.zeppelin.notebook.NoteManager;
 import org.apache.zeppelin.notebook.NoteParser;
 import org.apache.zeppelin.notebook.exception.CorruptedNoteException;
 import org.apache.zeppelin.user.AuthenticationInfo;
@@ -95,7 +97,7 @@ public class VFSNotebookRepo extends AbstractNotebookRepo {
     // Must to create rootNotebookFileObject each time when call method list, otherwise we can not
     // get the updated data under this folder.
     this.rootNotebookFileObject = fsManager.resolveFile(rootNotebookFileObject.getName().getURI());
-    return listFolder(rootNotebookFileObject);
+    return listFolder(rootNotebookFileObject, false);
   }
 
   /**
@@ -110,17 +112,18 @@ public class VFSNotebookRepo extends AbstractNotebookRepo {
     return rootUri;
   }
 
-  private Map<String, NoteInfo> listFolder(FileObject fileObject) throws IOException {
+  private Map<String, NoteInfo> listFolder(FileObject fileObject, boolean includeHidden)
+      throws IOException {
     Map<String, NoteInfo> noteInfos = new HashMap<>();
 
-    if (fileObject.getName().getBaseName().startsWith(".")) {
+    if (!includeHidden && fileObject.getName().getBaseName().startsWith(".")) {
       LOGGER.warn("Skip hidden item: {}", fileObject.getName());
       return noteInfos;
     }
 
     if (fileObject.isFolder()) {
       for (FileObject child : fileObject.getChildren()) {
-        noteInfos.putAll(listFolder(child));
+        noteInfos.putAll(listFolder(child, includeHidden));
       }
     } else {
       // getPath() drops the drive on Windows, so use getURI().
@@ -192,6 +195,11 @@ public class VFSNotebookRepo extends AbstractNotebookRepo {
                    String newNotePath,
                    AuthenticationInfo subject) throws IOException {
     LOGGER.info("Move note {} from {} to {}", noteId, notePath, newNotePath);
+    moveNoteFile(noteId, notePath, newNotePath);
+  }
+
+  private void moveNoteFile(String noteId, String notePath, String newNotePath)
+      throws IOException {
     FileObject fileObject = rootNotebookFileObject.resolveFile(
         buildNoteFileName(noteId, notePath), NameScope.DESCENDENT);
     FileObject destFileObject = rootNotebookFileObject.resolveFile(
@@ -202,8 +210,8 @@ public class VFSNotebookRepo extends AbstractNotebookRepo {
   }
 
   @Override
-  public void move(String folderPath, String newFolderPath,
-                   AuthenticationInfo subject) throws IOException{
+  public synchronized void move(String folderPath, String newFolderPath,
+                                AuthenticationInfo subject) throws IOException {
     NotebookPathValidator.requireAbsoluteFolderPath(folderPath);
     NotebookPathValidator.requireAbsoluteFolderPath(newFolderPath);
 
@@ -212,9 +220,83 @@ public class VFSNotebookRepo extends AbstractNotebookRepo {
         folderPath.substring(1), NameScope.DESCENDENT);
     FileObject destFileObject = rootNotebookFileObject.resolveFile(
         newFolderPath.substring(1), NameScope.DESCENDENT);
+    validateFolderMove(folderPath, newFolderPath);
+    if (destFileObject.exists()) {
+      String sourcePath = canonicalFolderPath(folderPath);
+      String destinationPath = canonicalFolderPath(newFolderPath);
+      for (NoteInfo sourceNote : listFolder(fileObject, true).values()) {
+        String suffix = sourceNote.getPath().substring(sourcePath.length());
+        String destinationNotePath = "/".equals(destinationPath)
+            ? suffix : destinationPath + suffix;
+        moveNoteFile(sourceNote.getId(), sourceNote.getPath(), destinationNotePath);
+      }
+      fileObject.delete(Selectors.SELECT_SELF);
+      return;
+    }
     // create parent folder first, otherwise move operation will fail
     destFileObject.getParent().createFolder();
     fileObject.moveTo(destFileObject);
+  }
+
+  @Override
+  public synchronized void validateFolderContents(String folderPath, Set<String> noteIds)
+      throws IOException {
+    NotebookPathValidator.requireAbsoluteFolderPath(folderPath);
+    FileObject source = rootNotebookFileObject.resolveFile(
+        folderPath.substring(1), NameScope.DESCENDENT);
+    if (source.exists() && !noteIds.containsAll(listFolder(source, true).keySet())) {
+      throw new IOException("Repository contents do not match the notebook folder: " + folderPath);
+    }
+  }
+
+  @Override
+  public synchronized void validateFolderMove(String folderPath, String newFolderPath)
+      throws IOException {
+    String sourcePath = canonicalFolderPath(folderPath);
+    String destinationFolder = canonicalFolderPath(newFolderPath);
+    FileObject sourceFolder = rootNotebookFileObject.resolveFile(
+        sourcePath.substring(1), NameScope.DESCENDENT);
+    if (!sourceFolder.exists()) {
+      return;
+    }
+    Map<String, String> occupiedPaths = new HashMap<>();
+    for (NoteInfo noteInfo : listFolder(rootNotebookFileObject, false).values()) {
+      occupiedPaths.put(noteInfo.getPath(), noteInfo.getId());
+    }
+    for (NoteInfo sourceNote : listFolder(sourceFolder, true).values()) {
+      String suffix = "/".equals(sourcePath)
+          ? sourceNote.getPath() : sourceNote.getPath().substring(sourcePath.length());
+      if (sourcePath.equals("/" + NoteManager.TRASH_FOLDER)
+          && "/".equals(destinationFolder)) {
+        while (suffix.startsWith(sourcePath + "/")) {
+          suffix = suffix.substring(sourcePath.length());
+        }
+      }
+      String destinationPath = "/".equals(destinationFolder)
+          ? suffix : destinationFolder + suffix;
+      String occupant = occupiedPaths.get(destinationPath);
+      if (occupant != null && !occupant.equals(sourceNote.getId())) {
+        throw new IOException("Destination note already exists: " + destinationPath);
+      }
+      FileObject destination = rootNotebookFileObject.resolveFile(
+          buildNoteFileName(sourceNote.getId(), destinationPath), NameScope.DESCENDENT);
+      FileObject source = rootNotebookFileObject.resolveFile(
+          buildNoteFileName(sourceNote.getId(), sourceNote.getPath()), NameScope.DESCENDENT);
+      if (destination.exists()
+          && !destination.getName().getURI().equals(source.getName().getURI())) {
+        throw new IOException("Destination note already exists: " + destinationPath);
+      }
+    }
+  }
+
+  private String canonicalFolderPath(String folderPath) throws IOException {
+    NotebookPathValidator.requireAbsoluteFolderPath(folderPath);
+    NotebookPathValidator.rejectTraversalSegments(folderPath);
+    String canonical = folderPath;
+    while (canonical.length() > 1 && canonical.endsWith("/")) {
+      canonical = canonical.substring(0, canonical.length() - 1);
+    }
+    return canonical;
   }
 
   @Override
@@ -278,4 +360,3 @@ public class VFSNotebookRepo extends AbstractNotebookRepo {
     }
   }
 }
-
