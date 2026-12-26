@@ -16,11 +16,22 @@ const { baseConfig } = require('./playwright.shared');
 const defaultBaseURL = process.env.CI ? 'http://localhost:8080' : 'http://localhost:4200';
 process.env.PLAYWRIGHT_BASE_URL = process.env.PLAYWRIGHT_BASE_URL || defaultBaseURL;
 
+// Classic, core-contract, and performance specs have their own runners.
+const ownRunnerSpecs = [
+  /tests\/classic\/.*\.spec\.ts/,
+  /core-contract\/.*\.test\.mjs/,
+  /e2e\/performance\/.*\.spec\.ts$/
+];
+// Writes a note file into the server's storage and needs its own repository save to be the only
+// reload from storage. Other specs reload it too, so it runs after the browser projects finish.
+// To run it alone: npx playwright test --project=storage-reload --no-deps
+// (needs playwright/.auth/user.json from an earlier run and ZEPPELIN_E2E_TEST_NOTEBOOK_DIR).
+const storageReloadSpec = /notebook-repos\/notebook-repos-save-reloads-note-tree\.spec\.ts$/;
+
 // https://playwright.dev/docs/test-configuration
 module.exports = defineConfig({
   ...baseConfig,
-  // Classic, core-contract, and performance specs have their own runners.
-  testIgnore: [/tests\/classic\/.*\.spec\.ts/, /core-contract\/.*\.test\.mjs/, /e2e\/performance\/.*\.spec\.ts$/],
+  testIgnore: ownRunnerSpecs,
   // Live captures run only through playwright.core-contract.config.js.
   grepInvert: /@live/,
   reporter: [
@@ -51,6 +62,7 @@ module.exports = defineConfig({
         permissions: ['clipboard-read', 'clipboard-write'],
         storageState: 'playwright/.auth/user.json'
       },
+      testIgnore: [...ownRunnerSpecs, storageReloadSpec],
       dependencies: ['setup']
     },
     {
@@ -59,6 +71,7 @@ module.exports = defineConfig({
         ...devices['Desktop Firefox'],
         storageState: 'playwright/.auth/user.json'
       },
+      testIgnore: [...ownRunnerSpecs, storageReloadSpec],
       dependencies: ['setup']
     },
     {
@@ -70,7 +83,18 @@ module.exports = defineConfig({
         },
         storageState: 'playwright/.auth/user.json'
       },
+      testIgnore: [...ownRunnerSpecs, storageReloadSpec],
       dependencies: ['setup']
+    },
+    {
+      name: 'storage-reload',
+      testMatch: storageReloadSpec,
+      use: {
+        ...devices['Desktop Chrome'],
+        userAgent: undefined,
+        storageState: 'playwright/.auth/user.json'
+      },
+      dependencies: ['chromium', 'firefox', 'webkit']
     }
   ],
   webServer: process.env.CI
