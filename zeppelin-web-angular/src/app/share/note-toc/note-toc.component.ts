@@ -10,13 +10,30 @@
  * limitations under the License.
  */
 
-import { Component, DoCheck, EventEmitter, Input, OnInit, Output } from '@angular/core';
-import { DatasetType, Note } from '@zeppelin/sdk';
+import { ChangeDetectorRef, Component, DoCheck, EventEmitter, Input, OnChanges, Output } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import {
+  DatasetType,
+  MessageReceiveDataTypeMap,
+  Note,
+  OP,
+  ParagraphAppendOutput,
+  ParagraphUpdateOutput
+} from '@zeppelin/sdk';
+import { MessageService } from '@zeppelin/services';
+
+const tocUpdates = new Set<OP>([
+  OP.PARAGRAPH,
+  OP.PARAGRAPH_ADDED,
+  OP.PARAGRAPH_REMOVED,
+  OP.PARAGRAPH_MOVED,
+  OP.PARAGRAPH_UPDATE_OUTPUT,
+  OP.PARAGRAPH_APPEND_OUTPUT
+]);
 
 interface TocResult {
-  paragraphId: string;
   resultData: string;
-  resultType: DatasetType;
+  headings: TocRow[];
 }
 
 interface TocRow {
@@ -31,32 +48,95 @@ interface TocRow {
   styleUrls: ['./note-toc.component.less'],
   standalone: false
 })
-export class NoteTocComponent implements OnInit, DoCheck {
+export class NoteTocComponent implements OnChanges, DoCheck {
   @Input() note!: Exclude<Note['note'], undefined>;
   @Output() readonly scrollToParagraph = new EventEmitter<string>();
   Arr = Array;
   rows: TocRow[] = [];
-  oldNote!: Exclude<Note['note'], undefined>;
+  private slots = new Map<string, (TocResult | undefined)[]>();
+  private htmlResults: TocResult[] = [];
+  private refreshPending = true;
+
+  constructor(messages: MessageService, cdr: ChangeDetectorRef) {
+    messages
+      .received()
+      .pipe(takeUntilDestroyed())
+      .subscribe(({ op, data }) => {
+        if (this.refreshPending || !tocUpdates.has(op)) {
+          return;
+        }
+        if (data && (op === OP.PARAGRAPH_APPEND_OUTPUT || op === OP.PARAGRAPH_UPDATE_OUTPUT)) {
+          if (!this.affectsHeadings(data as MessageReceiveDataTypeMap[typeof op])) {
+            return;
+          }
+        }
+        // Other subscribers may apply the output later in the same dispatch.
+        // Read the note once on the next Angular check, after all of them have run.
+        this.refreshPending = true;
+        cdr.markForCheck();
+      });
+  }
 
   onRowClick(id: string) {
     this.scrollToParagraph.emit(id);
   }
 
-  getResults(note: Exclude<Note['note'], undefined>): TocResult[] {
-    const results = note.paragraphs.reduce((allResults: TocResult[], paragraph) => {
-      const newResults: TocResult[] = [];
-      if (paragraph.results && paragraph.results.msg) {
-        paragraph.results.msg.forEach(result =>
-          newResults.push({
-            paragraphId: paragraph.id,
-            resultData: result.data,
-            resultType: result.type
-          })
-        );
-      }
-      return [...allResults, ...newResults];
-    }, []);
-    return results.filter(result => result.resultType === DatasetType.HTML);
+  private affectsHeadings(output: ParagraphAppendOutput | ParagraphUpdateOutput): boolean {
+    if (output.noteId !== this.note.id) {
+      return false;
+    }
+    // Compare against the last render. Appends carry no type, and replacing
+    // HTML with text must remove its headings. A new slot may unblock later ones.
+    const previous = this.slots.get(output.paragraphId);
+    return (
+      !previous ||
+      output.index >= previous.length ||
+      !!previous[output.index] ||
+      ('type' in output && output.type === DatasetType.HTML)
+    );
+  }
+
+  ngOnChanges(): void {
+    this.refreshPending = true;
+  }
+
+  ngDoCheck(): void {
+    if (!this.refreshPending) {
+      return;
+    }
+    this.refreshPending = false;
+    this.refresh();
+  }
+
+  private refresh(): void {
+    const slots = new Map<string, (TocResult | undefined)[]>();
+    const results: TocResult[] = [];
+    for (const paragraph of this.note.paragraphs) {
+      const previous = this.slots.get(paragraph.id);
+      const messages = paragraph.results?.msg ?? [];
+      const current = messages.map((result, index) => {
+        if (result.type !== DatasetType.HTML) {
+          return undefined;
+        }
+        const cached = previous?.[index];
+        const item =
+          cached?.resultData === result.data
+            ? cached
+            : {
+                resultData: result.data,
+                headings: this.parseHeadings(paragraph.id, result.data)
+              };
+        results.push(item);
+        return item;
+      });
+      slots.set(paragraph.id, current);
+    }
+    this.slots = slots;
+    if (results.length === this.htmlResults.length && results.every((result, i) => result === this.htmlResults[i])) {
+      return;
+    }
+    this.htmlResults = results;
+    this.computeRows();
   }
 
   unpackNodes(element: Element) {
@@ -64,48 +144,27 @@ export class NoteTocComponent implements OnInit, DoCheck {
     return element.innerHTML;
   }
 
-  computeRows() {
-    const htmlResults = this.getResults(this.note);
-    const rows: TocRow[] = htmlResults.reduce((allRows: TocRow[], result) => {
-      const parser = new DOMParser();
-      const resultDOM = parser.parseFromString(result.resultData, 'text/html');
-      const headings = Array.from(resultDOM.querySelectorAll('h1, h2, h3, h4, h5, h6'));
-      const newRows = headings.map(heading => ({
-        level: parseInt(heading.nodeName[1], 10),
-        title: this.unpackNodes(heading),
-        paragraphId: result.paragraphId
-      }));
-      return [...allRows, ...newRows];
-    }, []);
-    const levelsSet: Set<number> = new Set();
-    rows.forEach(row => levelsSet.add(row.level));
+  private parseHeadings(paragraphId: string, data: string): TocRow[] {
+    const document = new DOMParser().parseFromString(data, 'text/html');
+    return Array.from(document.querySelectorAll('h1, h2, h3, h4, h5, h6'), heading => ({
+      level: parseInt(heading.nodeName[1], 10),
+      title: this.unpackNodes(heading),
+      paragraphId
+    }));
+  }
+
+  private computeRows() {
+    const rows: TocRow[] = [];
+    const levelsSet = new Set<number>();
+    for (const result of this.htmlResults) {
+      for (const heading of result.headings) {
+        rows.push(heading);
+        levelsSet.add(heading.level);
+      }
+    }
     const levels = Array.from(levelsSet).sort();
     const headingLevelToTocLevelMap: Record<number, number> = {};
     levels.forEach((level, index) => (headingLevelToTocLevelMap[level] = index + 1));
     this.rows = rows.map(heading => ({ ...heading, level: headingLevelToTocLevelMap[heading.level] }));
-  }
-
-  shouldRecomputeRows() {
-    if (this.note.id !== this.oldNote.id) {
-      return true;
-    }
-    const oldResult = this.getResults(this.oldNote);
-    return this.getResults(this.note).reduce(
-      (hasParagraphUpdated, result, resultIndex) =>
-        hasParagraphUpdated || !oldResult[resultIndex] || result.resultData !== oldResult[resultIndex].resultData,
-      false
-    );
-  }
-
-  ngOnInit() {
-    this.computeRows();
-    this.oldNote = this.note;
-  }
-
-  ngDoCheck() {
-    if (this.shouldRecomputeRows()) {
-      this.computeRows();
-      this.oldNote = this.note;
-    }
   }
 }
