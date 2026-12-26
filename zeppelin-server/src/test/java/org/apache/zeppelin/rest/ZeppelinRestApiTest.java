@@ -190,7 +190,6 @@ class ZeppelinRestApiTest extends AbstractTestRestApi {
     notebook.processNote(newNoteId,
       newNote -> {
         assertNotNull(newNote, "Can not find new note by id");
-        // This is partial test as newNote is in memory but is not persistent
         String newNoteName = newNote.getName();
         LOGGER.info("new note name is: " + newNoteName);
         String expectedNoteName = noteName;

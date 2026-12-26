@@ -582,6 +582,39 @@ class NotebookRestApiTest extends AbstractTestRestApi {
   }
 
   @Test
+  void testCreateNoteWithParagraphs() throws IOException {
+    LOGGER.info("Running testCreateNoteWithParagraphs");
+    String noteId = null;
+    try {
+      String message = "{\"notePath\":\"/createWithParagraphs\",\"paragraphs\":["
+          + "{\"title\":\"title1\",\"text\":\"%sh echo one\",\"config\":{\"colWidth\":6.0}},"
+          + "{\"text\":\"%md two\"}]}";
+      CloseableHttpResponse post = httpPost("/notebook/", message);
+      assertThat(post, isAllowed());
+      Map<String, Object> resp = gson.fromJson(
+          EntityUtils.toString(post.getEntity(), StandardCharsets.UTF_8),
+          new TypeToken<Map<String, Object>>() {}.getType());
+      post.close();
+      noteId = (String) resp.get("body");
+
+      // reload the note from the repository instead of reading the cached one
+      notebook.processNote(noteId, true, note -> {
+        assertEquals(2, note.getParagraphCount());
+        assertEquals("title1", note.getParagraph(0).getTitle());
+        assertEquals("%sh echo one", note.getParagraph(0).getText());
+        assertEquals(6.0, note.getParagraph(0).getConfig().get("colWidth"));
+        assertEquals("%md two", note.getParagraph(1).getText());
+        return null;
+      });
+    } finally {
+      // cleanup
+      if (null != noteId) {
+        notebook.removeNote(noteId, anonymous);
+      }
+    }
+  }
+
+  @Test
   void testRunNoteBlocking() throws IOException {
     LOGGER.info("Running testRunNoteBlocking");
     String note1Id = null;
