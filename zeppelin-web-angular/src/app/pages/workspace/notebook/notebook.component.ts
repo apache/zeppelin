@@ -104,17 +104,21 @@ export class NotebookComponent extends MessageListenersManager implements OnInit
     } else {
       if (note.id !== this.activatedRoute.snapshot.params.noteId) return;
       const { paragraphId } = this.activatedRoute.snapshot.params;
-      const nextNote = paragraphId ? this.cleanParagraphExcept(note, paragraphId) : note;
+      const snapshot = paragraphId ? this.cleanParagraphExcept(note, paragraphId) : note;
+      const liveUpdate =
+        !message.msgId &&
+        !this.revisionView &&
+        this.note?.id === note.id &&
+        !!this.listOfNotebookParagraphComponent?.length;
+      const nextNote = liveUpdate ? this.reconcileParagraphs(snapshot) : snapshot;
       this.removeObsoleteParagraphBindings(nextNote);
       // Read replies replay the registry; ordinary NOTE broadcasts do not.
       if (message.msgId) {
         this.ngZService.clearNoteContextValues(note.id);
       }
       this.note = nextNote;
-      if (paragraphId) {
-        this.initializeLookAndFeel(this.note);
-      } else {
-        this.initializeLookAndFeel(this.note);
+      this.initializeLookAndFeel(this.note, !liveUpdate);
+      if (!paragraphId) {
         this.getInterpreterBindings(this.note);
         this.getPermissions(this.note);
         this.note.config.personalizedMode =
@@ -132,6 +136,23 @@ export class NotebookComponent extends MessageListenersManager implements OnInit
       this.themeService.updateMonacoTheme();
       this.cdr.markForCheck();
     }
+  }
+
+  private reconcileParagraphs(note: NonNullable<Note['note']>) {
+    // The template tracks paragraph objects. Keep each mounted editor and use the same
+    // saved-text and output handling as a single PARAGRAPH broadcast. Focus survives
+    // while the editor stays mounted in place. A reorder can detach its DOM node
+    // even when Angular reuses the same paragraph component.
+    const mounted = new Map(this.listOfNotebookParagraphComponent.map(view => [view.paragraph.id, view]));
+    const paragraphs = note.paragraphs.map(paragraph => {
+      const view = mounted.get(paragraph.id);
+      if (!view || view.revisionView) {
+        return paragraph;
+      }
+      view.paragraphData({ op: OP.PARAGRAPH, data: { paragraph } });
+      return view.paragraph;
+    });
+    return { ...note, paragraphs };
   }
 
   @MessageListener(OP.INTERPRETER_BINDINGS)
@@ -285,7 +306,7 @@ export class NotebookComponent extends MessageListenersManager implements OnInit
     }
     this.note.config = data.config;
     this.note.info = data.info;
-    this.initializeLookAndFeel(this.note);
+    this.initializeLookAndFeel(this.note, false);
     this.cdr.markForCheck();
   }
 
@@ -404,9 +425,9 @@ export class NotebookComponent extends MessageListenersManager implements OnInit
     return this.noteStatusService.viewOnly(this.note);
   }
 
-  initializeLookAndFeel(note: Exclude<Note['note'], undefined>) {
+  initializeLookAndFeel(note: Exclude<Note['note'], undefined>, focusFirst = true) {
     note.config.looknfeel = note.config.looknfeel || 'default';
-    if (note.paragraphs && note.paragraphs[0]) {
+    if (focusFirst && note.paragraphs && note.paragraphs[0]) {
       note.paragraphs[0].focus = true;
     }
   }
