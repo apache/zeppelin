@@ -26,12 +26,14 @@ import org.apache.zeppelin.interpreter.remote.ExecRemoteInterpreterProcess;
 import org.apache.zeppelin.util.Util;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -116,6 +118,29 @@ class SparkInterpreterLauncherTest {
         "|--conf|spark.jars=jar_1|--conf|spark.app.name=intpGroupId|--conf|spark.master=local[*]";
       assertTrue(CollectionUtils.isEqualCollection(Arrays.asList(expected.split("\\|")),
         Arrays.asList(interpreterProcess.getEnv().get("ZEPPELIN_SPARK_CONF").split("\\|"))));
+    }
+  }
+
+  @Test
+  void testDriverExtraClassPathFromSparkDefaults(@TempDir Path sparkConfDir) throws IOException {
+    Files.write(sparkConfDir.resolve("spark-defaults.conf"),
+        "spark.driver.extraClassPath /opt/extra/a.jar:/opt/extra/b.jar\n"
+            .getBytes(StandardCharsets.UTF_8));
+
+    SparkInterpreterLauncher launcher = new SparkInterpreterLauncher(zConf, null);
+    Properties properties = new Properties();
+    properties.setProperty("SPARK_HOME", sparkHome);
+    properties.setProperty("SPARK_CONF_DIR", sparkConfDir.toString());
+    properties.setProperty("spark.master", "local[*]");
+
+    InterpreterOption option = new InterpreterOption();
+    InterpreterLaunchContext context = new InterpreterLaunchContext(properties, option, null, "user1", "intpGroupId", "groupId", "spark", "spark", 0, "host");
+    InterpreterClient client = launcher.launch(context);
+    assertTrue(client instanceof ExecRemoteInterpreterProcess);
+    try (ExecRemoteInterpreterProcess interpreterProcess = (ExecRemoteInterpreterProcess) client) {
+      assertEquals(sparkConfDir.toString(), interpreterProcess.getEnv().get("SPARK_CONF_DIR"));
+      assertEquals("/opt/extra/a.jar:/opt/extra/b.jar",
+          interpreterProcess.getEnv().get("ZEPPELIN_INTP_CLASSPATH"));
     }
   }
 

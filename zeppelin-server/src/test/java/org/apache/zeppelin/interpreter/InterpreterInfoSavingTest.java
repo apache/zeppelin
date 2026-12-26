@@ -138,4 +138,21 @@ class InterpreterInfoSavingTest {
     assertEquals("https://repository.apache.org/snapshots/", repo2.getUrl());
     assertTrue(repo2.isSnapshot());
   }
+
+  @Test
+  void testSaveToFileKeepsExistingFileWhenSerializationFails() throws IOException {
+    Path file = tempDir.resolve("interpreter.json");
+    String existing = "{\"interpreterSettings\": {}, \"interpreterRepositories\": []}";
+    Files.write(file, existing.getBytes(StandardCharsets.UTF_8));
+
+    InterpreterInfoSaving failing = new InterpreterInfoSaving() {
+      @Override
+      public String toJson() {
+        throw new IllegalStateException("serialization failed");
+      }
+    };
+
+    assertThrows(IllegalStateException.class, () -> failing.saveToFile(file));
+    assertEquals(existing, new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
+  }
 }

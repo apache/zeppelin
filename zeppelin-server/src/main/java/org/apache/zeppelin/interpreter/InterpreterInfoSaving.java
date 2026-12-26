@@ -73,6 +73,9 @@ public class InterpreterInfoSaving implements JsonSerializable {
   }
 
   public void saveToFile(Path file) throws IOException {
+    // Serialize before touching the file, so a serialization failure cannot
+    // leave an existing file truncated.
+    String json = toJson();
     if (!Files.exists(file)) {
       Files.createFile(file);
       try {
@@ -84,7 +87,9 @@ public class InterpreterInfoSaving implements JsonSerializable {
       }
     }
     LOGGER.info("Save Interpreter Settings to {}", file);
-    IOUtils.write(this.toJson(), new FileOutputStream(file.toFile()), StandardCharsets.UTF_8);
+    try (FileOutputStream out = new FileOutputStream(file.toFile())) {
+      IOUtils.write(json, out, StandardCharsets.UTF_8);
+    }
   }
 
   @Override
