@@ -12,7 +12,7 @@
 
 import { expect, test } from '@playwright/test';
 import { HomePage } from '../../models/home-page';
-import { addPageAnnotationBeforeEach, waitForZeppelinReady, PAGES } from '../../utils';
+import { addPageAnnotationBeforeEach, createTestNotebookWithName, waitForZeppelinReady, PAGES } from '../../utils';
 
 addPageAnnotationBeforeEach(PAGES.WORKSPACE.HOME);
 
@@ -39,12 +39,39 @@ test.describe('Home Page Notebook Actions', () => {
       await expect(refreshIcon).toBeVisible();
     });
 
-    test('When filter is used Then should filter notebook list', async ({ page }) => {
-      test.skip(true, 'ZEPPELIN-6386: Notebook search filter in the New UI is too slow — re-enable when fixed');
-      await homePage.filterNotes('test');
-      await expect(page.locator('nz-tree .node').filter({ hasText: 'test' })).not.toHaveCount(0, { timeout: 15000 });
-      const filteredResults = await page.locator('nz-tree .node').count();
-      expect(filteredResults).toBeGreaterThan(0);
+    test('dims only the notes that do not match the filter', async ({ page }) => {
+      const noteIds: string[] = [];
+      const createNote = async (namePrefix: string) => {
+        const { noteId, notebookName } = await createTestNotebookWithName(page, { folderPath: null, namePrefix });
+        noteIds.push(noteId);
+        return homePage.filterResult(notebookName);
+      };
+
+      try {
+        const { matching, other } = await test.step('Given two visible notes with different names', async () => {
+          const matching = await createNote('Apricot');
+          const other = await createNote('Blueberry');
+          await homePage.clickRefreshNotes();
+          for (const note of [matching, other]) {
+            await expect(note).toBeVisible();
+            await expect(note).not.toHaveClass(/not-matched/);
+          }
+          return { matching, other };
+        });
+
+        await test.step('When filtering by the first name', async () => {
+          await homePage.filterNotes('Apricot');
+        });
+
+        await test.step('Then only the other note is dimmed', async () => {
+          await expect(other).toHaveClass(/not-matched/);
+          await expect(other).toBeVisible();
+          await expect(matching).toBeVisible();
+          await expect(matching).not.toHaveClass(/not-matched/);
+        });
+      } finally {
+        await Promise.all(noteIds.map(id => page.request.delete(`/api/notebook/${id}`, { failOnStatusCode: true })));
+      }
     });
 
     test('When filter input receives special characters Then page should not crash', async ({ page }) => {

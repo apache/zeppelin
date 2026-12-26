@@ -139,25 +139,20 @@ test.describe('Home Page Note Operations', () => {
   });
 
   test.describe('Given note filter with special characters', () => {
-    test('When filtering with special characters Then should not crash and should dim non-matching results', async ({
-      page
-    }) => {
+    test('dims and restores the note for each special character', async () => {
+      const note = homePage.filterResult(testNoteName);
       for (const char of ['#', '%', '"']) {
-        await homePage.filterNotes(char);
-
-        // App must not crash — node list container remains present
-        await expect(page.locator('zeppelin-node-list')).toBeVisible();
-        // Test note name contains none of these chars, so it must be dimmed (.not-matched class)
-        await expect(page.locator('.node').filter({ hasText: testNoteName })).toHaveClass(/not-matched/, {
-          timeout: 10000
+        await test.step(`When filtering by ${char}, then the unmatched note is dimmed`, async () => {
+          await homePage.filterNotes(char);
+          await expect(note).toBeVisible();
+          await expect(note).toHaveClass(/not-matched/);
+        });
+        await test.step('When clearing the filter, then the note returns to normal', async () => {
+          await homePage.filterNotes('');
+          await expect(note).toBeVisible();
+          await expect(note).not.toHaveClass(/not-matched/);
         });
       }
-
-      // Clearing filter restores the note (removes .not-matched)
-      await homePage.filterNotes('');
-      await expect(page.locator('.node').filter({ hasText: testNoteName })).not.toHaveClass(/not-matched/, {
-        timeout: 5000
-      });
     });
   });
 
