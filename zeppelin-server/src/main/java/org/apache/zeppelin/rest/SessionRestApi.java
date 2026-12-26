@@ -19,12 +19,15 @@ package org.apache.zeppelin.rest;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.zeppelin.annotation.ZeppelinApi;
-import org.apache.zeppelin.interpreter.InterpreterSettingManager;
-import org.apache.zeppelin.notebook.Notebook;
 import org.apache.zeppelin.common.SessionInfo;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
+import org.apache.zeppelin.interpreter.InterpreterSettingManager;
+import org.apache.zeppelin.notebook.Notebook;
+import org.apache.zeppelin.rest.exception.ForbiddenException;
 import org.apache.zeppelin.rest.exception.SessionNoteFoundException;
 import org.apache.zeppelin.server.JsonResponse;
+import org.apache.zeppelin.service.AuthenticationService;
+import org.apache.zeppelin.service.NoAuthenticationService;
 import org.apache.zeppelin.service.SessionManagerService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,15 +50,21 @@ import java.util.List;
 @Path("/session")
 @Produces("application/json")
 @Singleton
-public class SessionRestApi {
+public class SessionRestApi extends AbstractRestApi {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(SessionRestApi.class);
 
   private final SessionManagerService sessionManagerService;
 
-  @Inject
   public SessionRestApi(Notebook notebook, InterpreterSettingManager interpreterSettingManager,
       ZeppelinConfiguration zConf) {
+    this(notebook, interpreterSettingManager, zConf, new NoAuthenticationService());
+  }
+
+  @Inject
+  public SessionRestApi(Notebook notebook, InterpreterSettingManager interpreterSettingManager,
+      ZeppelinConfiguration zConf, AuthenticationService authenticationService) {
+    super(authenticationService);
     this.sessionManagerService =
         new SessionManagerService(notebook, interpreterSettingManager, zConf);
   }
@@ -92,9 +101,11 @@ public class SessionRestApi {
    * @throws Exception
    */
   @POST
+  @ZeppelinApi
   public Response createSession(@QueryParam("interpreter") String interpreter) throws Exception {
     LOGGER.info("Create new session for interpreter: {}", interpreter);
-    SessionInfo sessionInfo = sessionManagerService.createSession(interpreter);
+    SessionInfo sessionInfo = sessionManagerService.createSession(interpreter,
+        getServiceContext().getAutheInfo());
     return new JsonResponse<>(Response.Status.OK, sessionInfo).build();
   }
 
@@ -109,8 +120,10 @@ public class SessionRestApi {
   public Response stopSession(@PathParam("sessionId") String sessionId) {
     LOGGER.info("Stop session: {}", sessionId);
     try {
-      sessionManagerService.stopSession(sessionId);
+      sessionManagerService.stopSession(sessionId, getServiceContext().getAutheInfo());
       return new JsonResponse<>(Response.Status.OK, sessionId).build();
+    } catch (ForbiddenException e) {
+      throw e;
     } catch (Exception e) {
       return new JsonResponse<>(Response.Status.INTERNAL_SERVER_ERROR, e.getMessage()).build();
     }
@@ -130,4 +143,5 @@ public class SessionRestApi {
       return new JsonResponse<>(Response.Status.OK, "", sessionInfo).build();
     }
   }
+
 }

@@ -102,6 +102,26 @@ public class AuthorizationService {
     this.notesAuth.remove(noteId);
   }
 
+  /**
+   * Remove and persist a note authorization record as one retryable in-memory operation.
+   * If persistence fails, restore the previous record so the authorized caller can retry.
+   */
+  public synchronized void removeNoteAuthAndSave(String noteId) throws IOException {
+    NoteAuth noteAuth = this.notesAuth.remove(noteId);
+    try {
+      saveNoteAuth();
+    } catch (IOException e) {
+      if (noteAuth != null) {
+        this.notesAuth.putIfAbsent(noteId, noteAuth);
+      }
+      throw e;
+    }
+  }
+
+  public boolean hasNoteAuth(String noteId) {
+    return this.notesAuth.containsKey(noteId);
+  }
+
   // skip empty user and remove the white space around user name.
   private Set<String> normalizeUsers(Set<String> users) {
     Set<String> returnUser = new HashSet<>();
