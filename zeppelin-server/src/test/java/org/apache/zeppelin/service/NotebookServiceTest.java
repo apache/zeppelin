@@ -584,6 +584,25 @@ class NotebookServiceTest {
     verify(callback, never()).onSuccess(any(), any());
   }
 
+  @Test
+  void testRenameNoteRelativeAfterFolderRename() throws IOException {
+    String noteId = notebookService.createNote("/team/Report", "test", true, context, callback);
+    notebookService.renameFolder("/team", "/archive", context, callback);
+
+    reset(callback);
+    notebookService.renameNote(noteId, "Report2", true, context, callback);
+    verify(callback).onSuccess(any(Note.class), eq(context));
+
+    notebook.processNote(noteId,
+      note -> {
+        assertEquals("/archive/Report2", note.getPath());
+        assertEquals("Report2", note.getName());
+        return null;
+      });
+    assertTrue(notebook.containsFolder("/archive"));
+    assertFalse(notebook.containsFolder("/team"));
+  }
+
 
   @Test
   void testParagraphOperations() throws IOException, InterruptedException {
