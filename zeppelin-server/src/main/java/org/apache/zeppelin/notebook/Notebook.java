@@ -76,6 +76,8 @@ import org.slf4j.LoggerFactory;
  */
 public class Notebook {
   private static final Logger LOGGER = LoggerFactory.getLogger(Notebook.class);
+  private static final Set<String> CRON_CONFIG_KEYS = Set.of(
+      "cron", "cronExecutingUser", "cronExecutingRoles", "releaseresource");
 
   private AuthorizationService authorizationService;
   private NoteManager noteManager;
@@ -417,7 +419,9 @@ public class Notebook {
               newNote.addCloneParagraph(p, subject);
             }
 
-            newNote.setConfig(new HashMap<>(note.getConfig()));
+            Map<String, Object> clonedConfig = new HashMap<>(note.getConfig());
+            removeCronConfig(clonedConfig);
+            newNote.setConfig(clonedConfig);
             newNote.setInfo(new HashMap<>(note.getInfo()));
             newNote.setDefaultInterpreterGroup(note.getDefaultInterpreterGroup());
             newNote.setNoteForms(new HashMap<>(note.getNoteForms()));
@@ -629,14 +633,21 @@ public class Notebook {
 
   public Note setNoteRevision(String noteId, String notePath, String revisionId, AuthenticationInfo subject)
       throws IOException {
-    if (((NotebookRepoSync) notebookRepo).isRevisionSupportedInDefaultRepo()) {
-      Note note = ((NotebookRepoWithVersionControl) notebookRepo)
-              .setNoteRevision(noteId, notePath, revisionId, subject);
-      noteManager.saveNote(note);
-      return note;
-    } else {
-      return null;
+    if (!((NotebookRepoSync) notebookRepo).isRevisionSupportedInDefaultRepo()) {
+      throw new IOException("Notebook repository does not support revisions");
     }
+    Note note = ((NotebookRepoWithVersionControl) notebookRepo)
+        .get(noteId, notePath, revisionId, subject);
+    if (note == null) {
+      throw new IOException("Revision " + revisionId + " of note " + noteId + " not found");
+    }
+    removeCronConfig(note.getConfig());
+    noteManager.saveNote(note, subject);
+    return note;
+  }
+
+  private static void removeCronConfig(Map<String, Object> config) {
+    CRON_CONFIG_KEYS.forEach(config::remove);
   }
 
   public Note getNoteByRevision(String noteId, String notePath,
