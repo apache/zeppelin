@@ -676,9 +676,11 @@ public class NotebookRestApi extends AbstractRestApi {
 
   /**
    * Update paragraph. Only update title and text is supported.
+   * Either "text" or "title" can be omitted to leave the corresponding value unchanged.
    *
-   * @param message json containing the "text" and optionally the "title" of the paragraph, e.g.
-   *                {"text" : "updated text", "title" : "Updated title" }
+   * @param message json containing the "text" and/or the "title" of the paragraph, e.g.
+   *                {"text" : "updated text", "title" : "Updated title" } or
+   *                {"title" : "Updated title" }
    */
   @PUT
   @Path("{noteId}/paragraph/{paragraphId}")
@@ -697,7 +699,9 @@ public class NotebookRestApi extends AbstractRestApi {
         checkIfParagraphIsNotNull(p, paragraphId);
 
         UpdateParagraphRequest updatedParagraph = GSON.fromJson(message, UpdateParagraphRequest.class);
-        p.setText(updatedParagraph.getText());
+        if (updatedParagraph.getText() != null) {
+          p.setText(updatedParagraph.getText());
+        }
 
         if (updatedParagraph.getTitle() != null) {
           p.setTitle(updatedParagraph.getTitle());
