@@ -12,11 +12,16 @@
 
 import { expect, Locator, Page, test } from '@playwright/test';
 
+import { CollaborationPage } from '../../../models/collaboration-page';
+import { NotebookParagraphPage } from '../../../models/notebook-paragraph-page';
+import { checkpoint } from '../../../models/notebook-core-read-page.util';
+import { createNote, deleteFixture, readNote } from '../../../models/notebook-extensions-page.util';
 import {
   addPageAnnotationBeforeEach,
   createTestNotebookWithName,
   PAGES,
   performLoginIfRequired,
+  setParagraphText,
   waitForNotebookLinks,
   waitForZeppelinReady
 } from '../../../utils';
@@ -53,6 +58,58 @@ const setLookAndFeel = async (page: Page, value: string): Promise<void> => {
 
 test.describe('Revision isolation', () => {
   addPageAnnotationBeforeEach(PAGES.WORKSPACE.NOTEBOOK);
+
+  test('keeps a revision isolated from live paragraph patches and note replacements', async ({ page, browser }) => {
+    await prepareWorkspace(page);
+    const noteId = await createNote(page.request, '%md original text');
+    const viewer = new NotebookParagraphPage(page);
+    const liveContext = await browser.newContext({ storageState: await page.context().storageState() });
+    try {
+      const livePage = await liveContext.newPage();
+      const live = new CollaborationPage(livePage);
+
+      await test.step('Given a viewer switches from the live note to a saved revision in the same tab', async () => {
+        const { paragraphs } = await readNote(page.request, noteId);
+        await setParagraphText(page, noteId, paragraphs[0].id, '%md saved text');
+        const revisionId = await checkpoint(page.request, noteId, 'before collaborative edit');
+        test.skip(revisionId === null, 'The configured notebook storage does not support revisions');
+        await setParagraphText(page, noteId, paragraphs[0].id, '%md current text');
+        await openNotebook(page, noteId);
+        await expect(viewer.editorViewLines).toContainText('current text');
+        await page.goto(`/#/notebook/${noteId}/revision/${revisionId}`);
+        await waitForZeppelinReady(page);
+        await expect(viewer.editorViewLines).toContainText('saved text');
+      });
+
+      await test.step('When a second session edits the live paragraph, the revision ignores the patch', async () => {
+        await prepareWorkspace(livePage);
+        await live.openNotebook(noteId);
+        await expect(live.editorText).toContainText('current text');
+        const patch = page.waitForEvent('console', message => message.text() === 'Receive: PATCH_PARAGRAPH');
+        await live.editor.click();
+        await livePage.keyboard.press('End');
+        await livePage.keyboard.insertText(' edited');
+        await patch;
+        await expect(live.editorText).toContainText('current text edited');
+        await expect(viewer.editorViewLines).toHaveText('%md saved text');
+      });
+
+      await test.step('Then adding a paragraph leaves the revision intact until the viewer returns to Head', async () => {
+        const note = page.waitForEvent('console', message => message.text() === 'Receive: NOTE');
+        const added = await livePage.request.post(`/api/notebook/${noteId}/paragraph`, { data: { text: '%md added' } });
+        await expect(added).toBeOK();
+        await note;
+        await expect(viewer.paragraphContainers).toHaveCount(1);
+        await expect(viewer.editorViewLines).toHaveText('%md saved text');
+        await openNotebook(page, noteId);
+        await expect(viewer.paragraphContainers).toHaveCount(2);
+        await expect(viewer.editorViewLines).toContainText('current text edited');
+      });
+    } finally {
+      await liveContext.close();
+      await deleteFixture(page.request, noteId);
+    }
+  });
 
   // All viewers share one principal (same storageState), matching the collaborative-mode spec.
   // Look and feel is what drives NOTE_UPDATE, and so the NOTE_UPDATED broadcast this covers;

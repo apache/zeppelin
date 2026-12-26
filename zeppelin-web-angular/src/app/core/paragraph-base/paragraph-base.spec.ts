@@ -140,6 +140,47 @@ describe('ParagraphBase streaming state isolation', () => {
 });
 
 describe('ParagraphBase streaming boundaries', () => {
+  it('keeps a revision isolated from live edits and run state but accepts its editor settings', () => {
+    const component = new TestParagraph({ ...paragraph('A', 'FINISHED'), text: 'saved' });
+    const patch = {
+      noteId: 'note',
+      paragraphId: 'A',
+      patch: component.diffMatchPatch.patch_make('saved', 'edited').toString(),
+      baseChecksum: textChecksum('saved'),
+      afterChecksum: textChecksum('edited')
+    };
+    const broadcast = () => {
+      component.patchParagraph(patch);
+      component.onProgress({ id: 'A', progress: 65 });
+      component.onParagraphStatus({ id: 'A', status: 'RUNNING' });
+      component.noteRunningStatusChange({ status: true });
+      component.updateParaInfos({ id: 'A', infos: {} });
+    };
+
+    component.revisionView = true;
+    broadcast();
+    component.getEditorSetting({
+      paragraphId: 'A',
+      editor: { language: 'markdown', completionSupport: false, editOnDblClick: false }
+    });
+
+    expect(component.paragraph?.text).toBe('saved');
+    expect(component.paragraph?.status).toBe('FINISHED');
+    expect(component.progress).toBe(0);
+    expect(component.isEntireNoteRunning).toBe(false);
+    expect(component.paragraph?.runtimeInfos).toBeUndefined();
+    expect(component.paragraph?.config.editorSetting?.language).toBe('markdown');
+
+    component.revisionView = false;
+    broadcast();
+    expect(component.paragraph?.text).toBe('edited');
+    expect(component.paragraph?.status).toBe('RUNNING');
+    expect(component.progress).toBe(65);
+    expect(component.isEntireNoteRunning).toBe(true);
+    expect(component.paragraph?.runtimeInfos).toEqual({});
+    component.ngOnDestroy();
+  });
+
   it('preserves a saved revision during live output and lifecycle messages', () => {
     const component = new TestParagraph(paragraph('A', 'FINISHED'));
     const saved = [{ type: DatasetType.TEXT, data: 'saved revision' }];
