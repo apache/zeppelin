@@ -644,6 +644,386 @@
           "symbol": "Dark Mode Theme Switching"
         }
       ]
+    },
+    {
+      "id": "NB-PARITY-070",
+      "name": "Read-only view shows a live note",
+      "area": "navigation",
+      "preconditions": [
+        "The saved-results fixture note (Markdown, Table, Text and Angular paragraphs with saved results) is imported.",
+        "The private read route is opened with notebookCoreRead, and notebookCoreReact for the React renderer."
+      ],
+      "action": "Open the note on the private read route.",
+      "observableOutcomes": [
+        {
+          "id": "NB-PARITY-070-OUTCOME-001",
+          "description": "The read status is ready.",
+          "expected": "ready",
+          "renderers": {
+            "angular": "implemented",
+            "react": "implemented"
+          }
+        },
+        {
+          "id": "NB-PARITY-070-OUTCOME-002",
+          "description": "The view identifies the opened note by its id.",
+          "expected": "${noteId}",
+          "renderers": {
+            "angular": "implemented",
+            "react": "implemented"
+          }
+        },
+        {
+          "id": "NB-PARITY-070-OUTCOME-003",
+          "description": "Paragraph titles are shown in note order.",
+          "expected": ["Markdown", "Table", "Text", "Angular"],
+          "renderers": {
+            "angular": "implemented",
+            "react": "not-implemented"
+          }
+        }
+      ],
+      "interpreter": null,
+      "implementationEvidence": [
+        {
+          "path": "zeppelin-web-angular/src/app/pages/workspace/notebook/core-read/notebook-core-read.component.html",
+          "symbol": "NotebookCoreReadComponent"
+        },
+        {
+          "path": "zeppelin-web-angular/projects/zeppelin-react/src/pages/NotebookReadSkeleton.tsx",
+          "symbol": "NotebookReadSkeleton"
+        }
+      ],
+      "verificationEvidence": [
+        {
+          "path": "zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts",
+          "symbol": "Notebook read parity"
+        },
+        {
+          "path": "zeppelin-web-angular/e2e/models/notebook-core-read-page.ts",
+          "symbol": "NotebookCoreReadPage"
+        }
+      ],
+      "coverage": {
+        "status": "covered",
+        "tests": [
+          {
+            "path": "zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts",
+            "tag": "@NB-PARITY-070"
+          }
+        ],
+        "issues": ["ZEPPELIN-6729"],
+        "uncoveredOutcomes": []
+      }
+    },
+    {
+      "id": "NB-PARITY-071",
+      "name": "Read-only view shows a revision",
+      "area": "persistence",
+      "preconditions": [
+        "The saved-results fixture note (Markdown, Table, Text and Angular paragraphs with saved results) is imported.",
+        "The private read route is opened with notebookCoreRead, and notebookCoreReact for the React renderer.",
+        "A revision is checkpointed, then the first paragraph is renamed to Renamed on the live note."
+      ],
+      "action": "Open the revision on the private read route.",
+      "observableOutcomes": [
+        {
+          "id": "NB-PARITY-071-OUTCOME-001",
+          "description": "The view identifies the opened revision by its id.",
+          "expected": "${revisionId}",
+          "renderers": {
+            "angular": "implemented",
+            "react": "implemented"
+          }
+        },
+        {
+          "id": "NB-PARITY-071-OUTCOME-002",
+          "description": "The first paragraph title is the one saved in the revision, not the live rename.",
+          "expected": "Markdown",
+          "renderers": {
+            "angular": "implemented",
+            "react": "not-implemented"
+          }
+        }
+      ],
+      "interpreter": null,
+      "implementationEvidence": [
+        {
+          "path": "zeppelin-web-angular/src/app/pages/workspace/notebook/core-read/notebook-core-read.component.html",
+          "symbol": "NotebookCoreReadComponent"
+        },
+        {
+          "path": "zeppelin-web-angular/projects/zeppelin-react/src/pages/NotebookReadSkeleton.tsx",
+          "symbol": "NotebookReadSkeleton"
+        }
+      ],
+      "verificationEvidence": [
+        {
+          "path": "zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts",
+          "symbol": "Notebook read parity"
+        },
+        {
+          "path": "zeppelin-web-angular/e2e/models/notebook-core-read-page.ts",
+          "symbol": "NotebookCoreReadPage"
+        }
+      ],
+      "coverage": {
+        "status": "covered",
+        "tests": [
+          {
+            "path": "zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts",
+            "tag": "@NB-PARITY-071"
+          }
+        ],
+        "issues": ["ZEPPELIN-6729"],
+        "uncoveredOutcomes": []
+      }
+    },
+    {
+      "id": "NB-PARITY-072",
+      "name": "Read-only view renders saved results",
+      "area": "result",
+      "preconditions": [
+        "The saved-results fixture note (Markdown, Table, Text and Angular paragraphs with saved results) is imported.",
+        "The private read route is opened with notebookCoreRead, and notebookCoreReact for the React renderer."
+      ],
+      "action": "Open the note on the private read route.",
+      "observableOutcomes": [
+        {
+          "id": "NB-PARITY-072-OUTCOME-001",
+          "description": "Supported saved results are rendered, one per HTML, TABLE and TEXT result.",
+          "expected": 3,
+          "renderers": {
+            "angular": "implemented",
+            "react": "not-implemented"
+          }
+        },
+        {
+          "id": "NB-PARITY-072-OUTCOME-002",
+          "description": "The saved HTML result shows its markup text.",
+          "expected": "Saved heading",
+          "renderers": {
+            "angular": "implemented",
+            "react": "not-implemented"
+          }
+        },
+        {
+          "id": "NB-PARITY-072-OUTCOME-003",
+          "description": "The saved TEXT result shows its text.",
+          "expected": "saved text output",
+          "renderers": {
+            "angular": "implemented",
+            "react": "not-implemented"
+          }
+        },
+        {
+          "id": "NB-PARITY-072-OUTCOME-004",
+          "description": "An ANGULAR result is marked as not shown, with its type.",
+          "expected": "ANGULAR",
+          "renderers": {
+            "angular": "implemented",
+            "react": "not-implemented"
+          }
+        }
+      ],
+      "interpreter": null,
+      "implementationEvidence": [
+        {
+          "path": "zeppelin-web-angular/src/app/pages/workspace/notebook/core-read/notebook-core-read.component.html",
+          "symbol": "NotebookCoreReadComponent"
+        }
+      ],
+      "verificationEvidence": [
+        {
+          "path": "zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts",
+          "symbol": "Notebook read parity"
+        },
+        {
+          "path": "zeppelin-web-angular/e2e/models/notebook-core-read-page.ts",
+          "symbol": "NotebookCoreReadPage"
+        }
+      ],
+      "coverage": {
+        "status": "covered",
+        "tests": [
+          {
+            "path": "zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts",
+            "tag": "@NB-PARITY-072"
+          }
+        ],
+        "issues": ["ZEPPELIN-6729"],
+        "uncoveredOutcomes": []
+      }
+    },
+    {
+      "id": "NB-PARITY-073",
+      "name": "Read-only view applies saved chart settings",
+      "area": "visualization",
+      "preconditions": [
+        "The saved-results fixture note (Markdown, Table, Text and Angular paragraphs with saved results) is imported.",
+        "The private read route is opened with notebookCoreRead, and notebookCoreReact for the React renderer."
+      ],
+      "action": "Open the note on the private read route.",
+      "observableOutcomes": [
+        {
+          "id": "NB-PARITY-073-OUTCOME-001",
+          "description": "The TABLE result saved with lineChart mode draws line geometry and no table.",
+          "expected": {
+            "chart": "line",
+            "table": false
+          },
+          "renderers": {
+            "angular": "implemented",
+            "react": "not-implemented"
+          }
+        }
+      ],
+      "interpreter": null,
+      "implementationEvidence": [
+        {
+          "path": "zeppelin-web-angular/src/app/pages/workspace/notebook/core-read/notebook-core-read.component.html",
+          "symbol": "NotebookCoreReadComponent"
+        }
+      ],
+      "verificationEvidence": [
+        {
+          "path": "zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts",
+          "symbol": "Notebook read parity"
+        },
+        {
+          "path": "zeppelin-web-angular/e2e/models/notebook-core-read-page.ts",
+          "symbol": "NotebookCoreReadPage"
+        }
+      ],
+      "coverage": {
+        "status": "covered",
+        "tests": [
+          {
+            "path": "zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts",
+            "tag": "@NB-PARITY-073"
+          }
+        ],
+        "issues": ["ZEPPELIN-6729"],
+        "uncoveredOutcomes": []
+      }
+    },
+    {
+      "id": "NB-PARITY-074",
+      "name": "Read-only view shows the current user access",
+      "area": "permission",
+      "preconditions": [
+        "The saved-results fixture note (Markdown, Table, Text and Angular paragraphs with saved results) is imported.",
+        "The private read route is opened with notebookCoreRead, and notebookCoreReact for the React renderer.",
+        "The current user imported the note. Anonymous mode treats every user as owner, and with authentication the importer owns the note."
+      ],
+      "action": "Open the note on the private read route.",
+      "observableOutcomes": [
+        {
+          "id": "NB-PARITY-074-OUTCOME-001",
+          "description": "The access label names the strongest permission of the current user.",
+          "expected": "Your access: owner",
+          "renderers": {
+            "angular": "implemented",
+            "react": "not-implemented"
+          }
+        }
+      ],
+      "interpreter": null,
+      "implementationEvidence": [
+        {
+          "path": "zeppelin-web-angular/src/app/pages/workspace/notebook/core-read/notebook-core-read.component.html",
+          "symbol": "NotebookCoreReadComponent"
+        }
+      ],
+      "verificationEvidence": [
+        {
+          "path": "zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts",
+          "symbol": "Notebook read parity"
+        },
+        {
+          "path": "zeppelin-web-angular/e2e/models/notebook-core-read-page.ts",
+          "symbol": "NotebookCoreReadPage"
+        }
+      ],
+      "coverage": {
+        "status": "covered",
+        "tests": [
+          {
+            "path": "zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts",
+            "tag": "@NB-PARITY-074"
+          }
+        ],
+        "issues": ["ZEPPELIN-6729"],
+        "uncoveredOutcomes": []
+      }
+    },
+    {
+      "id": "NB-PARITY-075",
+      "name": "Read-only view reports a note that cannot be loaded",
+      "area": "lifecycle",
+      "preconditions": ["No note exists with the id NO_SUCH_NOTE."],
+      "action": "Open NO_SUCH_NOTE on the private read route.",
+      "observableOutcomes": [
+        {
+          "id": "NB-PARITY-075-OUTCOME-001",
+          "description": "The read status is failed.",
+          "expected": "failed",
+          "renderers": {
+            "angular": "implemented",
+            "react": "implemented"
+          }
+        },
+        {
+          "id": "NB-PARITY-075-OUTCOME-002",
+          "description": "The error says the note could not be loaded.",
+          "expected": "The note could not be loaded.",
+          "renderers": {
+            "angular": "implemented",
+            "react": "not-implemented"
+          }
+        },
+        {
+          "id": "NB-PARITY-075-OUTCOME-003",
+          "description": "No permissions are shown for a note that did not load.",
+          "expected": 0,
+          "renderers": {
+            "angular": "implemented",
+            "react": "not-implemented"
+          }
+        }
+      ],
+      "interpreter": null,
+      "implementationEvidence": [
+        {
+          "path": "zeppelin-web-angular/src/app/pages/workspace/notebook/core-read/notebook-core-read.component.html",
+          "symbol": "NotebookCoreReadComponent"
+        },
+        {
+          "path": "zeppelin-web-angular/projects/zeppelin-react/src/pages/NotebookReadSkeleton.tsx",
+          "symbol": "NotebookReadSkeleton"
+        }
+      ],
+      "verificationEvidence": [
+        {
+          "path": "zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts",
+          "symbol": "Notebook read parity"
+        },
+        {
+          "path": "zeppelin-web-angular/e2e/models/notebook-core-read-page.ts",
+          "symbol": "NotebookCoreReadPage"
+        }
+      ],
+      "coverage": {
+        "status": "covered",
+        "tests": [
+          {
+            "path": "zeppelin-web-angular/e2e/tests/notebook/core-read/notebook-read-parity.spec.ts",
+            "tag": "@NB-PARITY-075"
+          }
+        ],
+        "issues": ["ZEPPELIN-6729"],
+        "uncoveredOutcomes": []
+      }
     }
   ]
 }

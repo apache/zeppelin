@@ -72,6 +72,22 @@ export class NotebookCoreReadPage extends BasePage {
     return this.results.nth(index).locator('canvas').first();
   }
 
+  /**
+   * The geometry types G2 drew for a saved TABLE result, or null when it drew no chart. The Angular renderer records
+   * them in data-chart-geometry; the React renderer must record the same attribute when ZEPPELIN-6729 implements
+   * charts.
+   */
+  async resultChartGeometry(index: number): Promise<string | null> {
+    const chart = this.results
+      .nth(index)
+      .locator('[data-chart-geometry]')
+      .filter({ has: this.page.locator('canvas:visible') });
+    if (!(await chart.first().isVisible())) {
+      return null;
+    }
+    return chart.first().getAttribute('data-chart-geometry');
+  }
+
   resultTable(index: number): Locator {
     return this.results.nth(index).getByRole('table');
   }
