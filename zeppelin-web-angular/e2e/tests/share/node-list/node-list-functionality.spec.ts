@@ -66,8 +66,7 @@ test.describe('Node List Functionality', () => {
     await expect(testNote).toBeVisible({ timeout: 15000 });
     await testNote.hover();
 
-    // Click the delete icon (nz-popconfirm is on the <i> element)
-    const deleteIcon = testNote.locator('.operation i[nztype="delete"]');
+    const deleteIcon = testNote.getByRole('button', { name: 'Move note to Trash', exact: true });
     await deleteIcon.click();
 
     // Confirm the popconfirm dialog (ng-zorro en_US default is "OK", not "Yes")
