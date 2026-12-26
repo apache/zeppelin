@@ -13,6 +13,8 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { AssistantConnectionError, type AssistantRunEvent } from '@/entities/assistant/model/assistantContract';
+import { AssistantComposer } from '@/entities/assistant/ui/AssistantComposer';
+import { ConversationHeader } from '@/entities/assistant/ui/ConversationHeader';
 import { createAssistantFixture, type AssistantFixtureScenario } from '../fixtures/assistantFixture';
 import { ASSISTANT_HISTORY_CONVERSATIONS, FIXTURE_NOW } from '../fixtures/assistantFixtureData';
 import type { AssistantDataSource } from '../model/assistantDataSource';
@@ -21,6 +23,12 @@ import {
   AssistantConversationPanel as ConversationPanel,
   type AssistantConversationPanelProps
 } from './AssistantConversationPanel';
+import { ConversationMessages } from './ConversationMessages';
+
+// Spy on the component functions inside the panel's memo boundaries, keeping their real implementations.
+vi.mock('@/entities/assistant/ui/ConversationHeader', { spy: true });
+vi.mock('./ConversationMessages', { spy: true });
+vi.mock('@/entities/assistant/ui/AssistantComposer', { spy: true });
 
 const AssistantConversationPanel = ({
   source,
@@ -92,6 +100,59 @@ const streamingFixture = () => {
 };
 
 describe('AssistantConversationPanel', () => {
+  it('only runs the composer for draft edits and the message list for answer deltas', async () => {
+    const harness = streamingFixture();
+    await mountPanel(harness.source);
+    await select('Revenue analysis');
+    expect(ConversationHeader).toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    fireEvent.change(input(), { target: { value: 'Compare regions' } });
+    expect(AssistantComposer).toHaveBeenCalled();
+    expect(ConversationHeader).not.toHaveBeenCalled();
+    expect(ConversationMessages).not.toHaveBeenCalled();
+
+    fireEvent.click(send());
+    await flush();
+    vi.clearAllMocks();
+    await act(async () => harness.firstDelta.resolve());
+    await act(async () => harness.secondDelta.resolve());
+    expect(ConversationMessages).toHaveBeenCalled();
+    expect(ConversationHeader).not.toHaveBeenCalled();
+    expect(AssistantComposer).not.toHaveBeenCalled();
+    expect(within(messages()).getByText('Only revenue A continues')).toBeTruthy();
+    await act(async () => harness.finish.resolve());
+  });
+
+  it('keeps saved answers out of draft and streaming updates', async () => {
+    const harness = streamingFixture();
+    const renderAnswer = vi.fn((content: string) => <pre>{content}</pre>);
+    render(<AssistantConversationPanel source={harness.source} now={FIXTURE_NOW} renderAnswer={renderAnswer} />);
+    await flush();
+    await select('Revenue analysis');
+
+    const savedText = 'Revenue increased in all three regions, led by Europe.';
+    const saved = within(messages()).getByText(savedText);
+    renderAnswer.mockClear();
+    fireEvent.change(input(), { target: { value: 'Compare regions' } });
+    expect(input().value).toBe('Compare regions');
+    expect(renderAnswer).not.toHaveBeenCalled();
+
+    fireEvent.click(send());
+    await flush();
+    renderAnswer.mockClear();
+    await act(async () => harness.firstDelta.resolve());
+    const live = within(messages()).getByText('Only revenue A');
+    await act(async () => harness.secondDelta.resolve());
+
+    expect(renderAnswer).not.toHaveBeenCalledWith(savedText);
+    expect(within(messages()).getByText(savedText)).toBe(saved);
+    expect(within(messages()).getByText('Only revenue A continues')).toBe(live);
+    expect(input().readOnly).toBe(true);
+    await act(async () => harness.finish.resolve());
+    expect(input().readOnly).toBe(false);
+  });
+
   it('uses the supplied renderer for saved, streaming and failed partial answers', async () => {
     const harness = streamingFixture();
     render(
