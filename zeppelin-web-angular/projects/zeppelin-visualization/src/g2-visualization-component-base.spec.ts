@@ -21,13 +21,16 @@ import { Visualization } from './visualization';
 class TestChartComponent extends G2VisualizationComponentBase {
   container = new ElementRef(document.createElement('div'));
 
-  constructor(private draw: (chart: G2.Chart) => void) {
+  constructor(
+    private draw: (chart: G2.Chart) => void,
+    rows = [
+      { x: 1, y: 3 },
+      { x: 2, y: 5 }
+    ]
+  ) {
     super({
       getConfig: () => new GraphConfig(),
-      transformed: [
-        { x: 1, y: 3 },
-        { x: 2, y: 5 }
-      ]
+      transformed: rows
     } as unknown as Visualization);
     document.body.appendChild(this.container.nativeElement);
     this.chart = new G2.Chart({
@@ -65,5 +68,12 @@ describe('G2VisualizationComponentBase chart geometry', () => {
     component.render();
 
     expect(component.container.nativeElement.dataset.chartGeometry).toBe(geometry);
+  });
+
+  it('records no geometry when there are no rows to draw', () => {
+    component = new TestChartComponent(chart => chart.line().position('x*y'), []);
+    component.render();
+
+    expect(component.container.nativeElement.dataset.chartGeometry).toBe('');
   });
 });
