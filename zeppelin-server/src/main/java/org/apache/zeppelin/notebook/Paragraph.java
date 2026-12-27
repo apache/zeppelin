@@ -113,10 +113,20 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
   public static final class RunResult {
     private final Status status;
     private final InterpreterResult result;
+    private final boolean interpreterNotFound;
 
     private RunResult(Status status, InterpreterResult result) {
+      this(status, result, false);
+    }
+
+    private RunResult(Status status, InterpreterResult result, boolean interpreterNotFound) {
       this.status = status;
       this.result = result;
+      this.interpreterNotFound = interpreterNotFound;
+    }
+
+    public boolean isInterpreterNotFound() {
+      return interpreterNotFound;
     }
 
     public Status getStatus() {
@@ -195,9 +205,13 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
     }
 
     private void finish(Status status, InterpreterResult result) {
-      completion.complete(new RunResult(status, result));
-      dispatch.complete(status);
-      start.complete(status);
+      finish(new RunResult(status, result));
+    }
+
+    private void finish(RunResult result) {
+      completion.complete(result);
+      dispatch.complete(result.getStatus());
+      start.complete(result.getStatus());
     }
   }
 
@@ -543,7 +557,7 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
         mergeRunChanges(config, run.editorConfig, run.config);
         setStatus(Status.FINISHED);
         run.dispatch.complete(Status.PENDING);
-        finishRun(run, Status.FINISHED);
+        finishRun(run, new RunResult(Status.FINISHED, getReturn()));
         return;
       }
 
@@ -563,19 +577,18 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
       source.scheduler.submit(this);
       run.dispatch.complete(Status.PENDING);
     } catch (InterpreterNotFoundException e) {
-      setInterpreterNotFound(e, interpreterName);
-      finishRun(run, Status.ERROR);
+      InterpreterResult result = setInterpreterNotFound(e, interpreterName);
+      finishRun(run, new RunResult(Status.ERROR, result, true));
     } catch (RuntimeException e) {
       setUnexpectedException(e);
-      finishRun(run, Status.ERROR);
+      finishRun(run, new RunResult(Status.ERROR, getReturn()));
     }
   }
 
-  private void finishRun(Run run, Status status) {
-    InterpreterResult result = getReturn();
+  private void finishRun(Run run, RunResult result) {
     runSource = null;
     interpreterGroupId = null;
-    run.finish(status, result);
+    run.finish(result);
   }
 
   @Override
@@ -1102,7 +1115,8 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
     setInterpreterNotFound(e, intpText);
   }
 
-  private void setInterpreterNotFound(InterpreterNotFoundException e, String interpreterName) {
+  private InterpreterResult setInterpreterNotFound(InterpreterNotFoundException e,
+                                                   String interpreterName) {
     String message;
     if (StringUtils.isBlank(interpreterName)) {
       message = "No interpreter is bound to this note. "
@@ -1114,6 +1128,7 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
       new InterpreterResult(InterpreterResult.Code.ERROR, message);
     setReturn(intpResult, e);
     setStatus(Job.Status.ERROR);
+    return intpResult;
   }
 
   public void setUnexpectedException(Throwable e) {

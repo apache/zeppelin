@@ -729,7 +729,6 @@ public class Note implements JsonSerializable {
           }
         } catch (InterpreterNotFoundException e) {
           p.setInterpreterNotFound(e);
-          return;
         } finally {
           // reset params to the original value
           p.settings.setParams(originalParams);

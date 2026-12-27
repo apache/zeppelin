@@ -1019,7 +1019,7 @@ public class NotebookRestApi extends AbstractRestApi {
             new RestServiceCallback<>());
         if (run != null) {
           Paragraph.RunResult result = run.await();
-          if (run.wasDispatched()) {
+          if (run.wasDispatched() || result.isInterpreterNotFound()) {
             return notebookService.getNote(noteId, getServiceContext(), new RestServiceCallback<>(),
                 noteRun -> new JsonResponse<>(Status.OK, result.getResult()).build());
           }

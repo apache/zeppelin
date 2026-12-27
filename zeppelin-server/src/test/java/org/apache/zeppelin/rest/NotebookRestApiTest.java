@@ -17,6 +17,7 @@
 package org.apache.zeppelin.rest;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonObject;
 import com.google.gson.reflect.TypeToken;
 
 import jakarta.ws.rs.core.Response;
@@ -541,6 +542,32 @@ class NotebookRestApiTest extends AbstractTestRestApi {
   }
 
   @Test
+  void testRunParagraphSynchronouslyWithUnknownInterpreter() throws IOException {
+    String noteId = notebook.createNote("unknownInterpreter", anonymous);
+    try {
+      String paragraphId = notebook.processNote(noteId, note -> {
+        Paragraph paragraph = note.addNewParagraph(anonymous);
+        paragraph.setText("%missingInterpreter\nignored");
+        return paragraph.getId();
+      });
+
+      try (CloseableHttpResponse response =
+               httpPost("/notebook/run/" + noteId + "/" + paragraphId, "")) {
+        assertEquals(200, response.getStatusLine().getStatusCode());
+        JsonObject result = gson.fromJson(
+            EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8), JsonObject.class);
+        assertEquals("OK", result.get("status").getAsString());
+        JsonObject body = result.getAsJsonObject("body");
+        assertEquals("ERROR", body.get("code").getAsString());
+        assertEquals("Interpreter missingInterpreter not found",
+            body.getAsJsonArray("msg").get(0).getAsJsonObject().get("data").getAsString());
+      }
+    } finally {
+      notebook.removeNote(noteId, anonymous);
+    }
+  }
+
+  @Test
   void testCreateNote() throws Exception {
     LOGGER.info("Running testCreateNote");
     String message1 = "{\n\t\"notePath\" : \"test1\",\n\t\"addingEmptyParagraph\" : true\n}";
@@ -951,30 +978,44 @@ class NotebookRestApiTest extends AbstractTestRestApi {
   }
 
   @Test
+  void testRunAllParagraphContinuesAfterUnknownInterpreter() throws IOException {
+    String noteId = notebook.createNote("runAllUnknownInterpreter", anonymous);
+    try {
+      notebook.processNote(noteId, note -> {
+        note.addNewParagraph(anonymous).setText("%missingInterpreter\nignored");
+        note.addNewParagraph(anonymous).setText("%md\n# Reached next paragraph");
+        return null;
+      });
+
+      try (CloseableHttpResponse response =
+               httpPost("/notebook/job/" + noteId + "?blocking=true", "")) {
+        assertThat(response, isAllowed());
+      }
+
+      notebook.processNote(noteId, note -> {
+        assertEquals(Job.Status.ERROR, note.getParagraph(0).getStatus());
+        Paragraph next = note.getParagraph(1);
+        assertEquals(Job.Status.FINISHED, next.getStatus());
+        assertTrue(next.getReturn().message().get(0).getData().contains("Reached next paragraph"));
+        return null;
+      });
+    } finally {
+      notebook.removeNote(noteId, anonymous);
+    }
+  }
+
+  @Test
   void testRunAllParagraph_FirstFailed() throws IOException {
     LOGGER.info("Running testRunAllParagraph_FirstFailed");
     String note1Id = null;
     try {
       note1Id = notebook.createNote("note1", anonymous);
-      // 2 paragraphs
-      // P1:
-      //    %python
-      //    from __future__ import print_function
-      //    import time
-      //    time.sleep(1)
-      //    print(user2)
-      //
-      // P2:
-      //    %python
-      //    user2='abc'
-      //    print(user2)
-      //
       notebook.processNote(note1Id,
         note1 -> {
           Paragraph p1 = note1.addNewParagraph(AuthenticationInfo.ANONYMOUS);
           Paragraph p2 = note1.addNewParagraph(AuthenticationInfo.ANONYMOUS);
-          p1.setText("%python from __future__ import print_function\nimport time\ntime.sleep(1)\nprint(user2)");
-          p2.setText("%python user2='abc'\nprint(user2)");
+          p1.setText("%python\nraise RuntimeError('run-all execution failed')");
+          p2.setText("%md\n# This paragraph must not run");
           return null;
         });
 
@@ -988,7 +1029,8 @@ class NotebookRestApiTest extends AbstractTestRestApi {
           Paragraph p1 = note1.getParagraph(0);
           Paragraph p2 = note1.getParagraph(1);
           assertEquals(Job.Status.ERROR, p1.getStatus());
-          // p2 will be skipped because p1 is failed.
+          assertTrue(p1.getReturn().message().stream()
+              .anyMatch(message -> message.getData().contains("RuntimeError: run-all execution failed")));
           assertEquals(Job.Status.READY, p2.getStatus());
           return null;
         });

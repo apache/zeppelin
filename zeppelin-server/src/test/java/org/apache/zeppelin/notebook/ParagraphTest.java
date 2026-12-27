@@ -28,6 +28,7 @@ import org.apache.zeppelin.interpreter.Constants;
 import org.apache.zeppelin.interpreter.Interpreter;
 import org.apache.zeppelin.interpreter.Interpreter.FormType;
 import org.apache.zeppelin.interpreter.InterpreterContext;
+import org.apache.zeppelin.interpreter.InterpreterNotFoundException;
 import org.apache.zeppelin.interpreter.InterpreterOption;
 import org.apache.zeppelin.interpreter.InterpreterResult;
 import org.apache.zeppelin.interpreter.InterpreterResult.Code;
@@ -39,6 +40,7 @@ import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.resource.ResourcePool;
 import org.apache.zeppelin.scheduler.AbstractScheduler;
 import org.apache.zeppelin.scheduler.Job;
+import org.apache.zeppelin.scheduler.JobListener;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.apache.zeppelin.user.Credentials;
 import org.apache.zeppelin.user.UserCredentials;
@@ -71,6 +73,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -545,13 +548,37 @@ class ParagraphTest extends AbstractInterpreterTest {
   }
 
   @Test
+  void lookupErrorSurvivesClearingParagraphOutput() throws InterpreterNotFoundException {
+    Note note = mock(Note.class);
+    when(note.getCredentials()).thenReturn(mock(Credentials.class));
+    Paragraph paragraph = spy(new Paragraph("lookup-error", note, null));
+    AuthenticationInfo actor = new AuthenticationInfo("user");
+    doThrow(new InterpreterNotFoundException("missing"))
+        .when(paragraph).bindInterpreter("missing", "user");
+
+    JobListener listener = mock(JobListener.class);
+    doAnswer(invocation -> {
+      // Clear the shared output after the error is published, but before the run completes.
+      paragraph.setReturn(null, null);
+      return null;
+    }).when(listener).onStatusChange(eq(paragraph), any(), eq(Job.Status.ERROR));
+    paragraph.setListener(listener);
+
+    Paragraph.RunResult result = paragraph.submit(null, "%missing\nignored", actor).await();
+
+    assertNull(paragraph.getReturn());
+    assertTrue(result.isInterpreterNotFound());
+    assertEquals(Code.ERROR, result.getResult().code());
+    assertEquals("Interpreter missing not found", result.getResult().message().get(0).getData());
+  }
+
+  @Test
   void testInterpreterNotFoundMessageWhenIntpTextIsNull() {
     Note note = createNote();
     Paragraph paragraph = new Paragraph(note, null);
     // When no interpreter is specified, intpText is empty
     paragraph.setText("some code without interpreter");
-    paragraph.setInterpreterNotFound(
-        new org.apache.zeppelin.interpreter.InterpreterNotFoundException("test"));
+    paragraph.setInterpreterNotFound(new InterpreterNotFoundException("test"));
 
     InterpreterResult result = paragraph.getReturn();
     assertEquals(Code.ERROR, result.code());
@@ -565,8 +592,7 @@ class ParagraphTest extends AbstractInterpreterTest {
     Note note = createNote();
     Paragraph paragraph = new Paragraph(note, null);
     paragraph.setText("%invalid some code");
-    paragraph.setInterpreterNotFound(
-        new org.apache.zeppelin.interpreter.InterpreterNotFoundException("test"));
+    paragraph.setInterpreterNotFound(new InterpreterNotFoundException("test"));
 
     InterpreterResult result = paragraph.getReturn();
     assertEquals(Code.ERROR, result.code());
