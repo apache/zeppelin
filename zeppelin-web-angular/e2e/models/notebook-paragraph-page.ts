@@ -144,11 +144,6 @@ export class NotebookParagraphPage extends BasePage {
     await this.addParagraphBelowLink.click();
   }
 
-  async focusFormParagraph(): Promise<void> {
-    await this.page.locator('zeppelin-notebook-paragraph').filter({ has: this.formPassword }).focus();
-    await expect(this.paragraphContainer.locator('.paragraph.focused')).toBeVisible();
-  }
-
   async submitFormAndVerifyLock(): Promise<void> {
     // Python clears the form definitions shortly after PENDING, before Playwright can poll each field.
     const lock = await this.paragraphContainer.evaluateHandle(container => {

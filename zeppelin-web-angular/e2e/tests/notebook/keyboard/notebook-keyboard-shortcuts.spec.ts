@@ -11,6 +11,7 @@
  */
 
 import { expect, test } from '@playwright/test';
+import { NotebookActionBarPage } from 'e2e/models/notebook-action-bar-page';
 import { NotebookKeyboardPage } from 'e2e/models/notebook-keyboard-page';
 import {
   addPageAnnotationBeforeEach,
@@ -32,9 +33,21 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
 
   let keyboardPage: NotebookKeyboardPage;
   let testNotebook: { noteId: string; paragraphId: string };
+  let editorSettings: Map<string, { language?: string; editOnDblClick?: boolean }>;
 
   test.beforeEach(async ({ page }) => {
     keyboardPage = new NotebookKeyboardPage(page);
+    editorSettings = new Map();
+    page.on('websocket', socket => {
+      socket.on('framereceived', ({ payload }) => {
+        if (typeof payload === 'string' && payload.includes('"EDITOR_SETTING"')) {
+          const { op, data } = JSON.parse(payload);
+          if (op === 'EDITOR_SETTING') {
+            editorSettings.set(data.paragraphId, data.editor);
+          }
+        }
+      });
+    });
 
     await page.goto('/#/');
     await waitForZeppelinReady(page);
@@ -68,12 +81,18 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
 
   test.describe('ParagraphActions.Run: Shift+Enter', () => {
     test('should execute markdown paragraph with Shift+Enter', { tag: '@NB-PARITY-005' }, async () => {
-      // Given: A paragraph with markdown content
-      await keyboardPage.tryFocusCodeEditor();
+      const { paragraphId } = testNotebook;
+      await expect.poll(() => editorSettings.get(paragraphId)?.language).toBe('python');
       await keyboardPage.setCodeEditorContent('%md\n# Test Heading\n\nThis is **bold** text.');
 
-      // Verify content was set (setCodeEditorContent already gated on the rendered text)
-      await expect(keyboardPage.editorLines.first()).toContainText('Test Heading');
+      // Wait for the settings for this paragraph, not just its rendered source text.
+      await expect
+        .poll(() => editorSettings.get(paragraphId))
+        .toMatchObject({
+          language: 'markdown',
+          editOnDblClick: true
+        });
+      const paragraph = keyboardPage.getParagraphByIndex(0);
 
       // When: User presses Shift+Enter
       await keyboardPage.pressRunParagraph();
@@ -81,6 +100,12 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
       // waitForParagraphExecution gates on the status text, so it is the assertion and throws if the run never settles.
       await keyboardPage.waitForParagraphExecution(0);
       await expect(keyboardPage.paragraphResult.getByRole('heading', { name: 'Test Heading' })).toBeVisible();
+      await expect(paragraph.locator('zeppelin-notebook-paragraph-code-editor')).toBeHidden();
+      await expect(paragraph).toBeFocused();
+
+      const titleWasVisible = await keyboardPage.isTitleVisible(0);
+      await keyboardPage.pressSwitchTitleShow();
+      await expect.poll(() => keyboardPage.isTitleVisible(0)).toBe(!titleWasVisible);
     });
   });
 
@@ -459,23 +484,43 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
   // ===== UI TOGGLE SHORTCUTS =====
 
   test.describe('ParagraphActions.SwitchEditor: Control+Alt+E', () => {
-    test('should toggle the focused editor with Control+Alt+E', async () => {
+    test('should hide the focused editor and keep paragraph shortcuts working', async () => {
       await keyboardPage.tryFocusCodeEditor(0);
       await keyboardPage.setCodeEditorContent('%python\nprint("First paragraph")', 0);
       await keyboardPage.pressInsertBelow();
       await keyboardPage.waitForParagraphCountChange(2);
-      await keyboardPage.tryFocusCodeEditor(1);
+      await expect(keyboardPage.getParagraphByIndex(1).getByRole('textbox', { name: 'Editor content' })).toBeFocused();
       await keyboardPage.setCodeEditorContent('%python\nprint("Second paragraph")', 1);
       await keyboardPage.tryFocusCodeEditor(0);
 
-      const initialEditorVisibility = await keyboardPage.isEditorVisible(0);
       const secondEditorVisibility = await keyboardPage.isEditorVisible(1);
 
       await keyboardPage.pressSwitchEditor();
 
-      await expect.poll(() => keyboardPage.isEditorVisible(0), { timeout: 10000 }).toBe(!initialEditorVisibility);
+      await expect.poll(() => keyboardPage.isEditorVisible(0)).toBe(false);
       expect(await keyboardPage.isEditorVisible(1)).toBe(secondEditorVisibility);
+      await expect(keyboardPage.getParagraphByIndex(0)).toBeFocused();
+
+      const titleWasVisible = await keyboardPage.isTitleVisible(0);
+      await keyboardPage.pressSwitchTitleShow();
+      await expect.poll(() => keyboardPage.isTitleVisible(0)).toBe(!titleWasVisible);
     });
+  });
+
+  test('should keep toolbar focus when hiding the selected paragraph editor', async ({ page }) => {
+    const paragraph = keyboardPage.getParagraphByIndex(0);
+    const editor = paragraph.locator('zeppelin-notebook-paragraph-code-editor');
+    const { showHideCodeButton } = new NotebookActionBarPage(page);
+
+    await keyboardPage.tryFocusCodeEditor(0);
+    await expect(editor).toBeVisible();
+    await showHideCodeButton.focus();
+    await expect(paragraph.locator('.paragraph')).toHaveClass(/\bfocused\b/);
+
+    await page.keyboard.press('Enter');
+
+    await expect(editor).toBeHidden();
+    await expect(showHideCodeButton).toBeFocused();
   });
 
   test.describe('ParagraphActions.SwitchEnable: Control+Alt+R', () => {
