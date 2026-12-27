@@ -214,6 +214,13 @@ const captureExecution = async (
   }
 };
 
+// Output can still arrive after the terminal PARAGRAPH, so a capture that closed too early is missing the end.
+const appendedOutput = (fixture: TransportFixture): string =>
+  websocketMessages(fixture, 'receive')
+    .filter(message => message.op === 'PARAGRAPH_APPEND_OUTPUT')
+    .map(message => message.data?.data)
+    .join('');
+
 const writeFixture = (name: string, fixture: TransportFixture): void => {
   if (process.env.ZEPPELIN_WRITE_EXECUTION_FIXTURES !== '1') return;
   const directory = process.env.ZEPPELIN_E2E_FIXTURE_OUTPUT_DIR ?? resolve('e2e/fixtures/notebook-execution');
@@ -268,6 +275,7 @@ test.describe('Notebook execution transport capture', () => {
         progress: executionOperationNames.includes('PROGRESS'),
         update: executionOperationNames.includes('PARAGRAPH_UPDATE_OUTPUT')
       }).toEqual({ append: streaming, progress: streaming, update: streaming });
+      expect(appendedOutput(fixture)).toBe(streaming ? 'first\nsecond\n' : '');
       writeFixture(streaming ? 'streaming-enabled' : 'streaming-disabled', fixture);
     } finally {
       await deleteNotebook(page, noteId);
@@ -298,6 +306,7 @@ test.describe('Notebook execution transport capture', () => {
       const cancelled = terminal?.data?.paragraph as { results?: { code?: string }; status?: string } | undefined;
       expect(cancelled?.status).toBe('ABORT');
       expect(cancelled?.results?.code).toBe('INCOMPLETE');
+      expect(appendedOutput(fixture)).toBe('started\n');
       writeFixture('cancel', fixture);
     } finally {
       await deleteNotebook(page, noteId);

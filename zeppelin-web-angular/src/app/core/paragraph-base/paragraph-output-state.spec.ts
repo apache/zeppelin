@@ -13,6 +13,9 @@
 import { DatasetType, ParagraphIResultsMsgItem } from '@zeppelin/sdk';
 import { describe, expect, it } from 'vitest';
 
+import cancelExecution from '../../../../e2e/fixtures/notebook-execution/cancel.json?raw';
+import streamingDisabled from '../../../../e2e/fixtures/notebook-execution/streaming-disabled.json?raw';
+import streamingEnabled from '../../../../e2e/fixtures/notebook-execution/streaming-enabled.json?raw';
 import capture from './paragraph-output-stream.capture.json';
 import { ParagraphOutputState } from './paragraph-output-state';
 
@@ -147,5 +150,25 @@ describe('ParagraphOutputState', () => {
     expect(events.map(event => event.op)).toEqual(['PARAGRAPH']);
     expect(() => replay(state, events)).not.toThrow();
     expect(state.snapshot()).toEqual([{ type: DatasetType.TEXT, data: 'first\nsecond\nthird\n' }]);
+  });
+
+  it.each([
+    // The last APPEND arrives after FINISHED, so output that is still open would show "second" twice.
+    ['streaming-enabled', streamingEnabled, ['first\nsecond\n']],
+    ['streaming-disabled', streamingDisabled, ['first\nsecond\n']],
+    ['cancel', cancelExecution, ['started\n', 'Paragraph received a SIGTERM\nExitValue: 143']]
+  ])('shows the final output of the %s execution capture', (_name, raw, output) => {
+    const state = new ParagraphOutputState();
+    const { records } = JSON.parse(raw) as { records: Array<{ websocket: { payloadText: string } }> };
+    const events = records.map(record => JSON.parse(record.websocket.payloadText) as CapturedEvent);
+    state.reset();
+
+    // PENDING and RUNNING carry no output. The rest are applied in the captured order.
+    replay(
+      state,
+      events.filter(({ data }) => !['PENDING', 'RUNNING'].includes(data.paragraph?.status ?? ''))
+    );
+
+    expect(state.snapshot()).toEqual(output.map(data => ({ type: DatasetType.TEXT, data })));
   });
 });

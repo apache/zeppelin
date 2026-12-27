@@ -417,6 +417,11 @@ through the production read transport and Core.
 `e2e/fixtures/notebook-execution/` stores version 1 captures of running and cancelling a paragraph with the `sh`
 interpreter, with paragraph status and progress streaming enabled and disabled.
 `npm run check:core-contract-fixtures` validates and replays them.
+Use only the received messages as the contract. The capture writes the sent messages itself, and they differ from
+what the notebook sends. A run that ends in `ERROR` and a second run of the same paragraph are not captured.
+
+The stored captures come from Apache master commit `a0d243008016a668faf76cc606625bc8509059a9`, not the lifecycle
+baseline. Check out that commit, or a newer one to update all three files.
 
 Prepare the baseline checkout and the server helper as in [Prepare the baseline](#prepare-the-baseline), and
 build the shell interpreter there with `./mvnw install -DskipTests -pl shell -am`. Use a regular clone, because the

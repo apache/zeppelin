@@ -38,7 +38,7 @@ const paragraphTextOutput = paragraph =>
     .map(message => message.data)
     .join('');
 
-const replay = async fixture => {
+const assertReplays = async fixture => {
   const routeHandlers = [];
   const socketHandlers = [];
   const received = [];
@@ -70,13 +70,36 @@ const replay = async fixture => {
     );
   }
   adapter.assertComplete();
-  return received;
+  const contents = messages => messages.map(({ op, data }) => ({ op, data }));
+  assert.deepEqual(contents(received), contents(operations(fixture, 'receive')));
 };
 
-const resequence = fixture => ({
-  ...fixture,
-  records: fixture.records.map((record, index) => ({ ...record, sequence: index + 1 }))
-});
+const appendedOutput = fixture =>
+  operations(fixture, 'receive')
+    .filter(message => message.op === 'PARAGRAPH_APPEND_OUTPUT')
+    .map(message => message.data.data)
+    .join('');
+
+/** The run, its cancel and every message about its output must name the paragraph that reached the final status. */
+const assertOneExecution = (fixture, finalStatus) => {
+  const { id } = terminalParagraph(fixture).data.paragraph;
+  const messages = operations(fixture);
+  const targeted = messages.filter(({ op }) =>
+    /^(RUN_PARAGRAPH|CANCEL_PARAGRAPH|PROGRESS|PARAGRAPH_.*_OUTPUT)$/.test(op)
+  );
+  assert.equal(targeted.filter(({ op }) => op === 'RUN_PARAGRAPH').length, 1);
+  for (const { op, data } of targeted) {
+    assert.equal(data.paragraphId ?? data.id, id, `${op} paragraph`);
+  }
+  const statuses = messages
+    .filter(({ op, data }) => op === 'PARAGRAPH' && data.paragraph.id === id)
+    .map(({ data }) => data.paragraph.status);
+  // The server may send the same status more than once.
+  assert.deepEqual(
+    statuses.filter((status, index) => status !== statuses[index - 1]),
+    ['PENDING', 'RUNNING', finalStatus]
+  );
+};
 
 test('streaming-enabled execution captures and replays progress, update, append and terminal delivery', async () => {
   const fixture = await loadFixture('streaming-enabled');
@@ -88,32 +111,10 @@ test('streaming-enabled execution captures and replays progress, update, append 
   for (const operation of ['PROGRESS', 'PARAGRAPH_UPDATE_OUTPUT', 'PARAGRAPH_APPEND_OUTPUT']) {
     assert.ok(captured.includes(operation), `missing captured ${operation}`);
   }
-  const terminal = terminalParagraph(fixture);
-  assert.equal(terminal?.data.paragraph.status, 'FINISHED');
-  assert.equal(paragraphTextOutput(terminal), 'first\nsecond\n');
-  const run = operations(fixture, 'send').find(message => message.op === 'RUN_PARAGRAPH');
-  assert.equal(run?.data.id, terminal.data.paragraph.id);
-  for (const message of operations(fixture, 'receive').filter(({ op }) =>
-    /^(PROGRESS|PARAGRAPH_.*_OUTPUT)$/.test(op)
-  )) {
-    assert.equal(message.data.paragraphId ?? message.data.id, terminal.data.paragraph.id, `${message.op} paragraph`);
-  }
-
-  const replayed = await replay(fixture);
-  assert.deepEqual(
-    replayed.map(message => message.op),
-    captured
-  );
-  assert.equal(
-    terminalParagraph({
-      records: replayed.map((message, index) => ({
-        kind: 'websocket',
-        sequence: index + 1,
-        websocket: { direction: 'receive', payloadText: JSON.stringify(message) }
-      }))
-    })?.data.paragraph.status,
-    'FINISHED'
-  );
+  assert.equal(paragraphTextOutput(terminalParagraph(fixture)), 'first\nsecond\n');
+  assert.equal(appendedOutput(fixture), 'first\nsecond\n');
+  assertOneExecution(fixture, 'FINISHED');
+  await assertReplays(fixture);
 });
 
 test('all captures record the same Apache master server and exactly the operations they contain', async () => {
@@ -149,15 +150,9 @@ test('streaming-disabled execution omits incremental events and retains a termin
     ),
     false
   );
-  const terminal = terminalParagraph(fixture);
-  assert.equal(terminal?.data.paragraph.status, 'FINISHED');
-  assert.equal(paragraphTextOutput(terminal), 'first\nsecond\n');
-  const replayed = await replay(fixture);
-  assert.deepEqual(
-    replayed.map(message => message.op),
-    received.map(message => message.op)
-  );
-  assert.equal(paragraphTextOutput(replayed.findLast(message => message.op === 'PARAGRAPH')), 'first\nsecond\n');
+  assert.equal(paragraphTextOutput(terminalParagraph(fixture)), 'first\nsecond\n');
+  assertOneExecution(fixture, 'FINISHED');
+  await assertReplays(fixture);
 });
 
 test('cancellation replays run and explicit cancel before an ABORT terminal paragraph', async () => {
@@ -169,64 +164,13 @@ test('cancellation replays run and explicit cancel before an ABORT terminal para
       .filter(operation => operation !== 'GET_NOTE'),
     ['RUN_PARAGRAPH', 'CANCEL_PARAGRAPH']
   );
-  const terminal = terminalParagraph(fixture)?.data.paragraph;
-  assert.equal(terminal?.status, 'ABORT');
+  assert.equal(appendedOutput(fixture), 'started\n');
+  assertOneExecution(fixture, 'ABORT');
   // A cancel that never reached the process ends in ABORT too, but with a SUCCESS result.
-  assert.equal(terminal.results.code, 'INCOMPLETE');
+  assert.equal(terminalParagraph(fixture).data.paragraph.results.code, 'INCOMPLETE');
   const order = operations(fixture).map(message => `${message.op}:${message.data?.paragraph?.status ?? ''}`);
   const cancelAt = order.indexOf('CANCEL_PARAGRAPH:');
   assert.ok(order.indexOf('PARAGRAPH_APPEND_OUTPUT:') < cancelAt, 'cancel must follow the first output');
   assert.ok(cancelAt < order.indexOf('PARAGRAPH:ABORT'), 'cancel must precede the terminal ABORT');
-  const replayed = await replay(fixture);
-  assert.equal(replayed.findLast(message => message.op === 'PARAGRAPH')?.data.paragraph.status, 'ABORT');
-});
-
-test('replay preserves a delayed APPEND after UPDATE without treating one capture order as universal', async () => {
-  const fixture = await loadFixture('streaming-enabled');
-  const records = [...fixture.records];
-  const appendIndex = records.findIndex(record => envelope(record).op === 'PARAGRAPH_APPEND_OUTPUT');
-  const [append] = records.splice(appendIndex, 1);
-  const terminalIndex = records.findLastIndex(record => envelope(record).op === 'PARAGRAPH');
-  records.splice(terminalIndex, 0, append);
-  const variant = resequence({ ...fixture, records });
-
-  const opOrder = recordList => recordList.map(record => envelope(record).op);
-  assert.notDeepEqual(opOrder(variant.records), opOrder(fixture.records));
-  assert.ok(
-    records.indexOf(append) < records.findLastIndex(record => envelope(record).op === 'PARAGRAPH'),
-    'moved APPEND must still precede the terminal PARAGRAPH'
-  );
-  assert.deepEqual(validateFixture(variant), []);
-  const received = await replay(variant);
-  const outputs = messages =>
-    messages
-      .filter(message => ['PARAGRAPH_UPDATE_OUTPUT', 'PARAGRAPH_APPEND_OUTPUT'].includes(message.op))
-      .map(message => [message.op, message.data.data]);
-  // Whether the last APPEND arrives before or after the terminal PARAGRAPH differs between captures.
-  assert.deepEqual(outputs(received), outputs(operations(variant, 'receive')));
-  assert.deepEqual(outputs(received)[0], ['PARAGRAPH_UPDATE_OUTPUT', '']);
-});
-
-test('replay delivers an APPEND delayed until after the terminal PARAGRAPH', async () => {
-  const fixture = await loadFixture('streaming-enabled');
-  const records = [...fixture.records];
-  const terminalIndex = records.findLastIndex(record => envelope(record).op === 'PARAGRAPH');
-  const appendIndex = records.findIndex(record => envelope(record).op === 'PARAGRAPH_APPEND_OUTPUT');
-  assert.ok(appendIndex >= 0 && appendIndex < terminalIndex, 'fixture needs an APPEND before the terminal PARAGRAPH');
-  const [append] = records.splice(appendIndex, 1);
-  records.push(append);
-  const variant = resequence({ ...fixture, records });
-
-  const opOrder = recordList => recordList.map(record => envelope(record).op);
-  assert.notDeepEqual(opOrder(variant.records), opOrder(fixture.records));
-  assert.deepEqual(validateFixture(variant), []);
-  const received = await replay(variant);
-  const delayed = envelope(append).data.data;
-  const deliveredAt = received.findIndex(
-    message => message.op === 'PARAGRAPH_APPEND_OUTPUT' && message.data.data === delayed
-  );
-  const terminalAt = received.findLastIndex(message => message.op === 'PARAGRAPH');
-  assert.equal(received[terminalAt].data.paragraph.status, 'FINISHED');
-  assert.ok(terminalAt >= 0 && deliveredAt > terminalAt, 'moved APPEND must be delivered after the terminal PARAGRAPH');
-  assert.equal(deliveredAt, received.length - 1);
+  await assertReplays(fixture);
 });
