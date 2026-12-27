@@ -516,11 +516,12 @@ public class NotebookRestApi extends AbstractRestApi {
     return notebook.processNote(noteId,
       note -> {
         AuthenticationInfo subject = new AuthenticationInfo(authenticationService.getPrincipal());
-        if (request.getParagraphs() != null) {
+        if (request.getParagraphs() != null && !request.getParagraphs().isEmpty()) {
           for (NewParagraphRequest paragraphRequest : request.getParagraphs()) {
             Paragraph p = note.addNewParagraph(subject);
             initParagraph(p, paragraphRequest, user);
           }
+          notebook.saveNote(note, subject);
         }
         return new JsonResponse<>(Status.OK, "", note.getId()).build();
       });
