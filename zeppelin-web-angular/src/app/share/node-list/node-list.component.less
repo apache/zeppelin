@@ -22,9 +22,26 @@
     position: relative;
 
     &.header-mode {
-      .operation {
+      .node .operation {
         display: none;
       }
+    }
+  }
+  button {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: @link-color;
+    font: inherit;
+    cursor: pointer;
+
+    &:hover, &:focus-visible {
+      color: @link-active-color;
+    }
+
+    &:focus-visible {
+      outline: 2px solid currentColor;
+      outline-offset: -1px;
     }
   }
   .rename {
@@ -65,16 +82,17 @@
     }
 
     .operation {
+      // Keep actions in the tab order when approaching a row from either direction.
+      display: inline-flex;
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
       flex-shrink: 0;
       margin-left: 12px;
 
-      i {
+      button {
         font-size: 12px;
-        display: none;
-
-        &:hover {
-          color: @link-active-color;
-        }
+        padding: 0 2px;
       }
     }
 
@@ -84,11 +102,11 @@
       }
     }
 
-    &:hover, &.active {
+    &:hover, &:focus-within, &.active {
       .operation {
-        i {
-          display: inline-block;
-        }
+        position: static;
+        opacity: 1;
+        pointer-events: auto;
       }
     }
   }

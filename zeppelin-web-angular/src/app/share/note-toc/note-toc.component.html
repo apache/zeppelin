@@ -19,11 +19,11 @@
     </div>
   }
   @for (row of rows; track row) {
-    <div class="toc-row" (click)="onRowClick(row.paragraphId)">
+    <button type="button" class="toc-row" (click)="onRowClick(row.paragraphId)">
       @for (_ of Arr(row.level); track _) {
-        <div class="toc-indent">&nbsp;</div>
+        <span class="toc-indent" aria-hidden="true">&nbsp;</span>
       }
       <span [class.toc-top-level-heading]="row.level === 1">{{ row.title }}</span>
-    </div>
+    </button>
   }
 </div>

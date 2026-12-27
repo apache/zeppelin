@@ -102,7 +102,7 @@ test.describe('Note Create Modal', () => {
     await page.goto('/#/');
     await waitForZeppelinReady(page);
     await page.locator('zeppelin-node-list').waitFor({ state: 'visible', timeout: 15000 });
-    await expect(page.locator('a.name[data-testid="folder-TestFolder"]')).toBeVisible();
+    await expect(page.getByTestId('folder-TestFolder')).toBeVisible();
   });
 
   test('Given Create Note modal is open, When clicking close button, Then modal should close', async () => {

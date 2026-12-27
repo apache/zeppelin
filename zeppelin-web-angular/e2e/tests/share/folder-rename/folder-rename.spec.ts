@@ -49,7 +49,7 @@ test.describe.serial('Folder Rename', () => {
       .filter({ has: folderRenamePage.page.getByTestId(`folder-${testFolderName}`) })
       // JUSTIFIED: filter already narrows to target folder; first() handles nested .node structure
       .first();
-    const renameButton = folderNode.locator('.folder .operation a[nz-tooltip][nztooltiptitle="Rename folder"]');
+    const renameButton = folderNode.getByRole('button', { name: 'Rename folder', exact: true });
     await expect(renameButton).toHaveCount(1);
   });
 
@@ -119,7 +119,7 @@ test.describe.serial('Folder Rename', () => {
       .filter({ has: folderRenamePage.page.getByTestId(`folder-${testFolderName}`) })
       // JUSTIFIED: filter already narrows to target folder; first() handles nested .node structure
       .first();
-    await expect(folderNode.locator('.folder .operation a[nztooltiptitle*="Move folder to Trash"]')).toBeVisible();
+    await expect(folderNode.getByRole('button', { name: 'Move folder to Trash', exact: true })).toBeVisible();
   });
 
   test('Given folder exists, When clicking delete icon, Then delete confirmation should appear', async () => {

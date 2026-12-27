@@ -28,7 +28,7 @@ export class NoteCreateModal extends BasePage {
     this.noteNameInput = page.locator('input[name="noteName"]');
     this.interpreterDropdown = page.locator('nz-select[name="defaultInterpreter"]');
     this.folderInfoAlert = page.getByText("Use '/' to create folders");
-    this.createButton = page.getByRole('button', { name: 'Create' });
+    this.createButton = this.modal.getByRole('button', { name: 'Create', exact: true });
   }
 
   async close(): Promise<void> {

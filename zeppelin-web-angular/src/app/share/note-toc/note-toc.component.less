@@ -51,14 +51,27 @@
   }
 
   .toc-row {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    color: inherit;
+    text-align: start;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     cursor: pointer;
     transition: all 0.1s ease;
 
-    &:hover {
+    &:hover, &:focus-visible {
       color: #3071A9;
+    }
+
+    &:focus-visible {
+      outline: 2px solid currentColor;
+      outline-offset: -2px;
     }
   }
 

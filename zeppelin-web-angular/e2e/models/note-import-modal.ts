@@ -41,7 +41,7 @@ export class NoteImportModal extends BasePage {
     });
     this.fileSizeLimit = page.locator('.ant-upload-hint strong');
     this.urlInput = page.locator('input[name="importUrl"]');
-    this.importNoteButton = page.getByRole('button', { name: 'Import Note' });
+    this.importNoteButton = this.modal.getByRole('button', { name: 'Import Note', exact: true });
     this.errorAlert = page.locator('nz-alert[nztype="error"]');
   }
 
