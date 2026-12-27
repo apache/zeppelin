@@ -76,6 +76,11 @@ export const evaluateParityGate = (registry, report, renderer, hash) => {
   const outcomes = [];
   for (const scenario of registry.scenarios) {
     const scenarioRuns = runs.filter(run => run.scenarios.has(scenario.id));
+    const required = scenario.observableOutcomes.filter(outcome => outcome.renderers?.[renderer] === 'implemented');
+    // A run can fail after its last outcome, such as in teardown. No single outcome explains that, so none passes.
+    const failedAfterOutcomes = scenarioRuns.some(
+      run => run.status !== 'passed' && required.every(outcome => run.passed.has(outcome.id))
+    );
     for (const outcome of scenario.observableOutcomes) {
       if (!outcome.renderers) {
         continue;
@@ -93,8 +98,10 @@ export const evaluateParityGate = (registry, report, renderer, hash) => {
       } else if (scenarioRuns.some(run => run.notImplemented.has(outcome.id))) {
         // The spec ran with a registry that still said not-implemented.
         verdict('not-implemented');
+      } else if (failedAfterOutcomes) {
+        verdict('failed');
       } else if (scenarioRuns.every(run => run.passed.has(outcome.id))) {
-        // Recorded only after its assertion passed, so a later failure in the same test does not undo it.
+        // Recorded only after its assertion passed. The outcome that failed later in the same test fails the gate.
         verdict('passed');
       } else if (scenarioRuns.every(run => run.status === 'passed')) {
         // The test passed without asserting this outcome.

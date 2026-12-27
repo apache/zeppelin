@@ -92,6 +92,18 @@ test('fails the outcome whose assertion failed, keeping the ones asserted before
   });
 });
 
+test('fails every outcome when a test did not pass although it recorded all of them', () => {
+  for (const status of ['failed', 'timedOut', 'interrupted', 'skipped']) {
+    const tests = [run('angular', 'passed', both), run('angular', status, both)];
+
+    assert.deepEqual(
+      Object.values(statuses(evaluateParityGate(registry(), report(...tests), 'angular', HASH))),
+      ['failed', 'failed'],
+      status
+    );
+  }
+});
+
 test('fails outcomes the registry marks not-implemented for the renderer, even when the test passed', () => {
   const outcomes = evaluateParityGate(registry('not-implemented'), report(run('react', 'passed')), 'react', HASH);
 

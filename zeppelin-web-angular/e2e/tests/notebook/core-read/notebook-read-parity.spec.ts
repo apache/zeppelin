@@ -101,15 +101,19 @@ test.describe('Notebook read parity', () => {
 
           await verifyOutcome<number>(renderer, 'NB-PARITY-072-OUTCOME-001', ids, async expected => {
             await expect(readPage.results).toHaveCount(expected);
+            await expect(readPage.results.filter({ visible: true })).toHaveCount(expected);
           });
           await verifyOutcome<string>(renderer, 'NB-PARITY-072-OUTCOME-002', ids, async expected => {
-            await expect(readPage.results.nth(0)).toContainText(expected);
+            // The fixture saves <strong>, so markup printed as text does not match.
+            await expect(readPage.results.nth(0).locator('strong').getByText(expected, { exact: true })).toBeVisible();
           });
           await verifyOutcome<string>(renderer, 'NB-PARITY-072-OUTCOME-003', ids, async expected => {
-            await expect(readPage.results.nth(2)).toContainText(expected);
+            await expect(readPage.results.nth(2).getByText(expected)).toBeVisible();
           });
           await verifyOutcome<string>(renderer, 'NB-PARITY-072-OUTCOME-004', ids, async expected => {
+            await expect(readPage.unsupportedResults).toBeVisible();
             await expect(readPage.unsupportedResults).toHaveAttribute('data-result-type', expected);
+            await expect(readPage.unsupportedResults).toContainText(expected);
           });
         }
       );
@@ -145,6 +149,7 @@ test.describe('Notebook read parity', () => {
           await open(noteId);
 
           await verifyOutcome<string>(renderer, 'NB-PARITY-074-OUTCOME-001', { noteId }, async expected => {
+            await expect(readPage.permissions).toBeVisible();
             await expect(readPage.permissions).toHaveText(expected);
           });
         }
@@ -161,6 +166,7 @@ test.describe('Notebook read parity', () => {
             await expect(readPage.readStatus(expected)).toBeVisible();
           });
           await verifyOutcome<string>(renderer, 'NB-PARITY-075-OUTCOME-002', ids, async expected => {
+            await expect(readPage.error).toBeVisible();
             await expect(readPage.error).toContainText(expected);
           });
           await verifyOutcome<number>(renderer, 'NB-PARITY-075-OUTCOME-003', ids, async expected => {
@@ -191,7 +197,9 @@ test.describe('Notebook read parity', () => {
           const ids = { noteId, revisionId: revisionId! };
 
           await verifyOutcome<string>(renderer, 'NB-PARITY-071-OUTCOME-001', ids, async expected => {
-            await expect(readPage.shows(expected)).toBeVisible();
+            // The id comes from the URL, so it is shown even when the revision fails to load.
+            await expect(readPage.readStatus('ready')).toBeVisible();
+            await expect(readPage.shownRevision(expected)).toBeVisible();
           });
           await verifyOutcome<string>(renderer, 'NB-PARITY-071-OUTCOME-002', ids, async expected => {
             await expect(readPage.paragraphTitles.first()).toHaveText(expected);

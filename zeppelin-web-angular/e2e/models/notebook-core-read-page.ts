@@ -67,6 +67,11 @@ export class NotebookCoreReadPage extends BasePage {
       .or(this.skeleton.getByText(id, { exact: true }));
   }
 
+  /** The revision label the user sees. The Angular view also sets data-revision-id, which nobody sees. */
+  shownRevision(id: string): Locator {
+    return this.revisionBadge.filter({ hasText: id }).or(this.skeleton.getByText(id, { exact: true }));
+  }
+
   /** The rendered chart of a saved TABLE result; G2 draws into a canvas. */
   resultChart(index: number): Locator {
     return this.results.nth(index).locator('canvas').first();
