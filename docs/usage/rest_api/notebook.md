@@ -907,7 +907,7 @@ Notebooks REST API supports the following operations: List, Create, Get, Delete,
     <col width="200">
     <tr>
       <td>Description</td>
-      <td markdown="span">This ```PUT``` method update paragraph contents using given id, e.g. <code>{"text": "hello"}</code>
+      <td markdown="span">This ```PUT``` method updates paragraph contents using given id, e.g. <code>{"text": "hello"}</code>. Both <code>text</code> and <code>title</code> are optional; an omitted field is left unchanged. To update only the title, send e.g. <code>{"title": "Updated title"}</code>. An empty <code>text</code> clears the paragraph text.
       </td>
     </tr>
     <tr>
