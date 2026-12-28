@@ -130,7 +130,7 @@ describe('Paragraph command focus', () => {
     } as unknown as MonacoEditor.IStandaloneCodeEditor);
     const [contextKey] = createContextKey.mock.calls[0];
     const [, escape, when] = addCommand.mock.calls.find(([key]) => key === KeyCode.Escape) ?? [];
-    expect(when).toContain(contextKey);
+    expect(when).toBe(`${contextKey} && !suggestWidgetVisible && !inlineSuggestionVisible`);
     escape();
     expect(document.activeElement).toBe(host);
   });
