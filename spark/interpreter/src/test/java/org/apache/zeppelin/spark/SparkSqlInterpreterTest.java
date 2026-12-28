@@ -248,6 +248,29 @@ public class SparkSqlInterpreterTest {
   }
 
   @Test
+  void testFailedStatementIsNotEchoed() throws InterpreterException, IOException {
+    String property = "zeppelin.spark.sql.stacktrace";
+    String previous = sqlInterpreter.getProperty(property);
+    String invalidSql = "SELECT 42 AS sample_value FROM";
+    try {
+      for (boolean stacktrace : new boolean[] {false, true}) {
+        sqlInterpreter.setProperty(property, Boolean.toString(stacktrace));
+        InterpreterContext errorContext = getInterpreterContext();
+        InterpreterResult result = sqlInterpreter.interpret("SELECT 1;" + invalidSql, errorContext);
+
+        assertEquals(InterpreterResult.Code.ERROR, result.code());
+        String error = errorContext.out.toInterpreterResultMessage().get(1).getData();
+        assertTrue(error.contains("Error in SQL statement 2"), error);
+        assertTrue(error.contains("Syntax error") || error.contains("mismatched input"), error);
+        assertEquals(error.indexOf(invalidSql), error.lastIndexOf(invalidSql), error);
+        assertEquals(!stacktrace, error.contains("set zeppelin.spark.sql.stacktrace"), error);
+      }
+    } finally {
+      sqlInterpreter.setProperty(property, previous);
+    }
+  }
+
+  @Test
   void testConcurrentSQL() throws InterpreterException, InterruptedException {
     sparkInterpreter.interpret("spark.udf.register(\"sleep\", (e:Int) => {Thread.sleep(e*1000); e})", context);
 
