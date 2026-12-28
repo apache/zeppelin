@@ -108,11 +108,15 @@ class PyZeppelinContext(object):
     def noteCheckbox(self, name, options, defaultChecked=[]):
         return self.z.noteCheckbox(name, self.getParamOptions(options), self.getDefaultChecked(defaultChecked))
 
-    def run(self, paragraphId):
-        return self.z.run(paragraphId)
-
-    def run(self, noteId, paragraphId):
-        return self .z.run(noteId, paragraphId)
+    def run(self, noteId=None, paragraphId=None):
+        if paragraphId is None:
+            paragraphId, noteId = noteId, None
+        if paragraphId is None:
+            raise TypeError("run() requires a paragraph ID")
+        if noteId is None:
+            return self.z.run(paragraphId)
+        # The Py4J callback thread has no thread-local interpreter context.
+        return self.z.run(noteId, paragraphId, self.getInterpreterContext())
 
     def runNote(self, noteId):
         return self.z.runNote(noteId)

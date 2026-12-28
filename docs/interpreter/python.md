@@ -399,11 +399,11 @@ Python interpreter create a variable `z` which represent `ZeppelinContext` for y
   </tr>
   <tr>
     <td>z.run(paragraphId)</td>
-    <td>Run paragraph</td>
+    <td>Run the paragraph with the given ID in the current note.</td>
   </tr>
   <tr>
     <td>z.run(noteId, paragraphId)</td>
-    <td>Run paragraph</td>
+    <td>Run the paragraph with the given ID in the specified note.</td>
   </tr>
   <tr>
     <td>z.runNote(noteId)</td>

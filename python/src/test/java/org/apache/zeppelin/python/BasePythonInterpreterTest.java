@@ -42,6 +42,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 public abstract class BasePythonInterpreterTest extends ConcurrentTestCase {
 
@@ -213,6 +214,27 @@ public abstract class BasePythonInterpreterTest extends ConcurrentTestCase {
     interpreterResultMessages = context.out.toInterpreterResultMessage();
     assertEquals(1, interpreterResultMessages.size());
     assertEquals("1\n2\n3\n", interpreterResultMessages.get(0).getData());
+  }
+
+  @Test
+  public void testRunParagraphInCurrentNote() throws InterpreterException {
+    InterpreterContext context = getInterpreterContext();
+    InterpreterResult result = interpreter.interpret("z.run('next')", context);
+
+    assertEquals(InterpreterResult.Code.SUCCESS, result.code(), result.toString());
+    verify(context.getIntpEventClient()).runParagraphs(
+        context.getNoteId(), List.of("next"), List.of(), context.getParagraphId());
+  }
+
+  @Test
+  public void testRunParagraphInAnotherNote() throws InterpreterException {
+    InterpreterContext context = getInterpreterContext();
+    InterpreterResult result = interpreter.interpret(
+        "z.run(noteId='another', paragraphId='next')", context);
+
+    assertEquals(InterpreterResult.Code.SUCCESS, result.code(), result.toString());
+    verify(context.getIntpEventClient()).runParagraphs(
+        "another", List.of("next"), List.of(), context.getParagraphId());
   }
 
   @Test
