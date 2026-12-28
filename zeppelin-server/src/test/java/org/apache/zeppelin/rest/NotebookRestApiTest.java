@@ -1029,8 +1029,11 @@ class NotebookRestApiTest extends AbstractTestRestApi {
           Paragraph p1 = note1.getParagraph(0);
           Paragraph p2 = note1.getParagraph(1);
           assertEquals(Job.Status.ERROR, p1.getStatus());
+          // IPython can insert an ANSI color reset between the exception type and the colon.
+          // Strip color codes before matching the exception line, not the echoed source line.
           assertTrue(p1.getReturn().message().stream()
-              .anyMatch(message -> message.getData().contains("RuntimeError: run-all execution failed")));
+              .flatMap(message -> message.getData().replaceAll("\\x1B\\[[0-9;]*m", "").lines())
+              .anyMatch("RuntimeError: run-all execution failed"::equals));
           assertEquals(Job.Status.READY, p2.getStatus());
           return null;
         });
