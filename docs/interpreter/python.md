@@ -273,7 +273,8 @@ For example:
 
 <img class="img-responsive" src="{{BASE_PATH}}/assets/themes/zeppelin/img/docs-img/python_zshow_df.png" />
 
-By default, `z.show` only display 1000 rows, you can configure `zeppelin.python.maxResult` to adjust the max number of rows.
+`z.show(df)` preserves integer values when formatting a pandas DataFrame that also contains floating-point columns.
+By default, it displays up to 1,000 rows. Set `zeppelin.python.maxResult` to change this limit.
 
 ## SQL over Pandas DataFrames
 
