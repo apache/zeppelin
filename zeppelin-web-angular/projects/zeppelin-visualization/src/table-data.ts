@@ -66,12 +66,16 @@ const parseTsvRows = (text: string): string[][] => {
       if (i < end && text.charCodeAt(i) === QUOTE) {
         i++;
       }
+      const trailingTextStart = i;
       while (i < end) {
         const c = text.charCodeAt(i);
         if (c === TAB || c === LF || c === CR) {
           break;
         }
         i++;
+      }
+      if (i > trailingTextStart) {
+        field = text.slice(start - 1, i);
       }
     } else {
       const start = i;

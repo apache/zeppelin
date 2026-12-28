@@ -15,6 +15,11 @@ import { describe, expect, it } from 'vitest';
 
 import { resolveTableColumnKey, TableData } from './table-data';
 
+const toTsv = (rows: string[][]): string => {
+  const lines = rows.map(row => row.join('\t'));
+  return `${lines.join('\r\n')}\r\n`;
+};
+
 describe('TableData', () => {
   it('preserves distinct values for duplicate column names without key collisions', () => {
     const tableData = new TableData();
@@ -37,19 +42,49 @@ describe('TableData', () => {
   });
 
   it('keeps unique column keys intact and handles quoted TSV fields and empty input', () => {
+    const rows = [
+      ['city', 'note'],
+      ['"Seoul\tKR"', '"say ""hi"""'],
+      ['"Busan"', '""']
+    ];
     const tableData = new TableData();
     tableData.loadParagraphResult({
       type: DatasetType.TABLE,
-      data: 'city\tnote\r\n"Seoul\tKR"\t"say ""hi"""\r\n'
+      data: toTsv(rows)
     });
 
     expect(tableData.columns).toEqual(['city', 'note']);
     expect(tableData.columnKeys).toEqual(['city', 'note']);
-    expect(tableData.rows).toEqual([{ city: 'Seoul\tKR', note: 'say "hi"' }]);
+    expect(tableData.rows).toEqual([
+      { city: 'Seoul\tKR', note: 'say "hi"' },
+      { city: 'Busan', note: '' }
+    ]);
 
     tableData.loadParagraphResult({ type: DatasetType.TABLE, data: '' });
     expect(tableData.columns).toEqual([]);
     expect(tableData.columnKeys).toEqual([]);
     expect(tableData.rows).toEqual([]);
+  });
+
+  it('preserves the entire cell when text follows a closing quote', () => {
+    const rows = [
+      ['name', 'note'],
+      ['bob', '"quoted" text'],
+      ['"a""b"c', '"first\nsecond"'],
+      ['alice', '"a" and "b"'],
+      ['charlie', '"hello" ']
+    ];
+    const tableData = new TableData();
+    tableData.loadParagraphResult({
+      type: DatasetType.TABLE,
+      data: toTsv(rows)
+    });
+
+    expect(tableData.rows).toEqual([
+      { name: 'bob', note: '"quoted" text' },
+      { name: '"a""b"c', note: 'first\nsecond' },
+      { name: 'alice', note: '"a" and "b"' },
+      { name: 'charlie', note: '"hello" ' }
+    ]);
   });
 });
