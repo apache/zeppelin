@@ -19,9 +19,9 @@ import { useConversationScroll } from '../lib/useConversationScroll';
 import type { AssistantPanelEntry } from '../model/assistantPanelState';
 import * as styles from './AssistantConversationPanel.css';
 
-interface ConversationMessagesProps {
+interface ConversationMessagesProps extends Omit<AssistantPanelEntry, 'key' | 'draft'> {
   scope: object;
-  entry: AssistantPanelEntry;
+  sessionKey: string;
   visible: boolean;
   loadEarlier: () => Promise<boolean>;
   onRetry?: () => void;
@@ -30,16 +30,17 @@ interface ConversationMessagesProps {
 
 export const ConversationMessages = ({
   scope,
-  entry,
+  sessionKey,
   visible,
   loadEarlier,
   onRetry,
-  renderAnswer
+  renderAnswer,
+  ...entry
 }: ConversationMessagesProps) => {
   const { messages, messageKeys, localAnswerViews, answer, answerKey } = entry;
 
-  const messageItems = useMemo(() => {
-    const items = messages.map(message => {
+  const savedItems = useMemo(() => {
+    return messages.map(message => {
       const key = messageKeys.get(message.id) ?? message.id;
       return (
         <div key={key} data-message-key={key} className={styles.messageRow}>
@@ -54,29 +55,32 @@ export const ConversationMessages = ({
         </div>
       );
     });
+  }, [messages, messageKeys, localAnswerViews, renderAnswer]);
 
-    if (answer) {
-      items.push(
+  // Keep the live row in the same keyed list when it becomes part of saved history.
+  const messageItems = answer
+    ? [
+        ...savedItems,
         <div key={answerKey} data-message-key={answerKey} className={styles.messageRow}>
           <AssistantAnswer view={answer} renderContent={renderAnswer} onRetry={onRetry} />
         </div>
-      );
+      ]
+    : savedItems;
+
+  const { viewport, content, onScroll, jumpAvailable, jumpToLatest } = useConversationScroll(
+    { ...entry, key: sessionKey },
+    {
+      scope,
+      visible,
+      loadEarlier,
+      renderAnswer
     }
-
-    return items;
-  }, [messages, messageKeys, localAnswerViews, answer, answerKey, onRetry, renderAnswer]);
-
-  const { viewport, content, onScroll, jumpAvailable, jumpToLatest } = useConversationScroll(entry, {
-    scope,
-    visible,
-    loadEarlier,
-    renderAnswer
-  });
+  );
   const noMessages = messages.length === 0 && !answer;
 
   return (
     // Reset message-local UI on selection, but keep the scroll owner's logical positions.
-    <div key={entry.key} className={styles.messagesArea}>
+    <div key={sessionKey} className={styles.messagesArea}>
       <div
         ref={viewport}
         className={styles.messages}

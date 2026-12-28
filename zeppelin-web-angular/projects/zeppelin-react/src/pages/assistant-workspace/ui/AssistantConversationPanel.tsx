@@ -10,7 +10,7 @@
  * limitations under the License.
  */
 
-import { Component, createRef, type RefObject, useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { Component, createRef, memo, type RefObject, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { AssistantAnswerError } from '@/entities/assistant/ui/AssistantAnswerError';
 import { AssistantComposer } from '@/entities/assistant/ui/AssistantComposer';
 import { ConversationHeader } from '@/entities/assistant/ui/ConversationHeader';
@@ -22,6 +22,10 @@ import type { AssistantPanel } from '../model/assistantPanelState';
 import { ConversationMessages } from './ConversationMessages';
 import { DeleteConversationDialog } from './DeleteConversationDialog';
 import * as styles from './AssistantConversationPanel.css';
+
+const Header = memo(ConversationHeader);
+const Messages = memo(ConversationMessages);
+const Composer = memo(AssistantComposer);
 
 export interface AssistantConversationPanelProps {
   panel: AssistantPanel;
@@ -81,6 +85,9 @@ const ignoreSearchChange = () => undefined;
 export const AssistantConversationPanel = ({ panel, scope, now, renderAnswer }: AssistantConversationPanelProps) => {
   const { conversationList, entry, send: sendQuestion, reload: reloadHistory, retryList } = panel;
 
+  const { openList: showConversations, newConversation } = panel;
+  const { key: sessionKey, draft, ...messageState } = entry;
+
   const [listOpen, setListOpen] = useState(false);
   const listTrigger = useRef<HTMLButtonElement>(null);
   const back = useRef<HTMLButtonElement>(null);
@@ -112,17 +119,24 @@ export const AssistantConversationPanel = ({ panel, scope, now, renderAnswer }: 
     else if (!listOpen && wasOpen) listTrigger.current?.focus();
   }, [scope, listOpen, confirmation.target]);
 
-  const openList = () => {
-    panel.openList();
+  const openList = useCallback(() => {
+    showConversations();
     setListOpen(true);
-  };
+  }, [showConversations]);
 
   const closeList = () => setListOpen(false);
 
-  const createDraft = () => {
-    panel.newConversation();
-    closeList();
-  };
+  const createDraft = useCallback(() => {
+    newConversation();
+    setListOpen(false);
+  }, [newConversation]);
+
+  const submit = useCallback(
+    (question: string) => {
+      void sendQuestion(question);
+    },
+    [sendQuestion]
+  );
 
   const busy = entry.phase === 'creating' || entry.phase === 'pending' || entry.phase === 'running';
 
@@ -151,7 +165,7 @@ export const AssistantConversationPanel = ({ panel, scope, now, renderAnswer }: 
     >
       <div className={styles.content} inert={contentInert}>
         <div className={`${styles.conversation} ${listOpen ? styles.hidden : ''}`} hidden={listOpen}>
-          <ConversationHeader
+          <Header
             conversation={entry.conversation}
             onCreate={createDraft}
             newDisabled={panel.creatingConversation}
@@ -181,9 +195,10 @@ export const AssistantConversationPanel = ({ panel, scope, now, renderAnswer }: 
             )}
           </div>
 
-          <ConversationMessages
+          <Messages
             scope={scope}
-            entry={entry}
+            sessionKey={sessionKey}
+            {...messageState}
             visible={!listOpen}
             loadEarlier={panel.loadEarlier}
             onRetry={answerRetry}
@@ -191,12 +206,10 @@ export const AssistantConversationPanel = ({ panel, scope, now, renderAnswer }: 
           />
 
           <div className={styles.composer}>
-            <AssistantComposer
-              value={entry.draft}
+            <Composer
+              value={draft}
               onChange={panel.setDraft}
-              onSubmit={question => {
-                void panel.send(question);
-              }}
+              onSubmit={submit}
               readOnly={entry.conversation?.canSendMessage === false}
               submitDisabled={!!entry.conversation && !entry.loaded}
               sending={busy || entry.deleting}

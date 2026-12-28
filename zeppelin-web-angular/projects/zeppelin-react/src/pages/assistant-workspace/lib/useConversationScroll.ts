@@ -97,7 +97,20 @@ const answerViewText = (view: AssistantAnswerView) => {
   return undefined;
 };
 
-const useScrollContent = ({ messages, messageKeys, answerKey, answer, localAnswerViews }: AssistantPanelEntry) => {
+type ScrollEntry = Pick<
+  AssistantPanelEntry,
+  | 'key'
+  | 'messages'
+  | 'messageKeys'
+  | 'localAnswerViews'
+  | 'answer'
+  | 'answerKey'
+  | 'loadingEarlier'
+  | 'phase'
+  | 'answerRecovery'
+>;
+
+const useScrollContent = ({ messages, messageKeys, answerKey, answer, localAnswerViews }: ScrollEntry) => {
   const completed = answer?.status === 'done' ? answer.message : undefined;
   const rowSegments = useMemo(() => {
     const segments = new Map<string, readonly { id: string }[]>();
@@ -427,7 +440,7 @@ const observeScrollViewport = (
 };
 
 const useViewportSession = (
-  { key, loadingEarlier, phase, answerRecovery }: AssistantPanelEntry,
+  { key, loadingEarlier, phase, answerRecovery }: ScrollEntry,
   { scope, visible, loadEarlier, renderAnswer }: ScrollOptions,
   scrollContent: ScrollContent
 ) => {
@@ -476,7 +489,7 @@ const useViewportSession = (
 };
 
 /** Restores logical positions within this open panel and tracks unread answer content. */
-export const useConversationScroll = (entry: AssistantPanelEntry, options: ScrollOptions) => {
+export const useConversationScroll = (entry: ScrollEntry, options: ScrollOptions) => {
   const scrollContent = useScrollContent(entry);
   return useViewportSession(entry, options, scrollContent);
 };
