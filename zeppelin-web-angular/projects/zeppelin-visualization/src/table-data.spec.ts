@@ -15,9 +15,9 @@ import { describe, expect, it } from 'vitest';
 
 import { resolveTableColumnKey, TableData } from './table-data';
 
-const toTsv = (rows: string[][]): string => {
+const toTsv = (rows: string[][], lineEnding = '\n'): string => {
   const lines = rows.map(row => row.join('\t'));
-  return `${lines.join('\r\n')}\r\n`;
+  return `${lines.join(lineEnding)}${lineEnding}`;
 };
 
 describe('TableData', () => {
@@ -50,7 +50,7 @@ describe('TableData', () => {
     const tableData = new TableData();
     tableData.loadParagraphResult({
       type: DatasetType.TABLE,
-      data: toTsv(rows)
+      data: toTsv(rows, '\r\n')
     });
 
     expect(tableData.columns).toEqual(['city', 'note']);
