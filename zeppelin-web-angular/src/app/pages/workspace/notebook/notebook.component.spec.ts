@@ -252,6 +252,25 @@ describe('NotebookComponent', () => {
     expect(messageService.consumeLocalAddFocusMsgId).toHaveBeenCalledWith('local-add-msg');
   });
 
+  it('reconciles local edits by paragraph ID on a live read reply only', () => {
+    const { component } = createComponent();
+    const note = { id: 'note-b', config: {}, paragraphs: [{ id: 'A', config: {}, text: 'old' }] } as NonNullable<
+      typeof component.note
+    >;
+    const recovered = { ...note.paragraphs[0], text: 'local' };
+    const recoverEdit = vi.fn(() => recovered);
+    component.note = note;
+    component.listOfNotebookParagraphComponent = new QueryList<NotebookParagraphComponent>();
+    component.listOfNotebookParagraphComponent.reset([
+      { paragraph: recovered, recoverEdit } as unknown as NotebookParagraphComponent
+    ]);
+    component.getNote({ op: OP.NOTE, data: { note } });
+    expect(recoverEdit).not.toHaveBeenCalled();
+    component.getNote({ op: OP.NOTE, msgId: 'reconnect', data: { note } });
+    expect(recoverEdit).toHaveBeenCalledOnce();
+    expect(component.note.paragraphs[0]).toBe(recovered);
+  });
+
   it('clears models missing from a reconnected NOTE snapshot without disconnecting existing outputs', () => {
     const { component, ngZService } = createComponent();
     const note = {
