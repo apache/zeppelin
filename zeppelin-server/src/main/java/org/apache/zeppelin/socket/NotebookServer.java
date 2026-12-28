@@ -2243,7 +2243,14 @@ public class NotebookServer implements AngularObjectRegistryListener,
             return false;
           }
           if (p.isTerminated() || after == Status.RUNNING) {
-            getNotebook().saveNote(note, p.getAuthenticationInfo());
+            try {
+              getNotebook().saveNote(note, p.getAuthenticationInfo());
+            } catch (IOException e) {
+              // Saving the repository snapshot must not suppress the live paragraph status.
+              // Clients and the Job Manager still need the terminal state even when persistence
+              // is temporarily unavailable.
+              LOGGER.error("can not save note after paragraph status change", e);
+            }
           }
           p.setStatusToUserParagraph(p.getStatus());
           // NotebookSocket.send only enqueues an asynchronous frame. Keep that bounded enqueue
@@ -2265,13 +2272,22 @@ public class NotebookServer implements AngularObjectRegistryListener,
   }
 
   void broadcastUpdateNoteJobInfoAsync(Note note) {
-    executorService.submit(() -> {
+    long lastUpdateUnixTime = currentTimeMillis() - 5000;
+    submitJobManagerUpdate(() -> {
       try {
-        broadcastUpdateNoteJobInfo(note, System.currentTimeMillis() - 5000);
+        broadcastUpdateNoteJobInfo(note, lastUpdateUnixTime);
       } catch (IOException e) {
         LOGGER.error("can not broadcast for job manager", e);
       }
     });
+  }
+
+  long currentTimeMillis() {
+    return System.currentTimeMillis();
+  }
+
+  void submitJobManagerUpdate(Runnable update) {
+    executorService.submit(update);
   }
 
   @Override
