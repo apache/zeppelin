@@ -345,6 +345,10 @@ Python interpreter create a variable `z` which represent `ZeppelinContext` for y
     <td>Get object with identifier <code>key</code> from distributed resource pool of Zeppelin</td>
   </tr>
   <tr>
+    <td>z.contains(key)</td>
+    <td>Return <code>True</code> if the resource pool contains <code>key</code>. You can also use <code>key in z</code>.</td>
+  </tr>
+  <tr>
     <td>z.remove(key)</td>
     <td>Remove object with identifier <code>key</code> from distributed resource pool of Zeppelin</td>
   </tr>

@@ -31,6 +31,7 @@ import org.apache.zeppelin.interpreter.InterpreterResult;
 import org.apache.zeppelin.interpreter.InterpreterResultMessage;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterEventClient;
 import org.apache.zeppelin.interpreter.thrift.InterpreterCompletion;
+import org.apache.zeppelin.resource.LocalResourcePool;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
@@ -244,6 +245,20 @@ public abstract class BasePythonInterpreterTest extends ConcurrentTestCase {
     completions = interpreter.completion(st, 4, context);
     assertEquals(1, completions.size());
     assertEquals("count", completions.get(0).getValue());
+  }
+
+  @Test
+  public void testContainsChecksResourcePool() throws InterpreterException, IOException {
+    InterpreterContext context = getInterpreterContext();
+    context.setResourcePool(new LocalResourcePool("test"));
+    InterpreterResult result = interpreter.interpret(
+        "z.put('item', 0)\n" +
+        "print(z.contains('item'))\n" +
+        "z.remove('item')\n" +
+        "print(z.contains('item'))", context);
+
+    assertEquals(InterpreterResult.Code.SUCCESS, result.code(), result.toString());
+    assertEquals("True\nFalse", context.out.toInterpreterResultMessage().get(0).getData().trim());
   }
 
   @Test

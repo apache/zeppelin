@@ -73,7 +73,7 @@ class PyZeppelinContext(object):
         return self.z.angular(key, noteId, paragraphId)
 
     def contains(self, key):
-        return self.contains(key)
+        return key in self
 
     def add(self, key, value):
         self.__setitem__(key, value)
