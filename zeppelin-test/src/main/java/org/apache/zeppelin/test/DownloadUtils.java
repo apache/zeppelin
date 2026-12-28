@@ -80,9 +80,8 @@ public class DownloadUtils {
       if (StringUtils.isNotBlank(envUrl)) {
         MIRROR_URL = envUrl;
       } else {
-        MIRROR_URL =
-            IOUtils.toString(new URL("https://www.apache.org/dyn/closer.lua?preferred=true"),
-                StandardCharsets.UTF_8);
+        MIRROR_URL = MirrorResolver.resolve(() -> IOUtils.toString(
+            new URL(MirrorResolver.LOOKUP_URL), StandardCharsets.UTF_8));
       }
       String envProgressUpdateInterval = System.getenv(PROGRESS_BAR_UPDATE_INTERVAL_ENV_KEY);
       if (StringUtils.isNotBlank(envProgressUpdateInterval)) {
