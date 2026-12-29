@@ -12,7 +12,7 @@
 
 /// <reference lib="es2024.promise" />
 
-import { Download, expect, test } from '@playwright/test';
+import { Download, expect, Page, test } from '@playwright/test';
 import { NoteCreateModal } from '../../../models/note-create-modal';
 import { NotebookActionBarPage } from '../../../models/notebook-action-bar-page';
 import { deleteNote } from '../../../models/notebook-core-read-page.util';
@@ -51,7 +51,7 @@ test.describe('Notebook Action Bar Functionality', () => {
   addPageAnnotationBeforeEach(PAGES.WORKSPACE.NOTEBOOK_ACTION_BAR);
 
   let actionBarPage: NotebookActionBarPage;
-  let testNotebook: { noteId: string; paragraphId: string; notebookName: string };
+  let testNotebook: Awaited<ReturnType<typeof createTestNotebookWithName>>;
 
   test.beforeEach(async ({ page }) => {
     await page.goto('/#/');
@@ -71,6 +71,9 @@ test.describe('Notebook Action Bar Functionality', () => {
     const notebookName = `TestNotebook_${Date.now()}`;
 
     await expect(actionBarPage.titleEditor).toBeVisible();
+    await actionBarPage.titleEditor.hover();
+    const path = `/${testNotebook.notebookPath}`;
+    await expect(actionBarPage.titleTooltip).toHaveText(path);
     await actionBarPage.titleEditor.click();
 
     const titleInputField = actionBarPage.titleEditor.locator('input');
@@ -80,20 +83,42 @@ test.describe('Notebook Action Bar Functionality', () => {
     await expect(actionBarPage.titleEditor).toHaveText(notebookName, { timeout: 10000 });
   });
 
+  const markers = ['First output', 'Second output'];
+
+  const confirmAction = async (page: Page): Promise<void> => {
+    const confirm = page.getByRole('button', { name: 'OK', exact: true });
+    await confirm.click();
+    await expect(confirm).toBeHidden();
+  };
+
+  const prepareOutput = async (page: Page): Promise<void> => {
+    const { noteId, paragraphId } = testNotebook;
+    await setParagraphText(page, noteId, paragraphId, `%md\n# ${markers[0]}`);
+    const response = await page.request.post(`/api/notebook/run/${noteId}/${paragraphId}`);
+    expect(response.ok()).toBe(true);
+    await page.reload();
+    await waitForZeppelinReady(page);
+    await expect(actionBarPage.results).toHaveText([markers[0]], { timeout: 60000 });
+  };
+
   test('should execute run all paragraphs workflow', async ({ page }) => {
+    const { noteId, paragraphId } = testNotebook;
+    await setParagraphText(page, noteId, paragraphId, `%md\n# ${markers[0]}`);
+    const response = await page.request.post(`/api/notebook/${noteId}/paragraph`, {
+      data: { text: `%md\n# ${markers[1]}` }
+    });
+    expect(response.ok()).toBe(true);
+    await page.reload();
+    await waitForZeppelinReady(page);
+    await expect(page.locator('zeppelin-notebook-paragraph')).toHaveCount(2);
+    await expect(actionBarPage.results).toHaveCount(0);
     await expect(actionBarPage.runAllButton).toBeVisible();
     await expect(actionBarPage.runAllButton).toBeEnabled();
 
     await actionBarPage.clickRunAll();
 
-    // Confirmation dialog must appear when running all paragraphs
-    const confirmButton = page
-      .locator('nz-popconfirm button:has-text("OK"), .ant-popconfirm button:has-text("OK"), button:has-text("OK")')
-      // JUSTIFIED: compound locator targets unique OK button in popconfirm
-      .first();
-    await expect(confirmButton).toBeVisible({ timeout: 5000 });
-    await confirmButton.click();
-    await expect(confirmButton).not.toBeVisible();
+    await confirmAction(page);
+    await expect(actionBarPage.results).toHaveText(markers, { timeout: 60000 });
   });
 
   test('should display cancel all button as disabled when note is idle', async () => {
@@ -108,62 +133,41 @@ test.describe('Notebook Action Bar Functionality', () => {
     await expect(actionBarPage.showHideCodeButton).toBeVisible();
     await expect(actionBarPage.showHideCodeButton).toBeEnabled();
 
-    const initialCodeVisibility = await actionBarPage.isCodeVisible();
+    const editor = actionBarPage.codeEditors;
+    await expect(editor).toBeVisible();
     await actionBarPage.toggleCodeVisibility();
-
-    const expectedIcon = initialCodeVisibility ? 'fullscreen' : 'fullscreen-exit';
     const icon = actionBarPage.showHideCodeButton.locator('i[nz-icon] svg');
-    await expect(icon).toHaveAttribute('data-icon', expectedIcon, { timeout: 5000 });
-
-    expect(await actionBarPage.isCodeVisible()).toBe(!initialCodeVisibility);
-    await expect(actionBarPage.showHideCodeButton).toBeEnabled();
+    await expect(icon).toHaveAttribute('data-icon', 'fullscreen');
+    await expect(editor).toBeHidden();
+    await actionBarPage.toggleCodeVisibility();
+    await expect(editor).toBeVisible();
+    await expect(icon).toHaveAttribute('data-icon', 'fullscreen-exit');
   });
 
-  test('should toggle output visibility', async () => {
+  test('should toggle output visibility', async ({ page }) => {
+    await prepareOutput(page);
     await expect(actionBarPage.showHideOutputButton).toBeVisible();
     await expect(actionBarPage.showHideOutputButton).toBeEnabled();
 
-    const initialOutputVisibility = await actionBarPage.isOutputVisible();
+    const output = actionBarPage.results;
+    await expect(output).toBeVisible();
     await actionBarPage.toggleOutputVisibility();
-
-    const expectedIcon = initialOutputVisibility ? 'book' : 'read';
     const icon = actionBarPage.showHideOutputButton.locator('i[nz-icon] svg');
-    await expect(icon).toHaveAttribute('data-icon', expectedIcon, { timeout: 5000 });
-
-    expect(await actionBarPage.isOutputVisible()).toBe(!initialOutputVisibility);
-    await expect(actionBarPage.showHideOutputButton).toBeEnabled();
+    await expect(icon).toHaveAttribute('data-icon', 'book');
+    await expect(output).toBeHidden();
+    await actionBarPage.toggleOutputVisibility();
+    await expect(output).toBeVisible();
+    await expect(icon).toHaveAttribute('data-icon', 'read');
+    await expect(output).toHaveText([markers[0]]);
   });
 
   test('should execute clear output workflow', async ({ page }) => {
-    await expect(actionBarPage.clearOutputButton).toBeVisible();
+    await prepareOutput(page);
     await expect(actionBarPage.clearOutputButton).toBeEnabled();
-
     await actionBarPage.clickClearOutput();
-
-    const confirmSelector = page
-      .locator('nz-popconfirm button:has-text("OK"), .ant-popconfirm button:has-text("OK"), button:has-text("OK")')
-      // JUSTIFIED: compound locator targets unique OK button in popconfirm
-      .first();
-    // JUSTIFIED: confirmation dialog is optional — some configurations don't require it
-    const isVisible = await confirmSelector.isVisible({ timeout: 2000 }).catch(() => false);
-    // JUSTIFIED: dialog is optional — absent when notebook has no output
-    if (isVisible) {
-      await confirmSelector.click();
-      await expect(confirmSelector).not.toBeVisible();
-    }
-
+    await confirmAction(page);
     await expect(actionBarPage.clearOutputButton).toBeEnabled();
-
-    const paragraphResults = page.locator('zeppelin-notebook-paragraph-result');
-    const resultCount = await paragraphResults.count();
-    for (let i = 0; i < resultCount; i++) {
-      // JUSTIFIED: iterating all paragraph results by index
-      const result = paragraphResults.nth(i);
-      // JUSTIFIED: only visible results need empty check
-      if (await result.isVisible()) {
-        await expect(result).toBeEmpty();
-      }
-    }
+    await expect(actionBarPage.results).toHaveCount(0);
   });
 
   test('should display note management buttons', async () => {
