@@ -841,23 +841,20 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
     });
 
     test('should complete autocomplete selection when available', async () => {
-      // Given: Code editor with content likely to have autocomplete suggestions
-      await keyboardPage.tryFocusCodeEditor();
-      await keyboardPage.setCodeEditorContent('%python\nimport os\nos.');
-      await keyboardPage.pressKey('End');
-
-      // When: User triggers autocomplete and selects an option
+      // Seed two distinct local suggestions so a no-op ArrowDown cannot pass.
+      const code = '%python\nzeppelinAlpha = 1\nzeppelinBeta = 2\n';
+      await keyboardPage.setCodeEditorContent(`${code}zeppelin`);
       await keyboardPage.pressControlSpace();
-      await expect(keyboardPage.autocompletePopup).toBeVisible({ timeout: 3000 });
-
-      await expect(keyboardPage.autocompleteItems).not.toHaveCount(0, { timeout: 10000 });
-      await keyboardPage.pressArrowDown();
+      await expect(keyboardPage.autocompletePopup).toBeVisible({ timeout: 10000 });
+      await expect(keyboardPage.autocompleteItems).toHaveCount(2);
       const selected = keyboardPage.selectedSuggestion;
-      await expect(selected).toHaveText(/\S/);
-      const suggestion = await selected.innerText();
+      await expect(selected).toHaveText(/^zeppelin(Alpha|Beta)$/);
+      const first = await selected.innerText();
+      const next = first === 'zeppelinAlpha' ? 'zeppelinBeta' : 'zeppelinAlpha';
+      await keyboardPage.pressArrowDown();
+      await expect(selected).toHaveText(next);
       await keyboardPage.pressKey('Enter');
-
-      await expect.poll(() => keyboardPage.getCodeEditorContent()).toBe(`%python\nimport os\nos.${suggestion}`);
+      await expect.poll(() => keyboardPage.getCodeEditorContent()).toBe(code + next);
     });
   });
 
@@ -904,11 +901,12 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
 
   test.describe('Interpreter Selection', () => {
     test('should recognize and highlight interpreter directives', async () => {
-      // Given: Empty code editor
-      await keyboardPage.tryFocusCodeEditor();
+      // Start outside Python mode so the initial setup cannot satisfy the assertion.
+      await keyboardPage.setCodeEditorContent('%md');
+      const model = keyboardPage.getEditorModel(0);
+      await expect(model).toHaveAttribute('data-mode-id', 'markdown');
       await keyboardPage.setCodeEditorContent('');
 
-      // When: User types various interpreter directives
       await keyboardPage.typeInEditor('%python\nprint("Hello")\n');
 
       // Then: Content should contain the interpreter directive
@@ -916,18 +914,12 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
       expect(pythonContent).toContain('%python');
       expect(pythonContent).toContain('print("Hello")');
 
-      // When: User changes to different interpreter
-      await keyboardPage.setCodeEditorContent('%scala\nval x = 1');
+      await expect(model).toHaveAttribute('data-mode-id', 'python');
 
-      // Then: New interpreter directive should be recognized
-      const scalaContent = await keyboardPage.getCodeEditorContent();
-      expect(scalaContent).toContain('%scala');
-
-      // Monaco editor removes line breaks, check individual parts
-      expect(scalaContent).toContain('val');
-      expect(scalaContent).toContain('x');
-      expect(scalaContent).toContain('=');
-      expect(scalaContent).toContain('1');
+      // Preserve the literal directive even on installations without Spark.
+      const scalaContent = '%scala\nval x = 1';
+      await keyboardPage.setCodeEditorContent(scalaContent);
+      await expect.poll(() => keyboardPage.getCodeEditorContent()).toBe(scalaContent);
 
       // When: User types markdown directive
       await keyboardPage.setCodeEditorContent('%md\n# Header\nMarkdown content');
@@ -939,23 +931,29 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
       // Monaco editor removes line breaks, check individual parts
       expect(markdownContent).toContain('#');
       expect(markdownContent).toContain('Header');
-      await expect(keyboardPage.getEditorModel(0)).toHaveAttribute('data-mode-id', 'markdown');
+      await expect(model).toHaveAttribute('data-mode-id', 'markdown');
+    });
+
+    test('should use Scala mode for the Spark interpreter', async ({ page }) => {
+      const response = await page.request.get('/api/interpreter/setting');
+      await expect(response).toBeOK();
+      const settings: { name: string }[] = (await response.json()).body;
+      test.skip(!settings.some(setting => setting.name === 'spark'), 'The %spark interpreter is not installed');
+
+      const code = '%spark\nval x = 1';
+      await keyboardPage.setCodeEditorContent(code);
+      await expect.poll(() => keyboardPage.getCodeEditorContent()).toBe(code);
+      await expect(keyboardPage.getEditorModel(0)).toHaveAttribute('data-mode-id', 'scala');
     });
   });
 
   test.describe('Comprehensive Shortcuts Integration', () => {
     test('should maintain shortcut functionality after errors', async () => {
-      // Given: An error has occurred
+      // Trigger an interpreter lookup error without depending on a Python kernel.
       await keyboardPage.tryFocusCodeEditor();
-      await keyboardPage.setCodeEditorContent('invalid python syntax here');
+      await keyboardPage.setCodeEditorContent('%nonexistent_interpreter_for_shortcut_test\n1');
       await keyboardPage.pressRunParagraph();
-      // Real interpreter run: a cold interpreter under CI load can stay RUNNING past the 30s default.
-      await keyboardPage.waitForParagraphExecution(0, 60000);
-
-      // Verify error result exists (invalid syntax produces a final ERROR or FINISHED with error output)
-      // JUSTIFIED: single-paragraph test notebook; first() is deterministic
-      const statusElError = keyboardPage.paragraphContainer.first().locator('.status');
-      await expect(statusElError).toHaveText(/FINISHED|ERROR/, { timeout: 60000 });
+      await expect(keyboardPage.getParagraphStatus(0)).toHaveText('ERROR', { timeout: 60000 });
 
       // When: User continues with shortcuts (insert new paragraph)
       const initialCount = await keyboardPage.getParagraphCount();
