@@ -822,7 +822,7 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
   // ===== AUTOCOMPLETION AND NAVIGATION =====
 
   test.describe('Control+Space: Code Autocompletion', () => {
-    test('should trigger autocomplete for Python code', async () => {
+    test('should trigger autocomplete for Python code and dismiss the popup with Escape', async () => {
       // Given: Code editor with partial Python function
       await keyboardPage.tryFocusCodeEditor();
       await keyboardPage.setCodeEditorContent('%python\npr');
@@ -836,17 +836,8 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
       // JUSTIFIED: single-paragraph test notebook; first() is deterministic
       await expect(keyboardPage.codeEditor.first()).toBeVisible();
 
-      const isAutocompleteVisible = await keyboardPage.isAutocompleteVisible();
-      if (isAutocompleteVisible) {
-        // If autocomplete appeared, verify we can interact with it and close it cleanly
-        const autocompletePopup = keyboardPage.page
-          .locator('.monaco-editor .suggest-widget, .autocomplete-popup, [role="listbox"]')
-          // JUSTIFIED: compound selector; first() picks any visible autocomplete popup
-          .first();
-        await expect(autocompletePopup).toBeVisible();
-        await keyboardPage.pressEscape();
-      }
-      // If no autocomplete (e.g., no Python kernel): editor-visible assertion above is the baseline
+      await keyboardPage.pressEscape();
+      await expect(keyboardPage.autocompletePopup).toBeHidden();
     });
 
     test('should complete autocomplete selection when available', async () => {
@@ -859,26 +850,14 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
       await keyboardPage.pressControlSpace();
       await expect(keyboardPage.autocompletePopup).toBeVisible({ timeout: 3000 });
 
-      const isAutocompleteVisible = await keyboardPage.isAutocompleteVisible();
-      if (isAutocompleteVisible) {
-        // Navigate and select first suggestion
-        await keyboardPage.pressArrowDown();
-        await keyboardPage.pressKey('Enter');
+      await expect(keyboardPage.autocompleteItems).not.toHaveCount(0, { timeout: 10000 });
+      await keyboardPage.pressArrowDown();
+      const selected = keyboardPage.selectedSuggestion;
+      await expect(selected).toHaveText(/\S/);
+      const suggestion = await selected.innerText();
+      await keyboardPage.pressKey('Enter');
 
-        // Then: Content should be modified with autocomplete suggestion
-        const finalContent = await keyboardPage.getCodeEditorContent();
-        expect(finalContent.length).toBeGreaterThan('os.'.length);
-        expect(finalContent).toContain('os.');
-      } else {
-        // If autocomplete not available, verify typing still works
-        await keyboardPage.pressKey('p');
-        await keyboardPage.pressKey('a');
-        await keyboardPage.pressKey('t');
-        await keyboardPage.pressKey('h');
-
-        const finalContent = await keyboardPage.getCodeEditorContent();
-        expect(finalContent).toContain('os.path');
-      }
+      await expect.poll(() => keyboardPage.getCodeEditorContent()).toBe(`%python\nimport os\nos.${suggestion}`);
     });
   });
 
@@ -890,26 +869,16 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
       await keyboardPage.pressKey('End');
       await keyboardPage.pressKey('Enter');
 
+      await expect.poll(() => keyboardPage.getCodeEditorContent()).toMatch(/\n[ \t]*$/);
       const contentBeforeTab = await keyboardPage.getCodeEditorContent();
-
-      // When: User presses Tab for indentation
       await keyboardPage.pressTab();
 
-      // Then: Content should be longer (indentation added); poll until CodeMirror processes the Tab asynchronously
-      let contentAfterTab = '';
-      await expect(async () => {
-        contentAfterTab = await keyboardPage.getCodeEditorContent();
-        expect(contentAfterTab.length).toBeGreaterThan(contentBeforeTab.length);
-      }).toPass({ timeout: 5000 });
-
-      // And: The difference should be the addition of indentation characters
-      const addedContent = contentAfterTab.substring(contentBeforeTab.length);
-
-      // Check that indentation was added and is either tabs (1-2 chars) or spaces (2-8 chars)
-      expect(addedContent.length).toBeLessThanOrEqual(8); // Reasonable indentation limit
-
-      // Should be only whitespace characters
-      expect(addedContent).toMatch(/^\s+$/);
+      await expect
+        .poll(async () => {
+          const content = await keyboardPage.getCodeEditorContent();
+          return content.startsWith(contentBeforeTab) ? content.slice(contentBeforeTab.length) : '';
+        })
+        .toMatch(/^[ \t]{1,8}$/);
     });
   });
 
@@ -920,20 +889,16 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
       const testContent = '%python\nfirst line\nsecond line\nthird line';
       await keyboardPage.setCodeEditorContent(testContent);
 
-      // Position cursor at the beginning
-      await keyboardPage.pressKey('Control+Home');
-
-      // When: User navigates with arrow keys
-      await keyboardPage.pressArrowDown(); // Move down one line
-      await keyboardPage.pressArrowRight(); // Move right one character
-
-      // Type a character to verify cursor position
+      // Collapse the selection at its start on both macOS and non-Mac keymaps.
+      await keyboardPage.pressSelectAll();
+      await keyboardPage.pressKey('ArrowLeft');
+      await keyboardPage.pressArrowDown();
+      await keyboardPage.pressArrowRight();
       await keyboardPage.pressKey('X');
 
-      // Then: Character should be inserted at the correct position
-      const finalContent = await keyboardPage.getCodeEditorContent();
-      expect(finalContent).toContain('X');
-      expect(finalContent).not.toBe(testContent); // Content should have changed
+      await expect
+        .poll(() => keyboardPage.getCodeEditorContent())
+        .toBe('%python\nfXirst line\nsecond line\nthird line');
     });
   });
 
@@ -974,6 +939,7 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
       // Monaco editor removes line breaks, check individual parts
       expect(markdownContent).toContain('#');
       expect(markdownContent).toContain('Header');
+      await expect(keyboardPage.getEditorModel(0)).toHaveAttribute('data-mode-id', 'markdown');
     });
   });
 
@@ -1004,6 +970,9 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
 
       // Allow extra time; a cold interpreter under CI load can stay RUNNING past the 30s default.
       await keyboardPage.waitForParagraphExecution(newParagraphIndex, 60000);
+      await expect(keyboardPage.getParagraphStatus(newParagraphIndex)).toHaveText('FINISHED');
+      const recovered = keyboardPage.getParagraphByIndex(newParagraphIndex);
+      await expect(recovered.getByRole('heading', { name: 'Recovery Test', exact: true })).toBeVisible();
     });
 
     test('should gracefully handle shortcuts when no paragraph is focused', async () => {
