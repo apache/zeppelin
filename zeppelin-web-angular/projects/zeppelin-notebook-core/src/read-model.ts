@@ -34,8 +34,16 @@ export interface NotebookParagraphInput {
   readonly title?: string;
   readonly text?: string;
   readonly status: NotebookParagraphStatus;
-  /** Persisted visualization settings, keyed by result index. The Core keeps `graph` uninterpreted. */
-  readonly config?: Readonly<{ results?: Readonly<{ [resultIndex: string]: Readonly<{ graph?: unknown }> }> }>;
+  /**
+   * Saved paragraph settings: what the editable notebook shows (`title`, `editorHide`, `tableHide`) and the
+   * visualization settings by result index. The Core keeps `graph` uninterpreted.
+   */
+  readonly config?: Readonly<{
+    title?: boolean;
+    editorHide?: boolean;
+    tableHide?: boolean;
+    results?: Readonly<{ [resultIndex: string]: Readonly<{ graph?: unknown }> }>;
+  }>;
   readonly results?: Readonly<{ code?: NotebookResultCode; msg?: readonly NotebookResultMessageInput[] }>;
 }
 
@@ -44,6 +52,8 @@ export interface NotebookNoteInput {
   readonly id: string;
   readonly name: string;
   readonly path?: string;
+  /** Saved note settings. `looknfeel` is the note's look: `default`, `simple` or `report`. */
+  readonly config?: Readonly<{ looknfeel?: string }>;
   readonly paragraphs: readonly NotebookParagraphInput[];
 }
 
@@ -80,10 +90,23 @@ export type NotebookAclStatus = 'unknown' | 'loading' | 'ready' | 'access-denied
 
 export type NotebookResultMessage = Readonly<{ type: string; data: string }>;
 
+/**
+ * What the editable notebook shows of a paragraph outside edit mode, from its saved settings:
+ * - `title`: the heading, or null when the title is hidden. A shown title without text reads "Untitled".
+ * - `text`: whether the paragraph text (the editor) is shown. A note in report look shows none.
+ * - `results`: whether the saved results are shown.
+ */
+export type NotebookReadParagraphDisplay = Readonly<{
+  title: string | null;
+  text: boolean;
+  results: boolean;
+}>;
+
 export type NotebookReadParagraph = Readonly<{
   id: string;
   title: string | null;
   text: string;
+  display: NotebookReadParagraphDisplay;
   status: NotebookParagraphStatus;
   resultCode: NotebookResultCode | null;
   resultMessages: readonly NotebookResultMessage[];
