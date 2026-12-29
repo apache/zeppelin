@@ -104,9 +104,14 @@ test.describe('Paragraph dynamic forms', () => {
       });
 
       await test.step('When editing a masked value and choosing Blue, no run is sent after the debounce window', async () => {
-        // ZEPPELIN-6800: Selecting the paragraph through the password field steals input focus.
-        await paragraph.focusFormParagraph();
-        await formPassword.fill('sample-input');
+        const formParagraph = paragraph.paragraphContainer.locator('.paragraph');
+        await page.locator('zeppelin-notebook-paragraph').nth(1).focus();
+        await expect(formParagraph).not.toHaveClass(/\bfocused\b/);
+        await formPassword.click();
+        await expect(formParagraph).toHaveClass(/\bfocused\b/);
+        await page.clock.runFor(1);
+        await expect(formPassword).toBeFocused();
+        await page.keyboard.type('sample-input');
         await expect(formPassword).toHaveValue('sample-input');
         await expect(formPassword).toHaveAttribute('type', 'password');
         await formSelect.click();

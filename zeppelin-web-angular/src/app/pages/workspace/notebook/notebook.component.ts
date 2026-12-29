@@ -185,15 +185,10 @@ export class NotebookComponent extends MessageListenersManager implements OnInit
       return;
     }
 
-    const definedNote = this.note;
-    definedNote.paragraphs.splice(data.index, 0, data.paragraph);
-    const paragraphIndex = definedNote.paragraphs.findIndex(p => p.id === data.paragraph.id);
-
-    definedNote.paragraphs[paragraphIndex].focus = true;
+    this.note.paragraphs.splice(data.index, 0, data.paragraph);
     this.cdr.markForCheck();
 
-    // Focus the editor only for a clone/insert initiated by this client (not auto-append on run or remote inserts).
-    // Defer a tick so the new paragraph's editor child exists, since `focus = true` alone misses it.
+    // Only local clones/inserts request focus. Wait for the newly inserted editor to mount.
     if (this.messageService.consumeLocalAddFocusMsgId(message.msgId)) {
       const addedId = data.paragraph.id;
       setTimeout(() => {

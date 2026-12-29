@@ -183,6 +183,9 @@ export class NotebookParagraphComponent
     component?.highlightMatches(this.searchTerm);
   }
 
+  @ViewChild(NotebookParagraphCodeEditorComponent, { read: ElementRef })
+  private codeEditorElement?: ElementRef<HTMLElement>;
+
   highlightMatches(searchText: string) {
     this.searchTerm = searchText;
     this.notebookParagraphCodeEditorComponent?.highlightMatches(searchText);
@@ -228,7 +231,6 @@ export class NotebookParagraphComponent
 
   blurEditor() {
     this.paragraph.focus = false;
-    (this.host.nativeElement as HTMLElement).focus();
     this.saveParagraph();
     this.cdr.markForCheck();
   }
@@ -391,13 +393,13 @@ export class NotebookParagraphComponent
     this.dirtyText = undefined;
 
     if (this.paragraph.config.editorSetting.editOnDblClick) {
-      this.paragraph.config.editorHide = true;
+      this.setEditorHide(true);
       this.paragraph.config.tableHide = false;
       this.commitParagraph();
     } else if (this.editorSetting.isOutputHidden && !this.paragraph.config.editorSetting.editOnDblClick) {
       // %md/%angular repl make output to be hidden by default after running
       // so should open output if repl changed from %md/%angular to another
-      this.paragraph.config.editorHide = false;
+      this.setEditorHide(false);
       this.paragraph.config.tableHide = false;
       this.commitParagraph();
     }
@@ -442,6 +444,12 @@ export class NotebookParagraphComponent
   }
 
   setEditorHide(editorHide: boolean) {
+    if (editorHide && !this.paragraph.config.editorHide && this.select) {
+      const editor = this.codeEditorElement?.nativeElement;
+      if (editor?.contains(editor.ownerDocument.activeElement)) {
+        this.getElement().focus({ preventScroll: true });
+      }
+    }
     this.paragraph.config.editorHide = editorHide;
     this.cdr.markForCheck();
   }
@@ -779,8 +787,9 @@ export class NotebookParagraphComponent
       (select && select.currentValue === true && select.previousValue !== true)
     ) {
       setTimeout(() => {
-        if (this.mode === 'command' && this.host.nativeElement) {
-          (this.host.nativeElement as HTMLElement).focus();
+        const host = this.getElement();
+        if (this.mode === 'command' && this.select && host && !host.contains(document.activeElement)) {
+          host.focus();
         }
       });
     }
