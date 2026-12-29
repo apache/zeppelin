@@ -390,6 +390,19 @@ public abstract class BasePythonInterpreterTest extends ConcurrentTestCase {
   }
 
   @Test
+  public void testShowPreservesFloatFormatting() throws InterpreterException, IOException {
+    InterpreterContext context = getInterpreterContext();
+    InterpreterResult result = interpreter.interpret(
+        "import pandas as pd\n" +
+        "df = pd.DataFrame({'a': pd.Series([0.1], dtype='float16'), " +
+        "'b': pd.Series([0.1], dtype='float32')})\n" +
+        "z.show(df)", context);
+
+    assertEquals(InterpreterResult.Code.SUCCESS, result.code(), result.toString());
+    assertEquals("a\tb\n0.1\t0.1\n", context.out.toInterpreterResultMessage().get(0).getData());
+  }
+
+  @Test
   public void testShowPreservesLargeIntegersWithFloatColumn() throws InterpreterException, IOException {
     InterpreterContext context = getInterpreterContext();
     InterpreterResult result = interpreter.interpret(

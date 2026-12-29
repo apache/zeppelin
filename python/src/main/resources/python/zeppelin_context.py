@@ -209,8 +209,9 @@ class PyZeppelinContext(object):
 
         body_buf = StringIO("")
         visible = df.head(self.max_result) if exceed_limit else df
-        # DataFrame.values can round large integers in mixed numeric rows.
-        rows = visible.itertuples(index=False, name=None)
+        # Keep each column's scalar dtype to avoid rounding large integers
+        # or widening float16 and float32 values before formatting.
+        rows = zip(*(column.array for _, column in visible.items()))
         rowNumber = len(visible)
         index = visible.index.values
         for idx, row in zip(index, rows):
