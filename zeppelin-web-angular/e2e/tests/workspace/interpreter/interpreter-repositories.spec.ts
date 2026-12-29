@@ -226,7 +226,9 @@ test.describe('Interpreter repositories', () => {
     await expect(modal.idInput).toBeFocused();
     const outcome = await animatedPanel.evaluate((panel, pauseStyle) => {
       const { promise, resolve } = Promise.withResolvers<string>();
-      const onOpeningComplete = (event: AnimationEvent): void => {
+      if (!(pauseStyle instanceof HTMLStyleElement)) throw new Error('Expected the modal pause style element');
+      const onOpeningComplete = (event: Event): void => {
+        if (!(event instanceof AnimationEvent)) return;
         if (event.target === panel && event.animationName === 'antZoomIn' && !event.pseudoElement) {
           resolve(event.type);
         }

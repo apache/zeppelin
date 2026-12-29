@@ -1,6 +1,9 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
+    "lib": ["es2022", "es2023.array", "dom"],
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
     "baseUrl": ".",
     "paths": {
       "e2e/*": ["./*"]
@@ -8,5 +11,6 @@
     "noUnusedParameters": true,
     "noUnusedLocals": true
   },
-  "include": ["**/*.ts"]
+  "include": ["**/*.ts"],
+  "exclude": ["core-contract/port-proof/angular-host/main.ts"]
 }

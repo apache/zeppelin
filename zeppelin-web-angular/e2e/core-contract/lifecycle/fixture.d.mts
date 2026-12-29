@@ -46,21 +46,26 @@ export interface LifecycleFixture {
   records: LifecycleRecord[];
 }
 
+interface CaptureEnvironment {
+  authentication: 'anonymous' | 'auth';
+  browser: { name: string; version: string };
+  origin: string;
+  interpreterExecution: 'none';
+}
+
+interface ServerCaptureEnvironment extends CaptureEnvironment {
+  serverPort: number;
+  paragraphStatusProgress: string;
+  configuredInterpreterGroups?: string[];
+  configurationSource: 'capture-helper' | 'configuration-api-and-capture-helper';
+  storage: string;
+  directories: { notebook: string; search: string; recovery: string; logs: string; pid: string };
+  serverPidFile: string;
+}
+
 export interface LifecycleMetadata extends FixtureMetadata {
   source?: { repository: string; commit: string; serverCommit: string };
-  environment?: {
-    authentication: 'anonymous' | 'auth';
-    browser: { name: string; version: string };
-    origin: string;
-    serverPort: number;
-    paragraphStatusProgress: string;
-    interpreterExecution: 'none';
-    configuredInterpreterGroups?: string[];
-    configurationSource: 'capture-helper' | 'configuration-api-and-capture-helper';
-    storage: string;
-    directories: { notebook: string; search: string; recovery: string; logs: string; pid: string };
-    serverPidFile: string;
-  };
+  environment?: ServerCaptureEnvironment | (CaptureEnvironment & { revisionSupported: boolean });
   collaboration?: { independentBrowserContexts: true; distinctAuthenticatedUsers: boolean | null };
   routeTransition?: {
     boundary: 'browser-message';

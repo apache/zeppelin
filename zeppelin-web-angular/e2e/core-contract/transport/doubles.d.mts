@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-import type { FixtureMetadata, FixtureRecord, FixtureRequestLike, FixtureRest } from './fixture.mjs';
+import type { FixtureMetadata, FixtureRecord, FixtureRequestLike, FixtureResponseLike } from './fixture.mjs';
 
 export declare const fixtureMetadata: () => FixtureMetadata;
 
@@ -31,11 +31,6 @@ export declare const response: (
   status: number,
   body: string | (() => Promise<string>),
   headers?: Record<string, string>
-) => {
-  headers: () => Record<string, string>;
-  request: () => FixtureRequestLike;
-  status: () => number;
-  text: () => Promise<string>;
-};
+) => FixtureResponseLike;
 
 export declare const wsRecord: (sequence: number, direction: string, payloadText: string) => FixtureRecord;

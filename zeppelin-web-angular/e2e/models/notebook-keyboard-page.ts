@@ -581,8 +581,7 @@ export class NotebookKeyboardPage extends BasePage {
       .waitForFunction(
         // waitForFunction executes in browser context, not Node.js context.
         // Browser cannot access Node.js variables like PARAGRAPH_RESULT_SELECTOR.
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- args cross the browser boundary untyped
-        ([index, selector]: any[]) => {
+        ({ index, selector }) => {
           const paragraphs = document.querySelectorAll('zeppelin-notebook-paragraph'); // JUSTIFIED: index-based paragraph lookup with sub-element checks not expressible via Playwright locator API
           const targetParagraph = paragraphs[index];
           if (!targetParagraph) {
@@ -595,7 +594,7 @@ export class NotebookKeyboardPage extends BasePage {
 
           return hasRunning || hasResult;
         },
-        [paragraphIndex, PARAGRAPH_RESULT_SELECTOR],
+        { index: paragraphIndex, selector: PARAGRAPH_RESULT_SELECTOR },
         { timeout: 8000 }
       )
       .catch(() => false); // JUSTIFIED: execution may not start within timeout; caller falls back to checking existing result
@@ -618,8 +617,7 @@ export class NotebookKeyboardPage extends BasePage {
       .waitForFunction(
         // waitForFunction executes in browser context, not Node.js context.
         // Browser cannot access Node.js variables like PARAGRAPH_RESULT_SELECTOR.
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- args cross the browser boundary untyped
-        ([index, selector]: any[]) => {
+        ({ index, selector }) => {
           const paragraphs = document.querySelectorAll('zeppelin-notebook-paragraph'); // JUSTIFIED: index-based paragraph lookup with sub-element checks not expressible via Playwright locator API
           const targetParagraph = paragraphs[index];
           if (!targetParagraph) {
@@ -629,7 +627,7 @@ export class NotebookKeyboardPage extends BasePage {
           const result = targetParagraph.querySelector(selector);
           return result && getComputedStyle(result).display !== 'none';
         },
-        [paragraphIndex, PARAGRAPH_RESULT_SELECTOR],
+        { index: paragraphIndex, selector: PARAGRAPH_RESULT_SELECTOR },
         { timeout: Math.min(timeout / 2, 15000) }
       )
       .catch(() => false); // JUSTIFIED: result may not appear within timeout; caller checks existence separately
