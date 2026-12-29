@@ -128,7 +128,12 @@ describe('notebook read store', () => {
     const store = createNotebookReadStore();
     store.activate({ kind: 'note', noteId: 'note-a' }).acceptNote(note('note-a', [paragraph('p1', { config })]));
 
-    expect(store.getSnapshot().note?.paragraphsById.p1.display).toEqual(display);
+    expect(store.getSnapshot().note?.paragraphsById.p1).toMatchObject({
+      display,
+      title: 'p1 title',
+      text: '%md p1',
+      resultMessages: [{ type: 'TEXT', data: 'p1 output' }]
+    });
   });
 
   it.each([undefined, ''])('shows a title saved as shown but with %j text as Untitled', title => {
@@ -167,6 +172,10 @@ describe('notebook read store', () => {
     expect(after).not.toBe(before);
     expect(after.paragraphsById.p1).not.toBe(before.paragraphsById.p1);
     expect(after.paragraphsById.p1.display.text).toBe(false);
+    expect(after.paragraphsById.p1.text).toBe('%md p1');
+
+    request.acceptNote(note('note-a'));
+    expect(store.getSnapshot().note?.paragraphsById.p1.display.text).toBe(true);
   });
 
   it('ends a request at its first failure', () => {
