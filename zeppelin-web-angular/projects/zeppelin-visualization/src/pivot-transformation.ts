@@ -11,7 +11,7 @@
  */
 import { GraphConfig } from '@zeppelin/sdk';
 
-import { removeUnknownFields, setDefaultPivotConfig, transformConfiguredPivot } from './pivot-core';
+import { PivotView, removeUnknownFields, setDefaultPivotConfig, transformConfiguredPivot } from './pivot-core';
 import { TableData } from './table-data';
 import { Transformation } from './transformation';
 
@@ -31,8 +31,7 @@ export class PivotTransformation extends Transformation {
     setDefaultPivotConfig(this.getConfig(), tableData, fields => this.removeUnknown(fields, tableData));
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  transform(tableData: TableData): any {
+  transform(tableData: TableData): PivotView {
     const config = this.getConfig();
     this.setDefaultConfig(tableData);
     return transformConfiguredPivot(config, tableData);

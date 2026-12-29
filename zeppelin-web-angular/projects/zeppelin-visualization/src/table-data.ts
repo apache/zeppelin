@@ -20,8 +20,7 @@ export type { TableColumnRef } from './table-columns';
 export class TableData extends DataSet {
   columns: string[] = [];
   columnKeys: string[] = [];
-  // eslint-disable-next-line
-  rows: any[] = [];
+  rows: ReturnType<typeof parseTable>['rows'] = [];
 
   loadParagraphResult({ data, type }: ParagraphIResultsMsgItem): void {
     if (type !== DatasetType.TABLE) {

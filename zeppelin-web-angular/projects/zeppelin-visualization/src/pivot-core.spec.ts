@@ -12,9 +12,9 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { GraphConfig } from '@zeppelin/sdk';
+import { DatasetType, GraphConfig } from '@zeppelin/sdk';
 
-import { getSetting, pivotTransform, PivotConfig } from './pivot-core';
+import { pivotTransform, PivotConfig, PivotView, scatterField } from './pivot-core';
 import { PivotTransformation } from './pivot-transformation';
 import { parseTable } from './table-columns';
 import { TableData } from './table-data';
@@ -29,8 +29,7 @@ const config = (mode: string, fields: Partial<PivotConfig> = {}): PivotConfig =>
   ...fields
 });
 const field = (name: string, index: number, aggr = 'sum') => ({ name, index, aggr });
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const rows = (dv: any) => dv.rows.map((row: any) => ({ ...row }));
+const rows = (dv: PivotView) => dv.rows.map(row => ({ ...row }));
 
 describe('pivotTransform', () => {
   it('maps the first column to the key and the second to a summed value when nothing is saved', () => {
@@ -38,7 +37,7 @@ describe('pivotTransform', () => {
     const dv = pivotTransform(graph, parseTable('x\ty\n1\t3\n2\t5\n'));
     expect(graph.keys).toEqual([field('x', 0)]);
     expect(graph.values).toEqual([field('y', 1)]);
-    expect(rows(dv).map((r: Record<string, unknown>) => [r.x, r.__key__, r.__value__])).toEqual([
+    expect(rows(dv).map(r => [r.x, r.__key__, r.__value__])).toEqual([
       ['1', 'y(sum)', 3],
       ['2', 'y(sum)', 5]
     ]);
@@ -57,11 +56,7 @@ describe('pivotTransform', () => {
       groups: [field('region', 1)],
       values: [field('sales', 2)]
     });
-    const result = rows(pivotTransform(graph, parseTable(SALES))).map((r: Record<string, unknown>) => [
-      r.day,
-      r.__key__,
-      r.__value__
-    ]);
+    const result = rows(pivotTransform(graph, parseTable(SALES))).map(r => [r.day, r.__key__, r.__value__]);
     expect(result).toEqual(
       expect.arrayContaining([
         ['mon', 'sales(sum).east', 10],
@@ -74,7 +69,7 @@ describe('pivotTransform', () => {
   it('computes avg as the mean', () => {
     const graph = config('lineChart', { keys: [field('day', 0)], values: [field('sales', 2, 'avg')] });
     const result = rows(pivotTransform(graph, parseTable(SALES)));
-    expect(result.map((r: Record<string, unknown>) => [r.day, r.__key__, r.__value__])).toEqual([
+    expect(result.map(r => [r.day, r.__key__, r.__value__])).toEqual([
       ['mon', 'sales(avg)', 15],
       ['tue', 'sales(avg)', 40]
     ]);
@@ -88,7 +83,7 @@ describe('pivotTransform', () => {
     });
     const result = rows(pivotTransform(graph, parseTable(SALES)));
     expect(result).toHaveLength(4);
-    expect(result.map((r: Record<string, unknown>) => [r.__keys__, r.units, r.__key__, r.__value__])).toEqual(
+    expect(result.map(r => [r.__keys__, r.units, r.__key__, r.__value__])).toEqual(
       expect.arrayContaining([
         ['[1]', 1, 'sales.east', 10],
         ['[2]', 2, 'sales.west', 20],
@@ -101,7 +96,7 @@ describe('pivotTransform', () => {
   it('keys a pie slice by the key values', () => {
     const graph = config('pieChart', { keys: [field('day', 0)], values: [field('sales', 2)] });
     const result = rows(pivotTransform(graph, parseTable(SALES)));
-    expect(result.map((r: Record<string, unknown>) => [r.__key__, r.__value__, r.__percent__])).toEqual([
+    expect(result.map(r => [r.__key__, r.__value__, r.__percent__])).toEqual([
       ['mon', 30, 1],
       ['tue', 80, 1]
     ]);
@@ -113,8 +108,8 @@ describe('pivotTransform', () => {
       groups: [field('region', 1)],
       values: [field('sales', 2)]
     });
-    const mon = rows(pivotTransform(graph, parseTable(SALES))).filter((r: Record<string, unknown>) => r.day === 'mon');
-    expect(mon.map((r: Record<string, unknown>) => [r.__key__, r.__percent__])).toEqual(
+    const mon = rows(pivotTransform(graph, parseTable(SALES))).filter(r => r.day === 'mon');
+    expect(mon.map(r => [r.__key__, r.__percent__])).toEqual(
       expect.arrayContaining([
         ['sales(sum).east', 1 / 3],
         ['sales(sum).west', 2 / 3]
@@ -123,19 +118,20 @@ describe('pivotTransform', () => {
   });
 });
 
-describe('getSetting', () => {
-  it('falls back only when the value is undefined, like lodash get', () => {
-    expect(getSetting(undefined, 'scatterChart.xAxis.name', 'x')).toBe('x');
-    expect(getSetting({ scatterChart: { xAxis: null } }, 'scatterChart.xAxis.name', 'x')).toBe('x');
-    expect(getSetting({ scatterChart: { xAxis: null } }, 'scatterChart.xAxis', 'x')).toBeNull();
-    expect(getSetting({ scatterChart: { xAxis: { name: '' } } }, 'scatterChart.xAxis.name', 'x')).toBe('');
+describe('scatterField', () => {
+  it('keeps empty names and respects missing, null and explicitly unset axes', () => {
+    const scatterChart = { xAxis: { name: '' } };
+    expect(scatterField(undefined, 'xAxis')).toBeUndefined();
+    expect(scatterField({ scatterChart }, 'xAxis')?.name).toBe('');
+    expect(scatterField({ scatterChart, 'scatterChart.xAxis': null }, 'xAxis')).toBeNull();
+    expect(scatterField({ scatterChart, 'scatterChart.xAxis': undefined }, 'xAxis')).toBeUndefined();
   });
 });
 
 describe('PivotTransformation', () => {
   it('uses a saved literal scatter axis key before a nested setting', () => {
     const table = new TableData();
-    table.loadParagraphResult({ type: 'TABLE', data: 'x\ty\tz\n1\t2\t9' } as never);
+    table.loadParagraphResult({ type: DatasetType.TABLE, data: 'x\ty\tz\n1\t2\t9' });
     const graph = new GraphConfig();
     graph.mode = 'scatterChart';
     Object.assign(graph, {
@@ -161,7 +157,7 @@ describe('PivotTransformation', () => {
       }
     }
     const table = new TableData();
-    table.loadParagraphResult({ type: 'TABLE', data: SALES } as never);
+    table.loadParagraphResult({ type: DatasetType.TABLE, data: SALES });
     const graph = { ...new GraphConfig(), mode: 'lineChart', values: [field('sales', 2), field('units', 3)] };
     new CustomPivot(graph).transform(table);
     expect(graph.keys).toEqual([field('region', 1)]);
@@ -170,7 +166,7 @@ describe('PivotTransformation', () => {
 
   it('delegates to the shared pivot', () => {
     const table = new TableData();
-    table.loadParagraphResult({ type: 'TABLE', data: SALES } as never);
+    table.loadParagraphResult({ type: DatasetType.TABLE, data: SALES });
     const graph = { ...new GraphConfig(), mode: 'lineChart', keys: [field('day', 0)], values: [field('sales', 2)] };
     const angular = rows(new PivotTransformation(graph).transform(table));
     const shared = rows(

@@ -31,6 +31,8 @@ export interface TableColumns {
   columnKeys?: string[];
 }
 
+export type TableRow = Record<string, string | number | null | undefined>;
+
 interface ParsedTable {
   columns: string[];
   columnKeys: string[];

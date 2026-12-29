@@ -15,6 +15,7 @@
 import { DatasetType, GraphConfig } from '@zeppelin/sdk';
 import { describe, expect, it } from 'vitest';
 
+import type { PivotView } from './pivot-core';
 import { PivotTransformation, seriesLabels } from './pivot-transformation';
 import { TableData } from './table-data';
 
@@ -31,17 +32,17 @@ const salesByStore = () => {
   return tableData;
 };
 
-const keysAndValues = (view: { rows: Array<{ __key__: string; __value__: number }> }) =>
-  view.rows.map(row => [row.__key__, row.__value__]);
+const keysAndValues = (view: PivotView) => view.rows.map(row => [row.__key__, row.__value__]);
 
 describe('PivotTransformation', () => {
   it('sums a column as numbers when it is both a group and a value', () => {
     const config = {
+      ...new GraphConfig(),
       mode: 'multiBarChart',
       keys: [column('store', 0)],
       groups: [column('sales', 1)],
       values: [column('sales', 1)]
-    } as unknown as GraphConfig;
+    };
 
     const view = new PivotTransformation(config).transform(salesByStore());
 
@@ -55,11 +56,12 @@ describe('PivotTransformation', () => {
 
   it('sums a column as numbers when it is both a key and a value', () => {
     const config = {
+      ...new GraphConfig(),
       mode: 'multiBarChart',
       keys: [column('sales', 1)],
       groups: [],
       values: [column('sales', 1)]
-    } as unknown as GraphConfig;
+    };
 
     const view = new PivotTransformation(config).transform(salesByStore());
 
@@ -79,11 +81,12 @@ describe('PivotTransformation', () => {
         { store: 'A', region: '1', zone: '2-3', sales: '20' }
       ];
       const config = {
+        ...new GraphConfig(),
         mode,
         keys: [column('store', 0)],
         groups: [column('region', 1), column('zone', 2)],
         values: [column('sales', 3)]
-      } as unknown as GraphConfig;
+      };
 
       const view = new PivotTransformation(config).transform(tableData);
 
@@ -102,11 +105,12 @@ describe('PivotTransformation', () => {
       { store: 'A', sales: '5', __number__sales: '200' }
     ];
     const config = {
+      ...new GraphConfig(),
       mode: 'multiBarChart',
       keys: [column('store', 0)],
       groups: [column('sales', 1)],
       values: [column('sales', 1), column('__number__sales', 2)]
-    } as unknown as GraphConfig;
+    };
 
     const view = new PivotTransformation(config).transform(tableData);
 
@@ -124,11 +128,12 @@ describe('PivotTransformation', () => {
       { store: 'A', month: '2019-02', sales: '20' }
     ];
     const config = {
+      ...new GraphConfig(),
       mode: 'multiBarChart',
       keys: [column('store', 0)],
       groups: [column('month', 1)],
       values: [column('sales', 2)]
-    } as unknown as GraphConfig;
+    };
 
     const view = new PivotTransformation(config).transform(tableData);
 
@@ -148,11 +153,12 @@ describe('PivotTransformation', () => {
     ];
 
     const config = {
+      ...new GraphConfig(),
       mode: 'multiBarChart',
       keys: [column('store', 0)],
       groups: [column('region', 1), column('month', 2)],
       values: [column('sales', 3)]
-    } as unknown as GraphConfig;
+    };
 
     const view = new PivotTransformation(config).transform(tableData);
 
@@ -171,17 +177,16 @@ describe('PivotTransformation', () => {
       { region: '1', zone: '2-3', sales: '20' }
     ];
     const config = {
+      ...new GraphConfig(),
       mode: 'stackedAreaChart',
       keys: [column('region', 0), column('zone', 1)],
       groups: [],
       values: [column('sales', 2)]
-    } as unknown as GraphConfig;
+    };
 
     const view = new PivotTransformation(config).transform(tableData);
 
-    expect(
-      view.rows.map((row: { __value__: number; __percent__: number }) => [row.__value__, row.__percent__])
-    ).toEqual([
+    expect(view.rows.map(row => [row.__value__, row.__percent__])).toEqual([
       [10, 1],
       [20, 1]
     ]);
@@ -196,11 +201,12 @@ describe('PivotTransformation', () => {
       { store: 'A', region: '"1-2"', month: '"3"', sales: '30' }
     ];
     const config = {
+      ...new GraphConfig(),
       mode: 'multiBarChart',
       keys: [column('store', 0)],
       groups: [column('region', 1), column('month', 2)],
       values: [column('sales', 3)]
-    } as unknown as GraphConfig;
+    };
 
     const view = new PivotTransformation(config).transform(tableData);
 
@@ -270,11 +276,7 @@ describe('PivotTransformation duplicate columns', () => {
       { name: 'a', index: 2, aggr: 'sum' }
     ];
 
-    const {
-      rows
-    }: {
-      rows: Array<{ group: string; __key__: string; __value__: number }>;
-    } = new PivotTransformation(config).transform(tableData);
+    const { rows } = new PivotTransformation(config).transform(tableData);
 
     expect(rows.map(row => [row.group, row.__value__])).toEqual([
       ['x', 1],

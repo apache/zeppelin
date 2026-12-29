@@ -10,10 +10,11 @@
  * limitations under the License.
  */
 
-// @ts-ignore: TODO - Should write type declaration file.
+/// <reference path="./antv-data-set.d.ts" />
+
 import { DataSet } from '@antv/data-set';
 
-import { getTableColumnKeys, resolveTableColumnKey } from './table-columns';
+import { getTableColumnKeys, resolveTableColumnKey, TableColumnRef, TableColumns, TableRow } from './table-columns';
 
 /**
  * The pivot behind every Zeppelin chart. It imports neither Angular nor the SDK. A GraphConfig satisfies
@@ -25,38 +26,39 @@ export interface PivotField {
   aggr: string;
 }
 
+type ScatterAxis = 'xAxis' | 'yAxis' | 'group';
+type ScatterSettings = Partial<Record<ScatterAxis, TableColumnRef | null>>;
+type PivotSettings = { scatterChart?: ScatterSettings } & Partial<
+  Record<`scatterChart.${ScatterAxis}`, TableColumnRef | null>
+>;
+
 export interface PivotConfig {
   mode: string;
   keys: PivotField[];
   groups: PivotField[];
   values: PivotField[];
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  setting?: any;
+  setting?: PivotSettings;
 }
 
-export interface PivotTable {
-  columns: string[];
-  /** The keys of the columns in the rows, when they are not the column names (see table-columns). */
-  columnKeys?: string[];
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  rows: any[];
+export interface PivotTable extends TableColumns {
+  rows: TableRow[];
 }
 
-/** Reads a path such as `scatterChart.xAxis`. The default applies only when the resolved value is undefined. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const getSetting = (source: any, path: string, defaultValue?: any): any => {
-  // Lodash get checks the literal key before traversing a dotted path.
-  if (source != null && path in Object(source)) {
-    return source[path] === undefined ? defaultValue : source[path];
-  }
-  let value = source;
-  for (const part of path.split('.')) {
-    if (value === null || value === undefined) {
-      return defaultValue;
-    }
-    value = value[part];
-  }
-  return value === undefined ? defaultValue : value;
+export interface PivotRow extends TableRow {
+  __key__: string;
+  __value__: TableRow[string];
+  __percent__?: number;
+}
+
+export interface PivotView {
+  rows: PivotRow[];
+  origin: TableRow[];
+}
+
+/** A saved literal key takes precedence over a nested setting, even when its value is undefined. */
+export const scatterField = (settings: PivotSettings | undefined, axis: ScatterAxis) => {
+  const key = `scatterChart.${axis}` as const;
+  return settings && key in Object(settings) ? settings[key] : settings?.scatterChart?.[axis];
 };
 
 /** Removes the fields whose column is not in the table. */
@@ -117,7 +119,7 @@ export const setDefaultPivotConfig = (
  * combinations never share an ID. This turns an ID into the text shown for the series.
  */
 const seriesLabel = (seriesId: string): string => {
-  const [name, ...groupValues] = JSON.parse(seriesId);
+  const [name, ...groupValues]: [string, ...unknown[]] = JSON.parse(seriesId);
   const groupName = groupValues.join('-');
   return groupName ? `${name}.${groupName}` : `${name}`;
 };
@@ -140,7 +142,7 @@ export const seriesLabels = (seriesIds: string[]): Map<string, string> => {
       if (count.get(label) === 1) {
         return [id, label];
       }
-      let [name, ...groupValues] = JSON.parse(id);
+      let [name, ...groupValues]: [string, ...unknown[]] = JSON.parse(id);
       do {
         // a series without group values has only its name to quote
         if (groupValues.length) {
@@ -156,16 +158,14 @@ export const seriesLabels = (seriesIds: string[]): Map<string, string> => {
   );
 };
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const pivotTransform = (config: PivotConfig, tableData: PivotTable): any => {
+export const pivotTransform = (config: PivotConfig, tableData: PivotTable): PivotView => {
   setDefaultPivotConfig(config, tableData);
   return transformConfiguredPivot(config, tableData);
 };
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const transformConfiguredPivot = (config: PivotConfig, tableData: PivotTable): any => {
+export const transformConfiguredPivot = (config: PivotConfig, tableData: PivotTable): PivotView => {
   const ds = new DataSet();
-  let dv = ds.createView().source(tableData.rows);
+  const dv = ds.createView().source(tableData.rows);
 
   let keys: string[];
   let groups: string[];
@@ -202,9 +202,9 @@ export const transformConfiguredPivot = (config: PivotConfig, tableData: PivotTa
     aggregates = config.values.map(v => (v.aggr === 'avg' ? 'mean' : v.aggr));
   } else {
     const columnKeys = getTableColumnKeys(tableData);
-    const xAxisItem = getSetting(config.setting, 'scatterChart.xAxis');
-    const yAxisItem = getSetting(config.setting, 'scatterChart.yAxis');
-    const groupItem = getSetting(config.setting, 'scatterChart.group');
+    const xAxisItem = scatterField(config.setting, 'xAxis');
+    const yAxisItem = scatterField(config.setting, 'yAxis');
+    const groupItem = scatterField(config.setting, 'group');
     const xAxis = xAxisItem ? resolveTableColumnKey(tableData, xAxisItem) : columnKeys[0];
     const yAxis = yAxisItem ? resolveTableColumnKey(tableData, yAxisItem) : columnKeys[1];
     const group = groupItem ? resolveTableColumnKey(tableData, groupItem) : undefined;
@@ -235,10 +235,9 @@ export const transformConfiguredPivot = (config: PivotConfig, tableData: PivotTa
   // try coercion to number type
   dv.transform({
     type: 'map',
-    // @ts-ignore: TODO - Should write type declaration file.
     callback: row => {
       Object.keys(row).forEach(k => {
-        const numberValue = Number.parseFloat(row[k]);
+        const numberValue = Number.parseFloat(String(row[k]));
         const coerced = Number.isFinite(numberValue) ? numberValue : row[k];
         if (categoryColumns.indexOf(k) === -1) {
           row[k] = coerced;
@@ -304,22 +303,21 @@ export const transformConfiguredPivot = (config: PivotConfig, tableData: PivotTa
     });
   }
 
-  dv.transform({
+  const folded = dv.transform({
     type: 'fold',
     fields: values,
     key: '__key__',
     value: '__value__'
   });
 
-  dv.transform({
+  const partitions = folded.transform({
     type: 'partition',
     groupBy: [groupTuple, ...groups]
   });
 
-  const groupsData: Array<Record<string, unknown> & { __key__: string }> = [];
-  Object.keys(dv.rows).forEach(groupKey => {
-    // @ts-ignore: TODO - Should write type declaration file.
-    dv.rows[groupKey].forEach(row => {
+  const groupsData: PivotRow[] = [];
+  Object.values(partitions.rows).forEach(group => {
+    group.forEach(row => {
       let name: string;
       if (config.mode === 'pieChart') {
         name = keys.map(k => row[k]).join('.');
@@ -341,21 +339,19 @@ export const transformConfiguredPivot = (config: PivotConfig, tableData: PivotTa
 
   groupsData.sort(
     (a, b) =>
-      // @ts-ignore: TODO - Should write type declaration file.
       dv.origin.findIndex(o => o[firstKey] === a[firstKey]) - dv.origin.findIndex(o => o[firstKey] === b[firstKey])
   );
 
-  dv = ds
+  const result = ds
     .createView({
       state: {
         filterData: null
       }
     })
-    // @ts-ignore: TODO - Should write type declaration file.
     .source(groupsData);
 
   if (config.mode === 'stackedAreaChart' || config.mode === 'pieChart') {
-    dv.transform({
+    result.transform({
       type: 'percent',
       field: '__value__',
       dimension: '__key__',
@@ -363,5 +359,5 @@ export const transformConfiguredPivot = (config: PivotConfig, tableData: PivotTa
       as: '__percent__'
     });
   }
-  return dv;
+  return result;
 };

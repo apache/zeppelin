@@ -38,6 +38,21 @@ const createComponent = () => {
 };
 
 describe('TableVisualizationComponent page range', () => {
+  it('preserves the original cell for numeric extrema and clears it for empty results', () => {
+    const { component, visualization } = createComponent();
+    const option = component.getColOptionOrThrow('id');
+    option.type = 'number';
+    option.aggregation = 'max';
+    component.aggregate();
+    expect(option.aggregationValue).toBe('25');
+    visualization.transformed.rows = [];
+    component.aggregate();
+    expect(option.aggregationValue).toBeNull();
+    option.aggregation = 'min';
+    component.aggregate();
+    expect(option.aggregationValue).toBeNull();
+  });
+
   it('moves to the last available page when a rerun shrinks the result', () => {
     const { component, visualization } = createComponent();
     component.pageIndex = 3;

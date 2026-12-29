@@ -20,6 +20,7 @@ import { getTableColumnKeys, TableData, Visualization, VISUALIZATION } from '@ze
 
 import { AggregationType } from '../common/util/aggregation-type';
 
+type TableRow = TableData['rows'][number];
 type ColType = 'string' | 'date' | 'number';
 
 interface TableColumnDef {
@@ -35,10 +36,13 @@ class FilterOption {
   term = '';
   width: string | '*' = '*';
   aggregation: AggregationType | null = null;
-  aggregationValue: number | null = null;
+  aggregationValue: number | string | null | undefined = null;
 }
 
-function typeCoercion(value: string, type: ColType): string | number | Date {
+function typeCoercion(value: string | undefined, type: ColType): string | number | Date | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
   switch (type) {
     case 'number':
       const num = Number.parseFloat(value);
@@ -60,8 +64,7 @@ function typeCoercion(value: string, type: ColType): string | number | Date {
 })
 export class TableVisualizationComponent implements OnInit {
   tableData?: TableData;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  rows: any[] = [];
+  rows: TableRow[] = [];
   columns: string[] = [];
   columnDefs: TableColumnDef[] = [];
   pageIndex = 1;
@@ -69,8 +72,7 @@ export class TableVisualizationComponent implements OnInit {
   colOptions = new Map<string, FilterOption>();
   types: ColType[] = ['string', 'number', 'date'];
   aggregations: readonly AggregationType[] = ['count', 'sum', 'min', 'max', 'avg'];
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  @ViewChild(NzTableComponent, { static: false }) nzTable!: NzTableComponent<any>;
+  @ViewChild(NzTableComponent, { static: false }) nzTable!: NzTableComponent<TableRow>;
 
   exportFile(type: 'csv' | 'xlsx', all = true) {
     const wb = utils.book_new();
@@ -164,8 +166,7 @@ export class TableVisualizationComponent implements OnInit {
     }
     const tableData = this.tableData;
     this.colOptions.forEach((opt, key) => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const numValue = (row: any) => {
+      const numValue = (row: TableRow) => {
         const value = typeCoercion(row[key], opt.type);
         if (typeof value === 'number') {
           return value;
@@ -192,10 +193,10 @@ export class TableVisualizationComponent implements OnInit {
           opt.aggregationValue = tableData.rows.length;
           break;
         case 'max':
-          opt.aggregationValue = maxBy(tableData.rows, numValue)[key];
+          opt.aggregationValue = maxBy(tableData.rows, numValue)?.[key] ?? null;
           break;
         case 'min':
-          opt.aggregationValue = minBy(tableData.rows, numValue)[key];
+          opt.aggregationValue = minBy(tableData.rows, numValue)?.[key] ?? null;
           break;
         default:
           opt.aggregationValue = null;
@@ -207,21 +208,16 @@ export class TableVisualizationComponent implements OnInit {
     if (!this.tableData) {
       throw new Error('tableData is not defined');
     }
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const sortKeys: any[] = [];
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const sortTypes: any[] = [];
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const terms: any[] = [];
+    const sortKeys: Array<(row: TableRow) => ReturnType<typeof typeCoercion>> = [];
+    const sortTypes: Array<'asc' | 'desc'> = [];
+    const terms: Array<(row: TableRow) => boolean> = [];
     this.colOptions.forEach((value, key) => {
       if (value.sort) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        sortKeys.push((row: any) => typeCoercion(row[key], value.type));
+        sortKeys.push(row => typeCoercion(row[key], value.type));
         sortTypes.push(value.sort);
       }
       const term = value.term.trim();
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      terms.push((row: any) => String(row[key]).includes(term));
+      terms.push(row => String(row[key]).includes(term));
     });
     this.rows = filter(this.tableData.rows, row => terms.every(term => term(row)));
     this.rows = orderBy(this.rows, sortKeys, sortTypes);
