@@ -37,10 +37,9 @@ export const exportFile = async (tableData: TableData, type: 'csv' | 'xlsx') => 
     const blob = new Blob([excelBuffer], { type: EXCEL_TYPE });
     saveAs(blob, `export${EXCEL_EXTENSION}`);
   } else {
-    const separator = ',';
-    const header = tableData.columnNames.join(separator);
-    const rows = tableData.rows.map(row => row.join(separator));
-    const content = [header, ...rows].join('\n');
+    const escapeCell = (value: string) => (/[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value);
+    const csvRow = (row: string[]) => row.map(escapeCell).join(',');
+    const content = [csvRow(tableData.columnNames), ...tableData.rows.map(csvRow)].join('\n');
 
     // Excel reads a CSV without a BOM in the system code page, garbling non-ASCII data. The
     // Angular and classic exports write one for the same reason (ZEPPELIN-672).
