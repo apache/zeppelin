@@ -115,3 +115,30 @@ describe('TableVisualizationComponent header clicks (TestBed)', () => {
     expect(component.getColOptionOrThrow(component.columnDefs[1].key).aggregationValue).toBe('20');
   });
 });
+
+describe('TableVisualizationComponent average footer', () => {
+  it.each([
+    { rows: [], expected: '' },
+    { rows: [{ sales: '0' }], expected: '0' },
+    { rows: [{ sales: '1' }, { sales: '2' }], expected: '1.5' }
+  ])('renders the average as "$expected"', async ({ rows, expected }) => {
+    const { fixture, cityHeader } = await mountTable({ columns: ['sales'], rows });
+    const filterIcon = cityHeader.querySelector<HTMLElement>('.filter-icon')!;
+    filterIcon.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const average = Array.from(document.querySelectorAll<HTMLElement>('.th-dropdown li[nz-menu-item]')).find(
+      item => item.textContent?.trim() === 'Avg'
+    );
+    expect(average).toBeDefined();
+    average!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const value = (fixture.nativeElement as HTMLElement).querySelector('.aggregation-item > span');
+    expect(value?.textContent?.trim()).toBe(expected);
+  });
+});

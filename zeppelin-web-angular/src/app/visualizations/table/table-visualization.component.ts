@@ -187,7 +187,7 @@ export class TableVisualizationComponent implements OnInit {
           opt.aggregationValue = getSum();
           break;
         case 'avg':
-          opt.aggregationValue = getSum() / tableData.rows.length;
+          opt.aggregationValue = tableData.rows.length ? getSum() / tableData.rows.length : null;
           break;
         case 'count':
           opt.aggregationValue = tableData.rows.length;
