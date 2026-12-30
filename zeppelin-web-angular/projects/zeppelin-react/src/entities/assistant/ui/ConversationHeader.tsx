@@ -15,7 +15,7 @@ import { DeleteOutlined, LockOutlined, PlusOutlined, UnorderedListOutlined } fro
 import { Button } from 'antd';
 import { visuallyHidden } from '@/shared/ui/assistant-theme/AssistantScope.css';
 import type { AssistantConversation } from '../model/assistantContract';
-import { conversationTitle } from './conversationTitle';
+import { conversationTitle, useTitleTooltip } from './conversationTitle';
 import * as styles from './ConversationHeader.css';
 
 export interface ConversationHeaderProps {
@@ -37,6 +37,7 @@ export const ConversationHeader = ({
   listTriggerRef
 }: ConversationHeaderProps) => {
   const title = conversation ? conversationTitle(conversation) : 'No conversation selected';
+  const tooltip = useTitleTooltip(title);
   const readOnly = conversation?.canSendMessage === false;
   return (
     <header className={styles.header}>
@@ -57,7 +58,9 @@ export const ConversationHeader = ({
           <span className={visuallyHidden}>Read-only</span>
         </>
       )}
-      <span className={styles.title}>{title}</span>
+      <span className={styles.title} {...tooltip}>
+        {title}
+      </span>
       <Button
         size="small"
         type="text"

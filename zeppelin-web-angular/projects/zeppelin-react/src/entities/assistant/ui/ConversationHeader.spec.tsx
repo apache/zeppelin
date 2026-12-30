@@ -26,11 +26,24 @@ const conversation = (title: string | undefined, canSendMessage = true): Assista
 const noop = () => {};
 
 describe('ConversationHeader', () => {
-  it('shows the selected conversation title', () => {
-    render(
+  it('updates the tooltip when a draft receives a title under a stationary pointer', () => {
+    const draft = <ConversationHeader onCreate={noop} onDelete={noop} />;
+    const { rerender } = render(draft);
+    const title = screen.getByText('No conversation selected');
+    Object.defineProperty(title, 'clientWidth', { value: 100 });
+    Object.defineProperty(title, 'scrollWidth', { value: 100, configurable: true });
+    fireEvent.mouseEnter(title);
+    expect(title.hasAttribute('title')).toBe(false);
+
+    Object.defineProperty(title, 'scrollWidth', { value: 160 });
+    rerender(
       <ConversationHeader conversation={conversation('Explain revenue by region')} onCreate={noop} onDelete={noop} />
     );
-    expect(screen.getByText('Explain revenue by region')).toBeTruthy();
+    expect(screen.getByText('Explain revenue by region').title).toBe('Explain revenue by region');
+
+    Object.defineProperty(title, 'scrollWidth', { value: 100 });
+    rerender(draft);
+    expect(screen.getByText('No conversation selected').hasAttribute('title')).toBe(false);
   });
 
   it('shows a placeholder when no conversation is selected', () => {
