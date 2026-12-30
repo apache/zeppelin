@@ -54,6 +54,8 @@ To view the comparison click on the section.
 
 Сhanges in the text of the paragraph are highlighted in green and red. Red it is line (block of lines) which was deleted, green it is line (block of lines) which was added).
 
+# Deleting a paragraph
 
-
-
+When you delete the active paragraph, focus moves to the next paragraph, or to
+the previous one if you deleted the last paragraph. Removing a different
+paragraph leaves the active editor focused.
