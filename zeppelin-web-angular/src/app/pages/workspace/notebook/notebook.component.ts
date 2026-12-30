@@ -212,6 +212,10 @@ export class NotebookComponent extends MessageListenersManager implements OnInit
 
   @MessageListener(OP.NOTE_REVISION)
   getNoteRevision(data: MessageReceiveDataTypeMap[OP.NOTE_REVISION]) {
+    const { noteId, revisionId } = this.activatedRoute.snapshot.params;
+    if (data.noteId !== noteId || data.revisionId !== revisionId) {
+      return;
+    }
     const note = data.note;
     if (isNil(note)) {
       this.router.navigate(['/']).then();
