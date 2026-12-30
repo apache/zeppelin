@@ -26,6 +26,7 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -101,6 +102,98 @@ class AbstractSchedulerAbortRaceTest {
 
     assertFalse(job.runCalled, "aborted job must never invoke run()");
     assertEquals(Job.Status.ABORT, job.getStatus());
+  }
+
+  @Test
+  void stopAbortsJobsThatNeverReachedTheirWorker() {
+    scheduler = new FIFOScheduler("discard-before-worker");
+    SleepingJob job = new SleepingJob("discarded", null, 5000);
+    scheduler.submit(job);
+
+    scheduler.stop();
+
+    assertEquals(Job.Status.ABORT, job.getStatus());
+    assertNull(scheduler.getJob(job.getId()));
+    assertNull(job.getReturn());
+  }
+
+  @Test
+  void workerDoesNotRunAJobAbortedBeforeItsStart() {
+    SleepingJob job = new SleepingJob("aborted-before-start", null, 5000);
+    job.setStatus(Job.Status.ABORT);
+
+    job.run();
+
+    assertNull(job.getDateStarted());
+    assertNull(job.getReturn());
+  }
+
+  @Test
+  void doesNotPublishProgressReturnedAfterTheJobEnds() throws Exception {
+    CountDownLatch polling = new CountDownLatch(1);
+    CountDownLatch finishPoll = new CountDownLatch(1);
+    CountDownLatch published = new CountDownLatch(1);
+    AtomicReference<Thread> poller = new AtomicReference<>();
+    JobWithProgressPoller<Object> job = new JobWithProgressPoller<Object>("progress", null) {
+      @Override
+      protected Object jobRun() throws InterruptedException {
+        assertTrue(polling.await(5, TimeUnit.SECONDS));
+        return null;
+      }
+
+      @Override
+      public int progress() {
+        poller.set(Thread.currentThread());
+        polling.countDown();
+        // Model an RPC whose result still arrives after an interrupt.
+        while (true) {
+          try {
+            assertTrue(finishPoll.await(5, TimeUnit.SECONDS));
+            return 42;
+          } catch (InterruptedException ignored) {
+          }
+        }
+      }
+
+      @Override
+      public Object getReturn() {
+        return null;
+      }
+
+      @Override
+      public Map<String, Object> info() {
+        return Map.of();
+      }
+
+      @Override
+      protected boolean jobAbort() {
+        return true;
+      }
+
+      @Override
+      public void setResult(Object result) {
+      }
+    };
+    job.setListener(new JobListener() {
+      @Override
+      public void onStatusChange(Job<?> job, Job.Status before, Job.Status after) {
+      }
+
+      @Override
+      public void onProgressUpdate(Job<?> job, int progress) {
+        published.countDown();
+      }
+    });
+    job.setStatus(Job.Status.RUNNING);
+    try {
+      job.run();
+      assertTrue(poller.get().isAlive());
+    } finally {
+      finishPoll.countDown();
+    }
+    poller.get().join(2000);
+    assertFalse(poller.get().isAlive());
+    assertEquals(1, published.getCount());
   }
 
   private static boolean waitForState(Thread thread, Thread.State expected, long timeoutMs)

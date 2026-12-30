@@ -385,6 +385,80 @@ describe('Message with real WebSockets', () => {
     await destroyAndWait(message);
   });
 
+  it('keeps the original targets when replaying Run and Delete before the reconnect read', async () => {
+    const { server, url } = await startServer();
+    const frames: Array<{ op: OP; msgId: string; data: { id: string; noteId?: string } }> = [];
+    server.on('connection', peer => {
+      peer.on('message', data => frames.push(JSON.parse(data.toString())));
+    });
+    const message = createMessage(url);
+    await expect.poll(() => message.connectedStatus, { timeout: 1000 }).toBe(true);
+    message.setOnline(false);
+    await clients[0].closed;
+    const pending: Array<string | undefined> = [];
+    message.receiveEnvelope(OP.PARAGRAPH_STATUS).subscribe(frame => pending.push(frame.msgId));
+    message.runParagraph('run', undefined, '%md hello', {}, {}, 'original');
+    message.paragraphRemove('remove', 'original');
+    message.connectedStatus$.subscribe(connected => {
+      if (connected) {
+        message.getNote('current');
+      }
+    });
+    message.setOnline(true);
+
+    await expect.poll(() => frames.length, { timeout: 1000 }).toBe(3);
+    expect(pending).toEqual([frames[0].msgId]);
+    expect(frames.map(({ op, data }) => [op, data.id, data.noteId])).toEqual([
+      [OP.RUN_PARAGRAPH, 'run', 'original'],
+      [OP.PARAGRAPH_REMOVE, 'remove', 'original'],
+      [OP.GET_NOTE, 'current', undefined]
+    ]);
+    expect(clients).toHaveLength(2);
+    expect(maxConcurrent).toBe(1);
+    await destroyAndWait(message);
+  });
+
+  it('withdraws offline runs only for the cancelled paragraph and still sends Cancel for a transmitted run', async () => {
+    const { server, url } = await startServer();
+    const frames: Array<{ op: OP; data: { id: string; noteId?: string; paragraph?: string } }> = [];
+    server.on('connection', peer => {
+      peer.on('message', data => frames.push(JSON.parse(data.toString())));
+    });
+    const message = createMessage(url);
+    await expect.poll(() => message.connectedStatus, { timeout: 1000 }).toBe(true);
+    message.setOnline(false);
+    await clients[0].closed;
+
+    const statuses: Array<[string | undefined, string]> = [];
+    message.receiveEnvelope(OP.PARAGRAPH_STATUS).subscribe(({ msgId, data }) => {
+      if (data?.noteId === 'original') {
+        statuses.push([msgId, data.status]);
+      }
+    });
+    message.runParagraph('run', undefined, 'keep other note', {}, {}, 'other');
+    message.runParagraph('run', undefined, 'withdraw first', {}, {}, 'original');
+    message.runParagraph('run', undefined, 'withdraw second', {}, {}, 'original');
+    message.runParagraph('run', undefined, 'withdraw legacy', {}, {});
+    message.cancelParagraph('run');
+    message.paragraphRemove('remove', 'original');
+    message.cancelParagraph('run', 'original');
+    expect(statuses.map(([, status]) => status)).toEqual(['PENDING', 'PENDING', 'ABORT']);
+    expect(statuses[2][0]).toBe(statuses[1][0]);
+    message.runParagraph('run', undefined, 'run again', {}, {}, 'original');
+    message.setOnline(true);
+
+    await expect.poll(() => frames.some(({ data }) => data.paragraph === 'run again'), { timeout: 1000 }).toBe(true);
+    message.cancelParagraph('run', 'original');
+    await expect.poll(() => frames.some(({ op }) => op === OP.CANCEL_PARAGRAPH), { timeout: 1000 }).toBe(true);
+    expect(frames.map(({ op, data }) => [op, data.id, data.noteId, data.paragraph])).toEqual([
+      [OP.RUN_PARAGRAPH, 'run', 'other', 'keep other note'],
+      [OP.PARAGRAPH_REMOVE, 'remove', 'original', undefined],
+      [OP.RUN_PARAGRAPH, 'run', 'original', 'run again'],
+      [OP.CANCEL_PARAGRAPH, 'run', undefined, undefined]
+    ]);
+    await destroyAndWait(message);
+  });
+
   it.each(['close', 'destroy'] as const)(
     'handles %s during a real pending connection without resurrection',
     async action => {

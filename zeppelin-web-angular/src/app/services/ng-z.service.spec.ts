@@ -34,6 +34,7 @@ vi.mock('../pages/workspace/notebook/paragraph/code-editor/code-editor.component
   NotebookParagraphCodeEditorComponent: class {}
 }));
 
+import type { OfflineParagraphDraftService } from '../pages/workspace/notebook/paragraph/offline-paragraph-draft.service';
 import { NotebookParagraphComponent } from '../pages/workspace/notebook/paragraph/paragraph.component';
 import { NgZService } from './ng-z.service';
 
@@ -59,6 +60,7 @@ const setup = () => {
       { set: vi.fn() } as never,
       {} as never,
       { forkByElement: () => ({ bindShortcut: () => EMPTY }) } as never,
+      { confirmQueuedSave: vi.fn() } as OfflineParagraphDraftService,
       { isParagraphRunning: () => false, isEntireNoteRunning: () => false } as never,
       { markForCheck: vi.fn() } as never,
       service

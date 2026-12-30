@@ -19,6 +19,7 @@ import {
   MessageReceiveDataTypeMap,
   MessageSendDataTypeMap
 } from './interfaces/message-data-type-map.interface';
+import { OP } from './interfaces/message-operator.interface';
 import { WebSocketMessage } from './interfaces/websocket-message.interface';
 
 interface ConnectionIdentity {
@@ -144,6 +145,10 @@ export class MessageConnection {
     return this.sent$.asObservable();
   }
 
+  get canSendImmediately(): boolean {
+    return this.getSendableAttempt() !== null;
+  }
+
   send<K extends keyof MessageSendDataTypeMap>(op: K, data: MessageSendDataTypeMap[K] | undefined): string {
     if (this.destroyed || (!this.ws && !this.connectionRequested)) {
       throw new Error('WebSocket is not connected. Bootstrap first.');
@@ -160,9 +165,8 @@ export class MessageConnection {
     };
     console.log('Send:', message.op, message.principal);
 
-    const attempt = this.attempt;
-    // Reporting is writable; only the current physical attempt determines whether a frame can be sent.
-    if (!attempt || !this.isCurrent(attempt) || !attempt.opened || attempt.socket?.readyState !== 1) {
+    const attempt = this.getSendableAttempt();
+    if (!attempt) {
       this.pendingMessages.push(message);
     } else {
       this.flushPendingMessages(attempt);
@@ -170,6 +174,22 @@ export class MessageConnection {
     }
     this.sent$.next(message);
     return message.msgId;
+  }
+
+  withdrawPendingRun(paragraphId: string, noteId?: string): string | undefined {
+    let latestRunId: string | undefined;
+    for (let index = this.pendingMessages.length - 1; index >= 0; index--) {
+      const message = this.pendingMessages[index];
+      if (message.op !== OP.RUN_PARAGRAPH) {
+        continue;
+      }
+      const data = message.data as MessageSendDataTypeMap[OP.RUN_PARAGRAPH];
+      if (data.id === paragraphId && data.noteId === noteId) {
+        latestRunId ??= message.msgId;
+        this.pendingMessages.splice(index, 1);
+      }
+    }
+    return latestRunId;
   }
 
   destroy(): void {
@@ -263,6 +283,19 @@ export class MessageConnection {
     } catch {
       this.onSocketError(attempt);
     }
+  }
+
+  private getSendableAttempt(): ConnectionAttempt | null {
+    const attempt = this.attempt;
+    // Public connection status is writable and can lag the physical socket.
+    return attempt &&
+      this.isCurrent(attempt) &&
+      attempt.identity.url === this.wsUrl &&
+      attempt.identity.principal === this.ticket?.principal &&
+      attempt.opened &&
+      attempt.socket?.readyState === 1
+      ? attempt
+      : null;
   }
 
   private isCurrent(attempt: ConnectionAttempt): boolean {

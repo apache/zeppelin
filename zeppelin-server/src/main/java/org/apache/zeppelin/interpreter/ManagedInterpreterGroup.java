@@ -21,6 +21,8 @@ package org.apache.zeppelin.interpreter;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.interpreter.lifecycle.IdleInterpreterReclaimer;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
+import org.apache.zeppelin.notebook.Paragraph;
+import org.apache.zeppelin.scheduler.AbstractScheduler;
 import org.apache.zeppelin.scheduler.Job;
 import org.apache.zeppelin.scheduler.Scheduler;
 import org.apache.zeppelin.scheduler.SchedulerFactory;
@@ -193,16 +195,21 @@ public class ManagedInterpreterGroup extends InterpreterGroup {
   private void closeInterpreter(Interpreter interpreter) {
     Scheduler scheduler = interpreter.getScheduler();
     try {
-      if (Boolean.parseBoolean(
-              interpreter.getProperty("zeppelin.interpreter.close.cancel_job", "true"))) {
-        for (final Job<?> job : scheduler.getAllJobs()) {
-          if (!job.isTerminated()) {
-            job.abort();
-            job.setStatus(Job.Status.ABORT);
-            LOGGER.info("Job {} aborted ", job.getJobName());
-          }
+      if (scheduler instanceof AbstractScheduler) {
+        ((AbstractScheduler) scheduler).closeAdmission();
+      }
+      boolean cancel = Boolean.parseBoolean(
+          interpreter.getProperty("zeppelin.interpreter.close.cancel_job", "true"));
+      for (Job<?> job : scheduler.getAllJobs()) {
+        if (job instanceof Paragraph) {
+          ((Paragraph) job).closeRuns(scheduler, cancel);
+        } else if (cancel && !job.isTerminated()) {
+          job.abort();
+          job.setStatus(Job.Status.ABORT);
+          LOGGER.info("Job {} aborted ", job.getJobName());
         }
-      } else {
+      }
+      if (!cancel) {
         LOGGER.info("Keep job running while closing interpreter: {}", interpreter.getClassName());
       }
 

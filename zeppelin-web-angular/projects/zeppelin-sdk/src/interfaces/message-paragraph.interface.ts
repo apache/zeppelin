@@ -206,6 +206,7 @@ export interface CopyParagraph {
 }
 
 export interface RunParagraph extends SendParagraph {
+  noteId?: string;
   // eslint-disable-next-line  @typescript-eslint/no-explicit-any
   [key: string]: any;
 }
@@ -288,6 +289,7 @@ export interface CancelParagraph {
 }
 
 export interface ParagraphRemove {
+  noteId?: string;
   id: string;
 }
 
@@ -328,6 +330,7 @@ export interface PatchParagraphReceived {
 export interface GetParagraph {
   id: string;
   noteId: string;
+  textOnly?: boolean;
 }
 
 export interface PatchParagraphSend {
@@ -363,6 +366,7 @@ export interface Progress {
 }
 
 export interface ParagraphStatus {
+  noteId?: string;
   id: string;
   status: ParagraphState;
 }

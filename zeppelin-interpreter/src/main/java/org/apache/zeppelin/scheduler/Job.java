@@ -181,20 +181,35 @@ public abstract class Job<T> {
     dateFinished = new Date();
   }
 
+  protected boolean mayStart() {
+    return !isAborted() && !getStatus().isAbort();
+  }
+
   public void run() {
+    boolean started = false;
     try {
-      onJobStarted();
+      synchronized (this) {
+        // Recheck after the scheduler's claim: close or cancellation may have won since then.
+        if (!mayStart()) {
+          setStatus(Status.ABORT);
+          return;
+        }
+        started = true;
+        onJobStarted();
+      }
       completeWithSuccess(jobRun());
     } catch (Throwable e) {
       LOGGER.error("Job failed", e);
       completeWithError(e);
     } finally {
-      onJobEnded();
+      if (started) {
+        onJobEnded();
+      }
     }
   }
 
   private void completeWithSuccess(T result) {
-    setResult(result);
+    setExecutionResult(result);
     exception = null;
     errorMessage = null;
   }
@@ -226,6 +241,14 @@ public abstract class Job<T> {
 
   public abstract T getReturn();
 
+  protected void setExecutionResult(T result) {
+    setResult(result);
+  }
+
+  protected T getExecutionResult() {
+    return getReturn();
+  }
+
   public String getJobName() {
     return jobName;
   }
@@ -241,6 +264,13 @@ public abstract class Job<T> {
   protected abstract T jobRun() throws Throwable;
 
   protected abstract boolean jobAbort();
+
+  /**
+   * Called after the scheduler has removed the job and stopped using it. A reusable job must
+   * not submit itself again before this callback, even if its status is already terminal.
+   */
+  protected void onSchedulerRelease(Scheduler scheduler, boolean stopped) {
+  }
 
   public void abort() {
     aborted = jobAbort();
