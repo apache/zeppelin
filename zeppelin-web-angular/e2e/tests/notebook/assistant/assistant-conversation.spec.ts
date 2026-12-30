@@ -56,7 +56,7 @@ test.describe('Notebook AI Assistant conversations over REST and WebSocket', () 
     expect(wire.restRequests).toContainEqual({
       method: 'POST',
       path: `/api/notes/${noteId}/conversations`,
-      body: {}
+      body: { title: question }
     });
 
     const answer = assistant.messages.getByRole('article', { name: 'Assistant answer', exact: true });
@@ -80,7 +80,7 @@ test.describe('Notebook AI Assistant conversations over REST and WebSocket', () 
     await assistant.closeButton.click();
     await expect(assistant.panel).toBeHidden();
     await assistant.toggleButton.click();
-    await assistant.selectConversation('New conversation');
+    await assistant.selectConversation(question);
     await expect.poll(() => wire.historyRequests.length).toBeGreaterThan(previousHistoryReads);
     expect(wire.historyRequests).toContainEqual({ conversationId: 'c-created-1', cursor: null, limit: 50 });
 

@@ -139,6 +139,57 @@ describe('useAssistantPanel', () => {
     expect(panel.result.current.entry.draft).toBe('Question for A');
   });
 
+  it('distinguishes conversations from the same minute by their first questions after a fresh list load', async () => {
+    const source = createAssistantFixture({ conversations: [], now: FIXTURE_NOW, delayMs: 0 });
+    const panel = await mountPanel(source);
+    await act(async () => panel.result.current.send('Explain the revenue trend'));
+    await act(async () => panel.result.current.send('And last year?'));
+    act(() => panel.result.current.newConversation());
+    await act(async () => panel.result.current.send('Compare the regions'));
+    panel.unmount();
+
+    const reloaded = await mountPanel(source);
+    expect(reloaded.result.current.conversationList.conversations.map(item => item.title)).toEqual([
+      'Compare the regions',
+      'Explain the revenue trend'
+    ]);
+  });
+
+  it('leaves the title to the server when the question contains only invisible characters', async () => {
+    const source = createAssistantFixture({ conversations: [], now: FIXTURE_NOW, delayMs: 0 });
+    const create = vi.spyOn(source.api, 'createConversation');
+    const panel = await mountPanel(source);
+    const question = '\u200b \n\u200d';
+    await act(async () => panel.result.current.send(question));
+
+    expect(create).toHaveBeenCalledWith({});
+    const [saved] = await source.api.listConversations();
+    const { messages } = await source.api.getMessages(saved.id);
+    expect(messages[0]).toMatchObject({ role: 'user', content: question });
+  });
+
+  it('ignores a zero-width prefix without breaking emoji in the title', async () => {
+    const source = createAssistantFixture({ conversations: [], now: FIXTURE_NOW, delayMs: 0 });
+    const panel = await mountPanel(source);
+    const title = 'Explain \uD83D\uDC69\u200D\uD83D\uDCBB';
+    await act(async () => panel.result.current.send('\u200b'.repeat(80) + title));
+
+    const [saved] = await source.api.listConversations();
+    expect(saved.title).toBe(title);
+  });
+
+  it('shortens a multiline title at a grapheme boundary without changing the submitted question', async () => {
+    const source = createAssistantFixture({ conversations: [], now: FIXTURE_NOW, delayMs: 0 });
+    const panel = await mountPanel(source);
+    const question = `분석\n\t  ${'가'.repeat(75)}e\u0301 and more details`;
+    await act(async () => panel.result.current.send(question));
+
+    const [saved] = await source.api.listConversations();
+    expect(saved.title).toBe(`분석 ${'가'.repeat(75)}e\u0301…`);
+    const { messages } = await source.api.getMessages(saved.id);
+    expect(messages[0]).toMatchObject({ role: 'user', content: question });
+  });
+
   it('guards New during creation, permits an existing conversation send, and releases New on confirmation', async () => {
     const harness = sourceHarness();
     const creation = deferred<AssistantConversation>();

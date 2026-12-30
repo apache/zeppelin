@@ -524,7 +524,7 @@ describe('AssistantConversationPanel', () => {
     summary.focus();
     const selection = window.getSelection()!;
     const range = document.createRange();
-    range.selectNodeContents(screen.getByText('Keep this question selected'));
+    range.selectNodeContents(within(messages()).getByText('Keep this question selected'));
     selection.removeAllRanges();
     selection.addRange(range);
 
@@ -564,7 +564,7 @@ describe('AssistantConversationPanel', () => {
     summary.closest('details')!.open = true;
     const selection = window.getSelection()!;
     const range = document.createRange();
-    range.selectNodeContents(screen.getByText('Repeated question'));
+    range.selectNodeContents(within(messages()).getByText('Repeated question'));
     selection.removeAllRanges();
     selection.addRange(range);
 
@@ -806,7 +806,7 @@ describe('AssistantConversationPanel', () => {
     fireEvent.click(listTrigger());
 
     expect(screen.getByText('Loading conversations…')).toBeTruthy();
-    expect(screen.getByRole('listitem').textContent).toContain('New conversation');
+    expect(screen.getByRole('listitem').textContent).toContain('Create a local row');
     const search = screen.getByRole('textbox', { name: 'Search conversations' });
     fireEvent.change(search, { target: { value: 'Revenue' } });
     expect(screen.queryByText('No conversations match your search.')).toBeNull();
@@ -814,8 +814,8 @@ describe('AssistantConversationPanel', () => {
     await act(async () => initial.resolve());
 
     expect(screen.getByRole('button', { name: /^Revenue analysis/ })).toBeTruthy();
-    fireEvent.change(search, { target: { value: 'New conversation' } });
-    expect(screen.getByRole('listitem').textContent).toContain('New conversation');
+    fireEvent.change(search, { target: { value: 'Create a local row' } });
+    expect(screen.getByRole('listitem').textContent).toContain('Create a local row');
   });
 
   it.each([false, true])('recovers the list without closing the panel or losing the draft (empty=%s)', async empty => {
@@ -1231,7 +1231,7 @@ describe('AssistantConversationPanel', () => {
     await flush();
 
     await submit('Temporary conversation');
-    fireEvent.click(screen.getByRole('button', { name: 'Delete New conversation' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Temporary conversation' }));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete conversation' }));
     await flush();
 
