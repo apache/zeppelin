@@ -579,7 +579,7 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
     } catch (InterpreterNotFoundException e) {
       InterpreterResult result = setInterpreterNotFound(e, interpreterName);
       finishRun(run, new RunResult(Status.ERROR, result, true));
-    } catch (RuntimeException e) {
+    } catch (RuntimeException | LinkageError e) {
       setUnexpectedException(e);
       finishRun(run, new RunResult(Status.ERROR, getReturn()));
     }

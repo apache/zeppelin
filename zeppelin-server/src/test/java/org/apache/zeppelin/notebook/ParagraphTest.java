@@ -149,6 +149,50 @@ class ParagraphTest extends AbstractInterpreterTest {
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   @Timeout(10)
+  void retryRunsAfterInterpreterLinkageFailure(boolean queued) throws Throwable {
+    Note note = mock(Note.class);
+    when(note.getCredentials()).thenReturn(mock(Credentials.class));
+    Paragraph paragraph = spy(new Paragraph("binding-failure", note, null));
+    AuthenticationInfo actor = new AuthenticationInfo("user");
+    Interpreter interpreter = mock(Interpreter.class);
+    ManagedInterpreterGroup group = mock(ManagedInterpreterGroup.class);
+    InterpreterSetting setting = mock(InterpreterSetting.class);
+    TestScheduler scheduler = new TestScheduler();
+    doThrow(new NoClassDefFoundError("missing/Dependency")).doReturn(interpreter)
+        .when(paragraph).bindInterpreter("test", "user");
+    doReturn(interpreter).when(paragraph).bindInterpreter("other", "user");
+    when(interpreter.getScheduler()).thenReturn(scheduler);
+    when(interpreter.getInterpreterGroup()).thenReturn(group);
+    when(interpreter.getFormType()).thenReturn(FormType.NONE);
+    when(group.getInterpreterSetting()).thenReturn(setting);
+    when(setting.getStatus()).thenReturn(Status.READY);
+    when(setting.isUserAuthorized(any())).thenReturn(true);
+    when(interpreter.interpret(anyString(), any(InterpreterContext.class)))
+        .thenReturn(new InterpreterResult(Code.SUCCESS));
+
+    if (queued) {
+      paragraph.submit(null, "%other active", actor);
+    }
+    Paragraph.Run failed = paragraph.submit(null, "%test fails to bind", actor);
+    Paragraph.Run retry = paragraph.submit(null, "%test retry", actor);
+    if (queued) {
+      scheduler.runNext();
+    }
+
+    Paragraph.RunResult failure = failed.await();
+    assertEquals(Job.Status.ERROR, failure.getStatus());
+    assertEquals(Code.ERROR, failure.getResult().code());
+    assertFalse(failed.wasDispatched());
+
+    scheduler.runNext();
+    assertEquals(Job.Status.FINISHED, retry.await().getStatus());
+    assertFalse(paragraph.hasRunInProgress());
+    verify(interpreter).interpret(eq("retry"), any(InterpreterContext.class));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  @Timeout(10)
   void closeOrDeletionCancelsWaitingRunsAndRetainsTheJobUntilRelease(boolean deleted)
       throws Throwable {
     Note note = mock(Note.class);
