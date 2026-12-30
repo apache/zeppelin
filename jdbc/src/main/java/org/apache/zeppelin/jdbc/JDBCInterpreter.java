@@ -1005,7 +1005,7 @@ public class JDBCInterpreter extends KerberosInterpreter {
                 SingleRowInterpreterResult singleRowResult =
                         new SingleRowInterpreterResult(getFirstRow(resultSet), template, context);
 
-                if (isFirstRefreshMap.get(context.getParagraphId())) {
+                if (!isRefreshMode(context) || isFirstRefreshMap.get(context.getParagraphId())) {
                   context.out.write(singleRowResult.toAngular());
                   context.out.write("\n%text ");
                   context.out.flush();
