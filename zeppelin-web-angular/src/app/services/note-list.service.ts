@@ -47,6 +47,9 @@ export class NoteListService {
       return root;
     }, this.notes.root);
     this.notes.root.children.sort(this.arrayOrderingService.noteComparator);
+    for (const folder of Object.values(this.notes.flatFolderMap)) {
+      folder.children?.sort(this.arrayOrderingService.noteComparator);
+    }
   }
 
   addNode(curDir: { id?: string; children: NodeItem[] }, nodes: RegExpMatchArray, noteId: string) {
