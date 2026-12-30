@@ -25,6 +25,7 @@ test.describe('Note Rename', () => {
   // JUSTIFIED: page objects and notebook ids are stored in describe scope; fullyParallel can overwrite them.
   test.describe.configure({ mode: 'default' });
 
+  let renameRequests: string[];
   let noteRenamePage: NoteRenamePage;
   let noteRenameUtil: NoteRenamePageUtil;
   let testNotebook: { noteId: string; paragraphId: string };
@@ -32,6 +33,18 @@ test.describe('Note Rename', () => {
   addPageAnnotationBeforeEach(PAGES.SHARE.NOTE_RENAME);
 
   test.beforeEach(async ({ page }) => {
+    renameRequests = [];
+    page.on('websocket', socket => {
+      socket.on('framesent', ({ payload }) => {
+        if (typeof payload !== 'string' || !payload.includes('"NOTE_RENAME"')) {
+          return;
+        }
+        const { op, data } = JSON.parse(payload);
+        if (op === 'NOTE_RENAME') {
+          renameRequests.push(data.id);
+        }
+      });
+    });
     noteRenamePage = new NoteRenamePage(page);
     noteRenameUtil = new NoteRenamePageUtil(noteRenamePage);
 
@@ -85,21 +98,27 @@ test.describe('Note Rename', () => {
   });
 
   test('Given title input is displayed, When entering text and pressing Escape, Then changes should be cancelled', async () => {
-    const originalTitle = await noteRenamePage.getTitle();
+    const originalTitle = await savedTitle();
+    await expect(noteRenamePage.noteTitle).toHaveText(originalTitle);
     await noteRenamePage.clickTitle();
     await noteRenamePage.clearTitle();
     await noteRenamePage.enterTitle('Temporary Title');
     await noteRenamePage.pressEscape();
-    await noteRenameUtil.verifyTitleText(originalTitle);
+    await expect(noteRenamePage.noteTitle).toHaveText(originalTitle);
     await expect(noteRenamePage.noteTitleInput).not.toBeVisible();
+    expect(await savedTitle()).toBe(originalTitle);
+    expect(renameRequests).not.toContain(testNotebook.noteId);
   });
 
   test('Given title input is displayed, When clearing title and pressing Enter, Then empty title should not be allowed', async () => {
-    const originalTitle = await noteRenamePage.getTitle();
+    const originalTitle = await savedTitle();
+    await expect(noteRenamePage.noteTitle).toHaveText(originalTitle);
     await noteRenamePage.clickTitle();
     await noteRenamePage.clearTitle();
     await noteRenamePage.pressEnter();
-    await noteRenameUtil.verifyTitleText(originalTitle);
+    await expect(noteRenamePage.noteTitle).toHaveText(originalTitle);
+    expect(await savedTitle()).toBe(originalTitle);
+    expect(renameRequests).not.toContain(testNotebook.noteId);
   });
 
   test('Given note title exists, When changing title multiple times, Then each change should persist', async () => {

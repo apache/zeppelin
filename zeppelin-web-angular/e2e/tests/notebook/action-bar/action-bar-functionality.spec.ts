@@ -101,7 +101,7 @@ test.describe('Notebook Action Bar Functionality', () => {
     await expect(actionBarPage.results).toHaveText([markers[0]], { timeout: 60000 });
   };
 
-  test('should execute run all paragraphs workflow', async ({ page }) => {
+  const prepareTwoParagraphs = async (page: Page): Promise<string[]> => {
     const { noteId, paragraphId } = testNotebook;
     await setParagraphText(page, noteId, paragraphId, `%md\n# ${markers[0]}`);
     const response = await page.request.post(`/api/notebook/${noteId}/paragraph`, {
@@ -110,8 +110,14 @@ test.describe('Notebook Action Bar Functionality', () => {
     expect(response.ok()).toBe(true);
     await page.reload();
     await waitForZeppelinReady(page);
-    await expect(page.locator('zeppelin-notebook-paragraph')).toHaveCount(2);
+    await expect(actionBarPage.paragraphs).toHaveCount(2);
     await expect(actionBarPage.results).toHaveCount(0);
+    const { body: secondId } = await response.json();
+    return [paragraphId, secondId];
+  };
+
+  test('should execute run all paragraphs workflow', async ({ page }) => {
+    await prepareTwoParagraphs(page);
     await expect(actionBarPage.runAllButton).toBeVisible();
     await expect(actionBarPage.runAllButton).toBeEnabled();
 
@@ -162,12 +168,34 @@ test.describe('Notebook Action Bar Functionality', () => {
   });
 
   test('should execute clear output workflow', async ({ page }) => {
-    await prepareOutput(page);
-    await expect(actionBarPage.clearOutputButton).toBeEnabled();
+    const { noteId } = testNotebook;
+    const ids = await prepareTwoParagraphs(page);
+    for (const id of ids) {
+      const run = await page.request.post(`/api/notebook/run/${noteId}/${id}`);
+      expect(run.ok()).toBe(true);
+    }
+    await page.reload();
+    await waitForZeppelinReady(page);
+    await expect(actionBarPage.results).toHaveText(markers, { timeout: 60000 });
+
+    const savedOutputs = async () => {
+      const response = await page.request.get(`/api/notebook/${noteId}`, { failOnStatusCode: true });
+      const { body } = await response.json();
+      expect(body.id).toBe(noteId);
+      return body.paragraphs.map((p: { id: string; text: string; results?: { msg?: unknown[] } }) => ({
+        id: p.id,
+        text: p.text,
+        messages: p.results?.msg?.length ?? 0
+      }));
+    };
+    const expected = ids.map((id, index) => ({ id, text: `%md\n# ${markers[index]}` }));
+    await expect.poll(savedOutputs).toEqual(expected.map(p => ({ ...p, messages: 1 })));
     await actionBarPage.clickClearOutput();
     await confirmAction(page);
     await expect(actionBarPage.clearOutputButton).toBeEnabled();
     await expect(actionBarPage.results).toHaveCount(0);
+    await expect.poll(savedOutputs).toEqual(expected.map(p => ({ ...p, messages: 0 })));
+    await expect(actionBarPage.paragraphs).toHaveCount(2);
   });
 
   test('should display note management buttons', async () => {

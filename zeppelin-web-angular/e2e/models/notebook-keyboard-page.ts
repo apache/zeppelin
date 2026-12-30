@@ -55,7 +55,7 @@ export class NotebookKeyboardPage extends BasePage {
     this.interpreterDropdown = page.locator('nz-select[ng-reflect-nz-placeholder="Interpreter"]');
     this.autocompletePopup = page.locator('.monaco-editor .suggest-widget');
     this.autocompleteItems = page.locator('.monaco-editor .suggest-widget .monaco-list-row');
-    this.selectedSuggestion = this.autocompletePopup.locator('.monaco-list-row.focused .label-name');
+    this.selectedSuggestion = this.autocompletePopup.locator('.monaco-list-row.focused');
     this.paragraphTitle = page.locator('.paragraph-title');
     this.editorLines = page.locator('.monaco-editor .view-lines');
     this.cursorLine = page.locator('.monaco-editor .current-line');
@@ -148,6 +148,21 @@ export class NotebookKeyboardPage extends BasePage {
 
   async pressControlSpace(): Promise<void> {
     await this.page.keyboard.press('Control+Space');
+  }
+
+  async readSelectedSuggestion() {
+    // Read the position and label from the same render of Monaco's virtual list.
+    return this.selectedSuggestion.evaluateAll(rows => {
+      if (rows.length !== 1) {
+        return null;
+      }
+      const [row] = rows;
+      return {
+        position: Number(row.getAttribute('aria-posinset')),
+        size: Number(row.getAttribute('aria-setsize')),
+        label: row.querySelector('.label-name')?.textContent?.trim() ?? ''
+      };
+    });
   }
 
   async pressArrowDown(): Promise<void> {

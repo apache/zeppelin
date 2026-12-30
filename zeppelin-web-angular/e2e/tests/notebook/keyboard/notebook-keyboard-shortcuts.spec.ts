@@ -11,6 +11,8 @@
  */
 
 import { expect, test } from '@playwright/test';
+import { HomePage } from 'e2e/models/home-page';
+import { NoteCreateModal } from 'e2e/models/note-create-modal';
 import { NotebookActionBarPage } from 'e2e/models/notebook-action-bar-page';
 import { NotebookKeyboardPage } from 'e2e/models/notebook-keyboard-page';
 import {
@@ -33,18 +35,23 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
 
   let keyboardPage: NotebookKeyboardPage;
   let testNotebook: { noteId: string; paragraphId: string };
+  let interpreterLists: string[][];
   let editorSettings: Map<string, { language?: string; editOnDblClick?: boolean }>;
 
   test.beforeEach(async ({ page }) => {
     keyboardPage = new NotebookKeyboardPage(page);
+    interpreterLists = [];
     editorSettings = new Map();
     page.on('websocket', socket => {
       socket.on('framereceived', ({ payload }) => {
-        if (typeof payload === 'string' && payload.includes('"EDITOR_SETTING"')) {
-          const { op, data } = JSON.parse(payload);
-          if (op === 'EDITOR_SETTING') {
-            editorSettings.set(data.paragraphId, data.editor);
-          }
+        if (typeof payload !== 'string' || !/"(EDITOR_SETTING|INTERPRETER_SETTINGS)"/.test(payload)) {
+          return;
+        }
+        const { op, data } = JSON.parse(payload);
+        if (op === 'EDITOR_SETTING') {
+          editorSettings.set(data.paragraphId, data.editor);
+        } else if (op === 'INTERPRETER_SETTINGS') {
+          interpreterLists.push(data.interpreterSettings.map((setting: { name: string }) => setting.name));
         }
       });
     });
@@ -841,18 +848,38 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
     });
 
     test('should complete autocomplete selection when available', async () => {
-      // Seed two distinct local suggestions so a no-op ArrowDown cannot pass.
-      const code = '%python\nzeppelinAlpha = 1\nzeppelinBeta = 2\n';
-      await keyboardPage.setCodeEditorContent(`${code}zeppelin`);
+      // A per-note prefix keeps unrelated completions from a shared interpreter out of the fixture.
+      const prefix = `zeppelin${testNotebook.noteId}`;
+      const code = `%python\n${prefix}Alpha = 1\n${prefix}Beta = 2\n${prefix}Gamma = 3\n`;
+      await keyboardPage.setCodeEditorContent(code + prefix);
       await keyboardPage.pressControlSpace();
       await expect(keyboardPage.autocompletePopup).toBeVisible({ timeout: 10000 });
-      await expect(keyboardPage.autocompleteItems).toHaveCount(2);
-      const selected = keyboardPage.selectedSuggestion;
-      await expect(selected).toHaveText(/^zeppelin(Alpha|Beta)$/);
-      const first = await selected.innerText();
-      const next = first === 'zeppelinAlpha' ? 'zeppelinBeta' : 'zeppelinAlpha';
+      // With only two rows, moving up and moving down both select the same item.
+      let first = { position: 0, size: 0, label: '' };
+      await expect
+        .poll(async () => {
+          const current = await keyboardPage.readSelectedSuggestion();
+          if (!current?.label || current.position < 1) {
+            return 0;
+          }
+          first = current;
+          return first.size;
+        })
+        .toBeGreaterThanOrEqual(3);
+
       await keyboardPage.pressArrowDown();
-      await expect(selected).toHaveText(next);
+      const nextPosition = (first.position % first.size) + 1;
+      let next = '';
+      await expect
+        .poll(async () => {
+          const current = await keyboardPage.readSelectedSuggestion();
+          if (!current?.label || current.label === first.label || current.label === prefix) {
+            return null;
+          }
+          next = current.label;
+          return current.position;
+        })
+        .toBe(nextPosition);
       await keyboardPage.pressKey('Enter');
       await expect.poll(() => keyboardPage.getCodeEditorContent()).toBe(code + next);
     });
@@ -935,10 +962,15 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
     });
 
     test('should use Scala mode for the Spark interpreter', async ({ page }) => {
-      const response = await page.request.get('/api/interpreter/setting');
-      await expect(response).toBeOK();
-      const settings: { name: string }[] = (await response.json()).body;
-      test.skip(!settings.some(setting => setting.name === 'spark'), 'The %spark interpreter is not installed');
+      // The note picker requests only the interpreters available to the current user.
+      await page.goto('/#/');
+      await waitForZeppelinReady(page);
+      const nextList = interpreterLists.length;
+      await new HomePage(page).clickCreateNewNote();
+      await expect.poll(() => interpreterLists[nextList], { timeout: 15000 }).toBeDefined();
+      await new NoteCreateModal(page).close();
+      test.skip(!interpreterLists[nextList].includes('spark'), 'Spark is not available to the current user');
+      await keyboardPage.navigateToNotebook(testNotebook.noteId);
 
       const code = '%spark\nval x = 1';
       await keyboardPage.setCodeEditorContent(code);
