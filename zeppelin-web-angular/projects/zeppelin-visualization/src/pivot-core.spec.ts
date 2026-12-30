@@ -159,9 +159,13 @@ describe('PivotTransformation', () => {
     const table = new TableData();
     table.loadParagraphResult({ type: DatasetType.TABLE, data: SALES });
     const graph = { ...new GraphConfig(), mode: 'lineChart', values: [field('sales', 2), field('units', 3)] };
-    new CustomPivot(graph).transform(table);
+    const result = new CustomPivot(graph).transform(table);
     expect(graph.keys).toEqual([field('region', 1)]);
     expect(graph.values).toEqual([field('sales', 2)]);
+    expect(rows(result).map(row => [row.region, row.__key__, row.__value__])).toEqual([
+      ['east', 'sales(sum)', 90],
+      ['west', 'sales(sum)', 20]
+    ]);
   });
 
   it('delegates to the shared pivot', () => {
