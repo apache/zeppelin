@@ -413,6 +413,9 @@ describe('assistant transport', () => {
     expect(failed({ status: 400 })).toMatchObject({
       message: 'The assistant could not accept this message. Edit it and try again.'
     });
+    expect(failed({ status: 428 })).toMatchObject({
+      message: expect.stringContaining('zeppelin.assistant')
+    });
     expect(failed({ status: 503 })).toMatchObject({ message: expect.stringContaining('not configured') });
     expect(failed({ status: 500 })).toMatchObject({
       message: 'The assistant hit an error while answering. Try again.'

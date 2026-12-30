@@ -520,8 +520,55 @@ Sources descending by priority:
       <td>true</td>
       <td>Value to enable/disable version control support in Notes.</td>
     </tr>
+  <tr>
+    <td><h6 class="properties">ZEPPELIN_ASSISTANT_PERSONAL_KEYS</h6></td>
+    <td><h6 class="properties">zeppelin.assistant.personal.keys</h6></td>
+    <td>false</td>
+    <td>Require a <a href="#ai-assistant-api-keys">personal AI Assistant API key</a> for each user.</td>
+  </tr>
 </table>
 
+## AI Assistant API keys
+
+The AI Assistant is disabled by default. To enable it, set `zeppelin.assistant.enable` to `true`.
+By default, all users share the server key in `zeppelin.assistant.openai.api.key`.
+Without a key, the assistant stays disabled in shared mode.
+
+To require personal keys, enable authentication and set both properties in
+`conf/zeppelin-site.xml`, then restart Zeppelin.
+
+```xml
+<property>
+  <name>zeppelin.assistant.enable</name>
+  <value>true</value>
+</property>
+<property>
+  <name>zeppelin.assistant.personal.keys</name>
+  <value>true</value>
+</property>
+```
+
+In this mode, Zeppelin ignores the server key. The administrator still chooses
+`zeppelin.assistant.openai.endpoint` and `zeppelin.assistant.openai.model`.
+Check that you trust this endpoint before entering a key. It receives your key
+and may receive notebook code and paragraph results.
+
+1. Sign in, open **Credential** from the user menu and add a credential.
+2. Enter `zeppelin.assistant` as **Entity**, `api` as **Username** and your API key as **Password**.
+   The username is a required label. Zeppelin uses your signed-in account to select the key.
+3. Save the credential. In the new UI, open a notebook with `?reactAssistant=true`
+   appended to its URL and open the assistant panel.
+
+Zeppelin reads the key at the start of each message. Editing or removing it affects
+the next message. If the key is missing, Zeppelin asks you to add it before saving
+the prompt. The reserved `zeppelin.assistant` entry is excluded from interpreter
+contexts and its password is returned as an empty string in [credential listings](../../usage/rest_api/credential.html#list-credential-information).
+
+Personal API keys stay in the memory of one Zeppelin server, even when
+[credential persistence](#storing-user-credentials) is enabled. Signing out leaves
+the key available to the same account. Remove it under **Credential** to stop
+using it. After a server restart, enter it again. In a multi-server deployment,
+route the user's credential requests and notebook connection to the same server.
 
 ## SSL Configuration
 

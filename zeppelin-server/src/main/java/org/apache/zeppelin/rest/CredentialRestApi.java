@@ -67,6 +67,14 @@ public class CredentialRestApi extends AbstractRestApi {
     }
 
     String user = authenticationService.getPrincipal();
+    if (Credentials.ASSISTANT_ENTITY.equals(request.getEntity())) {
+      if (!authenticationService.isAuthenticated()) {
+        return new JsonResponse<>(Status.FORBIDDEN).build();
+      }
+      credentials.putAssistantKey(user,
+          new UsernamePassword(request.getUsername(), request.getPassword()));
+      return new JsonResponse<>(Status.OK).build();
+    }
     LOGGER.info("Update credentials for user {} entity {}", user, request.getEntity());
     UserCredentials uc;
     try {
@@ -92,7 +100,14 @@ public class CredentialRestApi extends AbstractRestApi {
     UserCredentials uc;
     try {
       uc = credentials.getUserCredentials(user);
-      return new JsonResponse<>(Status.OK, uc).build();
+      // Keep the entry editable without sending the API key back to the browser.
+      UsernamePassword assistant = credentials.getAssistantKey(user);
+      UserCredentials visible = uc.copyWithout(Credentials.ASSISTANT_ENTITY);
+      if (assistant != null) {
+        visible.putUsernamePassword(Credentials.ASSISTANT_ENTITY,
+            new UsernamePassword(assistant.getUsername(), ""));
+      }
+      return new JsonResponse<>(Status.OK, visible).build();
     } catch (IOException e) {
       LOGGER.error(e.getMessage(), e);
       return new JsonResponse<>(Status.INTERNAL_SERVER_ERROR).build();

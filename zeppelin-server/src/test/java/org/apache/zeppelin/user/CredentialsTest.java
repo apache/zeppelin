@@ -17,13 +17,39 @@
 
 package org.apache.zeppelin.user;
 
+import org.apache.zeppelin.conf.ZeppelinConfiguration;
+import org.apache.zeppelin.storage.ConfigStorage;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class CredentialsTest {
+
+  @Test
+  void personalKeysStayOutOfStorageAndInterpreterCredentials() throws IOException {
+    var config = mock(ZeppelinConfiguration.class);
+    when(config.credentialsPersist()).thenReturn(true);
+    var storage = mock(ConfigStorage.class);
+    var credentials = new Credentials(config, storage);
+    credentials.putAssistantKey("alice", new UsernamePassword("api", "personal-key"));
+    credentials.putUserCredentials("alice", new UserCredentials());
+
+    var saved = ArgumentCaptor.forClass(String.class);
+    verify(storage).saveCredentials(saved.capture());
+    assertFalse(saved.getValue().contains("personal-key"));
+    assertNull(credentials.getUserCredentials("alice")
+        .getUsernamePassword(Credentials.ASSISTANT_ENTITY));
+    assertNull(credentials.getAssistantKey("bob"));
+    assertNull(new Credentials(config, storage).getAssistantKey("alice"));
+  }
 
   @Test
   void testDefaultProperty() throws IOException {
