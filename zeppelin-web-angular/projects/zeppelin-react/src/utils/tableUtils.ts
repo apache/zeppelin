@@ -16,7 +16,8 @@ export interface TableData {
 }
 
 export const parseTableData = (data: string): TableData => {
-  const lines = data.trim().split('\n');
+  const lines = data.split(/\r\n|\n|\r/);
+  if (lines[lines.length - 1] === '') lines.pop();
   if (lines.length === 0) return { columnNames: [], rows: [] };
 
   const columnNames = lines[0].split('\t');
