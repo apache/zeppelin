@@ -88,7 +88,9 @@ module.exports = (_env, argv) => {
         }
       }),
       new HtmlWebpackPlugin({
-        template: './src/index.html'
+        template: './src/index.html',
+        // Keep html-minifier-terser inactive while its advisories are in audit-ci.jsonc.
+        minify: false
       })
     ],
     output: {

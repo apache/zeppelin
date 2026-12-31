@@ -30,6 +30,20 @@
         "notes": "braces 3.0.3 is patched locally from micromatch/braces#72; remove after a fixed release",
         "expiry": "2026-12-04"
       }
+    },
+    {
+      "GHSA-8hjf-fpv2-qp3w|html-webpack-plugin>html-minifier-terser": {
+        "active": true,
+        "notes": "HtmlWebpackPlugin minification is disabled and checked by scripts/webpack.test.cjs. Remove after a fixed release.",
+        "expiry": "2027-01-31"
+      }
+    },
+    {
+      "GHSA-fqqw-8w82-9whr|html-webpack-plugin>html-minifier-terser": {
+        "active": true,
+        "notes": "HtmlWebpackPlugin minification is disabled and checked by scripts/webpack.test.cjs. Remove after a fixed release.",
+        "expiry": "2027-01-31"
+      }
     }
   ]
 }

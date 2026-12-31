@@ -15,7 +15,6 @@
 import { Download, expect, test } from '@playwright/test';
 import { NoteCreateModal } from '../../../models/note-create-modal';
 import { NotebookActionBarPage } from '../../../models/notebook-action-bar-page';
-import { deleteNote } from '../../../models/notebook-core-read-page.util';
 import {
   addPageAnnotationBeforeEach,
   waitForZeppelinReady,
@@ -57,14 +56,11 @@ test.describe('Notebook Action Bar Functionality', () => {
     await page.goto('/#/');
     await waitForZeppelinReady(page);
 
+    // Run All can bind the shared default interpreter. Leave these notes to suite cleanup.
     testNotebook = await createTestNotebookWithName(page, { namePrefix: 'TestNotebook_한글' });
     actionBarPage = new NotebookActionBarPage(page);
 
     await navigateToNotebookWithFallback(page, testNotebook.noteId);
-  });
-
-  test.afterEach(async ({ page }) => {
-    await deleteNote(page.request, testNotebook?.noteId);
   });
 
   test('should display and allow title editing with tooltip', { tag: '@NB-PARITY-002' }, async ({ page }) => {
