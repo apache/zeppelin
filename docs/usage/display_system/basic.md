@@ -58,10 +58,6 @@ If you have data that row separated by `\n` (newline) and column separated by `\
 
 You can simply use `%table` display system to leverage Zeppelin's built in visualization.
 
-In a published paragraph opened with `?react=true`, the table keeps empty cells,
-including an unnamed first column and an empty last value. Spaces at the edges
-of a cell are preserved.
-
 <img src="{{BASE_PATH}}/assets/themes/zeppelin/img/screenshots/display_table1.png" />
 
 If table contents start with `%html`, it is interpreted as an HTML.
