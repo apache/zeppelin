@@ -25,7 +25,9 @@ import org.apache.log4j.spi.LoggingEvent;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.dep.Dependency;
 import org.apache.zeppelin.display.AngularObjectRegistryListener;
+import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcessListener;
+import org.apache.zeppelin.notebook.Paragraph;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -84,6 +86,58 @@ class InterpreterSettingManagerTest extends AbstractInterpreterTest {
 
     assertSame(replacement.getInterpreterGroup(), setting.getInterpreterGroup("anonymous", note2Id));
     assertSame(replacement, setting.getDefaultInterpreter("anonymous", note2Id));
+  }
+
+  @Test
+  void removingIsolatedNoteStopsProcessStartedByCompletionAfterRestart()
+      throws IOException, InterpreterException {
+    InterpreterSetting setting = interpreterSettingManager.getByName("test");
+    setting.getOption().setPerNote(InterpreterOption.ISOLATED);
+    AuthenticationInfo user = AuthenticationInfo.ANONYMOUS;
+    Paragraph paragraph = notebook.processNote(note1Id, note -> {
+      Paragraph p = note.addNewParagraph(user);
+      p.setText("%test hello");
+      p.setAuthenticationInfo(user);
+      assertTrue(note.run(p.getId(), true));
+      return p;
+    });
+    InterpreterGroup original = paragraph.getInterpreter().getInterpreterGroup();
+    interpreterSettingManager.restart(setting.getId(), user.getUser(), note1Id);
+
+    String buffer = "%test he";
+    paragraph.completion(buffer, buffer.length());
+    ManagedInterpreterGroup current = setting.getInterpreterGroup(user.getUser(), note1Id);
+    assertNotNull(current);
+    assertNotSame(original, current);
+    assertSame(original, paragraph.getInterpreter().getInterpreterGroup());
+    RemoteInterpreterProcess process = current.getInterpreterProcess();
+    assertNotNull(process);
+    assertTrue(process.isRunning());
+
+    notebook.removeNote(note1Id, user);
+
+    assertNull(setting.getInterpreterGroup(current.getId()));
+    assertFalse(process.isRunning());
+  }
+
+  @Test
+  void removingIsolatedNoteClosesItsUserSessionsButKeepsOtherNotes() throws IOException {
+    InterpreterSetting setting = interpreterSettingManager.getByName("test");
+    setting.getOption().setPerNote(InterpreterOption.ISOLATED);
+    setting.getOption().setPerUser(InterpreterOption.SCOPED);
+    Interpreter first = setting.getDefaultInterpreter("anonymous", note1Id);
+    setting.getDefaultInterpreter("another-user", note1Id);
+    Interpreter second = setting.getDefaultInterpreter("anonymous", note2Id);
+    notebook.processNote(note1Id, note -> {
+      note.addNewParagraph(AuthenticationInfo.ANONYMOUS).setInterpreter(first);
+      return null;
+    });
+    assertEquals(2, first.getInterpreterGroup().getSessionNum());
+
+    notebook.removeNote(note1Id, AuthenticationInfo.ANONYMOUS);
+
+    assertNull(setting.getInterpreterGroup(first.getInterpreterGroup().getId()));
+    assertSame(second, setting.getDefaultInterpreter("anonymous", note2Id));
   }
 
   @Test

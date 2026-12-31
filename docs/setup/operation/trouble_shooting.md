@@ -35,4 +35,8 @@ If you see `Unable to register interpreter process` followed by `Ready timeout r
 check the registration failure before increasing
 [`zeppelin.interpreter.connect.timeout`](./configuration.html). A longer timeout
 also makes queued paragraphs wait longer when registration fails.
+
+With [per-note isolation](../../usage/interpreter/interpreter_binding_mode.html#isolated-mode),
+code completion can start a new process after a restart. Deleting the note closes
+its current process, even if the original paragraph still refers to the previous one.
 See [Interpreter Lifecycle Management](../../usage/interpreter/overview.html#interpreter-lifecycle-management).

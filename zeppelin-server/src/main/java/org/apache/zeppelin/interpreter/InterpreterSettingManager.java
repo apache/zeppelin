@@ -1183,13 +1183,25 @@ public class InterpreterSettingManager implements NoteEventListener {
         if (interpreter == null) {
           continue;
         }
-        ManagedInterpreterGroup group = (ManagedInterpreterGroup) interpreter.getInterpreterGroup();
-        InterpreterSetting setting = group.getInterpreterSetting();
-        // Another note may have started a replacement while the first paragraph was closing.
-        // Close only the group this note used, once per setting, without looking it up again by ID.
-        if (setting.getInterpreterGroup(context) == group && closedSettings.add(setting.getId())) {
-          copyDependenciesFromLocalPath(setting);
-          group.close(setting.getInterpreterSessionId(context));
+        ManagedInterpreterGroup cached = (ManagedInterpreterGroup) interpreter.getInterpreterGroup();
+        InterpreterSetting setting = cached.getInterpreterSetting();
+        ManagedInterpreterGroup current = setting.getInterpreterGroup(context);
+        if (current == null || closedSettings.contains(setting.getId())) {
+          continue;
+        }
+        // Completion can start a new process without updating the original paragraph.
+        // Only a group isolated by note belongs exclusively to the note being deleted.
+        InterpreterOption option = setting.getOption();
+        boolean noteOwned = option.perNoteIsolated() && !option.isExistingProcess();
+        if (!noteOwned && current != cached) {
+          continue;
+        }
+        closedSettings.add(setting.getId());
+        copyDependenciesFromLocalPath(setting);
+        if (noteOwned) {
+          current.close();
+        } else {
+          current.close(setting.getInterpreterSessionId(context));
         }
       }
     }
