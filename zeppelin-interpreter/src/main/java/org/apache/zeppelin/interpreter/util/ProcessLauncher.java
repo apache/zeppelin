@@ -90,8 +90,10 @@ public abstract class ProcessLauncher implements ExecuteResultHandler {
     this.watchdog = new ProcessWatchdog();
     executor.setWatchdog(watchdog);
     try {
-      executor.execute(commandLine, envs, this);
+      // Before execute(): the process runs on another thread, and the state of a process that
+      // ends at once must not be overwritten with LAUNCHED.
       transition(State.LAUNCHED);
+      executor.execute(commandLine, envs, this);
       LOGGER.info("Process is launched: {}", commandLine);
     } catch (IOException e) {
       this.processOutput.stopCatchLaunchOutput();

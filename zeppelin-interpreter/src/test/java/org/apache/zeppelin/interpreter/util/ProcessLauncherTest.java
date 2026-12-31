@@ -18,16 +18,50 @@
 
 package org.apache.zeppelin.interpreter.util;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.TimeUnit;
 
+import org.apache.commons.exec.CommandLine;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 
 @DisabledOnOs(OS.WINDOWS)
 class ProcessLauncherTest {
+
+  @Test
+  void processThatEndsBeforeLaunchReturnsIsNotLeftInLaunched() throws Exception {
+    CommandLine endsAtOnce =
+        new CommandLine("/bin/sh").addArgument("-c").addArgument("exit 0", false);
+    ProcessLauncher launcher = new ProcessLauncher(endsAtOnce, null) {
+      @Override
+      public void waitForReady(int timeout) {
+      }
+
+      @Override
+      public void transition(State state) {
+        if (state == State.LAUNCHED) {
+          // The launching thread is slow, so the process ends before LAUNCHED is recorded.
+          try {
+            Thread.sleep(1000);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+        }
+        super.transition(state);
+      }
+    };
+
+    launcher.launch();
+
+    long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(10);
+    while (launcher.isAlive() && System.currentTimeMillis() < deadline) {
+      Thread.sleep(50);
+    }
+    assertFalse(launcher.isAlive(), "the process has ended, but the launcher still waits for it");
+  }
 
   @Test
   void watchdogKillsProcessThatStartsAfterForcibleDestroyIsRequested() throws Exception {
