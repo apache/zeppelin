@@ -24,6 +24,24 @@ import { AssistantRun, type AssistantRunSnapshot } from './assistantRun';
 const UNKNOWN_OUTCOME =
   'The outcome of an earlier question is unknown. Reload can show saved messages, but cannot establish whether that run has finished. Sending again is an explicit new submission.';
 
+const TITLE_LENGTH = 80;
+const graphemes = new Intl.Segmenter();
+const invisiblePrefix = new RegExp('^[\\s\\p{Default_Ignorable_Code_Point}]+', 'u');
+
+const titleFromQuestion = (question: string): string => {
+  const title = question.replace(invisiblePrefix, '').replace(/\s+/g, ' ');
+  if (title.length <= TITLE_LENGTH) return title;
+
+  // Reserve the last character for an ellipsis only when the question actually overflows.
+  const segments = graphemes.segment(title)[Symbol.iterator]();
+  for (let i = 1; i < TITLE_LENGTH; i++) {
+    if (segments.next().done) return title;
+  }
+  const last = segments.next();
+  if (last.done || segments.next().done) return title;
+  return `${title.slice(0, last.value.index).trimEnd()}…`;
+};
+
 export class AssistantConversationSession {
   private conversation?: AssistantConversation;
   private draft = '';
@@ -218,7 +236,7 @@ export class AssistantConversationSession {
     if (this.history.snapshot.loading) this.postRunHistoryRefreshPending = true;
     const answerKey = this.history.beginTurn();
 
-    const conversation = this.conversation ?? (await this.createConversation(controller));
+    const conversation = this.conversation ?? (await this.createConversation(controller, content));
     if (!conversation || this.disposed || this.controller !== controller) return;
 
     const run = new AssistantRun(answerKey);
@@ -275,9 +293,13 @@ export class AssistantConversationSession {
     await this.refreshHistoryAfterRun();
   }
 
-  private async createConversation(controller: AbortController): Promise<AssistantConversation | undefined> {
+  private async createConversation(
+    controller: AbortController,
+    question: string
+  ): Promise<AssistantConversation | undefined> {
     try {
-      const conversation = await this.source.api.createConversation({});
+      const title = titleFromQuestion(question);
+      const conversation = await this.source.api.createConversation(title ? { title } : {});
       if (this.disposed || this.controller !== controller) return undefined;
 
       // A rejected first send must reuse the conversation already created.

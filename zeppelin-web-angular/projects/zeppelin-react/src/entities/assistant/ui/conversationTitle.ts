@@ -10,6 +10,24 @@
  * limitations under the License.
  */
 
+import { type MouseEvent, useMemo } from 'react';
 import type { AssistantConversation } from '../model/assistantContract';
 
 export const conversationTitle = (conversation: AssistantConversation) => conversation.title || 'Untitled conversation';
+
+export const useTitleTooltip = (title: string) =>
+  useMemo(() => {
+    const update = (element: HTMLSpanElement) => {
+      if (element.scrollWidth > element.clientWidth) element.title = title;
+      else element.removeAttribute('title');
+    };
+
+    return {
+      // The title can change under a stationary pointer without another mouseenter.
+      ref(element: HTMLSpanElement | null) {
+        if (element?.matches(':hover')) update(element);
+      },
+      onMouseEnter: (event: MouseEvent<HTMLSpanElement>) => update(event.currentTarget),
+      onMouseLeave: (event: MouseEvent<HTMLSpanElement>) => event.currentTarget.removeAttribute('title')
+    };
+  }, [title]);

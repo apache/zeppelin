@@ -168,6 +168,32 @@ describe('ConversationList', () => {
     );
   });
 
+  it('shows the full title on hover only while the row clips it', () => {
+    const onSelect = vi.fn();
+    render(
+      <ConversationList
+        listState={resolvedList(conversations)}
+        onRetry={noop}
+        onSelect={onSelect}
+        onCreate={noop}
+        onDelete={noop}
+        onSearchTermChange={noop}
+        now={NOW}
+      />
+    );
+    const title = screen.getByText('Explain revenue by region');
+    Object.defineProperty(title, 'scrollWidth', { value: 160 });
+    Object.defineProperty(title, 'clientWidth', { value: 100, configurable: true });
+    fireEvent.mouseEnter(title);
+    expect(title.title).toBe('Explain revenue by region');
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.mouseLeave(title);
+    Object.defineProperty(title, 'clientWidth', { value: 160 });
+    fireEvent.mouseEnter(title);
+    expect(title.hasAttribute('title')).toBe(false);
+  });
+
   it('reports the selected conversation id', () => {
     const onSelect = vi.fn();
     render(

@@ -17,7 +17,7 @@ import { isSameDay } from 'date-fns';
 import { action, note } from '@/shared/ui/assistant-theme/AssistantScope.css';
 import type { AssistantConversation } from '../model/assistantContract';
 import type { ConversationListState } from '../model/conversationListState';
-import { conversationTitle } from './conversationTitle';
+import { conversationTitle, useTitleTooltip } from './conversationTitle';
 import * as styles from './ConversationList.css';
 
 const MINUTE = 60_000;
@@ -62,6 +62,7 @@ const ConversationRow = ({
   onDelete: (id: string) => void;
 }) => {
   const title = conversationTitle(conversation);
+  const tooltip = useTitleTooltip(title);
   const readOnly = conversation.canSendMessage === false;
   return (
     <li className={styles.row}>
@@ -71,7 +72,9 @@ const ConversationRow = ({
         aria-current={selected}
         onClick={() => onSelect(conversation.id)}
       >
-        <span className={styles.rowTitle}>{title}</span>
+        <span className={styles.rowTitle} {...tooltip}>
+          {title}
+        </span>
         {readOnly || showTime ? (
           <span className={styles.rowMeta}>
             {readOnly ? (

@@ -507,7 +507,10 @@ describe('AssistantWorkspace', () => {
       [{ noteId: 'note-a', conversationId: 'saved', content: 'Keep this question' }]
     ]);
     expect(fetch.mock.calls.filter(([, options]) => options?.method === 'POST')).toEqual([
-      ['/zeppelin/api/notes/note-a/conversations', expect.objectContaining({ method: 'POST', body: '{}' })]
+      [
+        '/zeppelin/api/notes/note-a/conversations',
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ title: 'Keep this question' }) })
+      ]
     ]);
   });
 
