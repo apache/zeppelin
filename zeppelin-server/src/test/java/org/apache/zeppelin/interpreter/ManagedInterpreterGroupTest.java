@@ -19,6 +19,7 @@ package org.apache.zeppelin.interpreter;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
+import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
 import org.eclipse.aether.RepositoryException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -33,8 +34,14 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 
 
 class ManagedInterpreterGroupTest {
@@ -62,6 +69,46 @@ class ManagedInterpreterGroupTest {
         .setOption(interpreterOption)
         .setConf(zConf)
         .create();
+  }
+
+  @Test
+  void closingLastSessionKeepsGroupCreatedWhileProcessStops() throws IOException {
+    InterpreterSetting setting = spy(interpreterSetting);
+    ExecutionContext context = new ExecutionContext("user1", "note1", "test");
+    ManagedInterpreterGroup original = setting.getOrCreateInterpreterGroup(context);
+    RemoteInterpreterProcess process = mock(RemoteInterpreterProcess.class);
+    Properties properties = new Properties();
+    doReturn(process).when(setting).createInterpreterProcess(original.getId(), "user1", properties);
+    original.getOrCreateSession("user1", "user1");
+    original.getOrCreateInterpreterProcess("user1", properties);
+
+    // Reproduce a new paragraph starting after the group is detached but before stop returns.
+    doAnswer(invocation -> {
+      ManagedInterpreterGroup replacement = setting.getOrCreateInterpreterGroup(context);
+      assertNotSame(original, replacement);
+      replacement.getOrCreateSession("user1", "user1");
+      return null;
+    }).when(process).stop();
+
+    setting.closeInterpreters(context);
+
+    ManagedInterpreterGroup registered = setting.getInterpreterGroup(original.getId());
+    assertEquals(1, setting.getAllInterpreterGroups().size());
+    assertNotSame(original, registered);
+    assertEquals(1, registered.getSessionNum());
+  }
+
+  @Test
+  void lateSessionCloseDoesNotRemoveReplacementWithSameId() {
+    ExecutionContext context = new ExecutionContext("user1", "note1", "test");
+    ManagedInterpreterGroup original = interpreterSetting.getOrCreateInterpreterGroup(context);
+    original.getOrCreateSession("user1", "user1");
+    original.close("user1");
+    ManagedInterpreterGroup replacement = interpreterSetting.getOrCreateInterpreterGroup(context);
+
+    original.close("user1");
+
+    assertSame(replacement, interpreterSetting.getInterpreterGroup(original.getId()));
   }
 
   @Test
