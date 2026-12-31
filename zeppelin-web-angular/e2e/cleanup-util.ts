@@ -10,83 +10,58 @@
  * limitations under the License.
  */
 
+import { existsSync } from 'fs';
+import { request, type APIRequestContext, type PlaywrightTestOptions } from '@playwright/test';
 import { BASE_URL, E2E_TEST_FOLDER } from './models/base-page';
 
-const cleanupBaseUrl = process.env.PLAYWRIGHT_BASE_URL || BASE_URL;
+interface Notebook {
+  id: string;
+  path: string;
+}
 
-export const cleanupTestNotebooks = async () => {
+const listNotebooks = async (api: APIRequestContext): Promise<Notebook[]> => {
+  const response = await api.get('/api/notebook', { failOnStatusCode: true, maxRedirects: 0 });
+  const data = await response.json();
+  if (!Array.isArray(data.body)) {
+    throw new Error('Invalid notebook list during E2E cleanup');
+  }
+  return data.body;
+};
+
+export const cleanupTestNotebooks = async (storageState?: PlaywrightTestOptions['storageState']) => {
+  const api = await request.newContext({ baseURL: process.env.PLAYWRIGHT_BASE_URL || BASE_URL, storageState });
   try {
-    console.log('Cleaning up test folder via API...');
-
-    // Get all notebooks and folders
-    const response = await fetch(`${cleanupBaseUrl}/api/notebook`);
-    const data = await response.json();
-    if (!data.body || !Array.isArray(data.body)) {
-      console.log('No notebooks found or invalid response format');
-      return;
-    }
-
-    // Find the test folders (E2E_TEST_FOLDER, TestFolder_, and TestFolderRenamed_ patterns)
-    const testFolders = data.body.filter((item: { path: string }) => {
-      if (!item.path || item.path.includes(`~Trash`)) {
-        return false;
-      }
-      const folderName = item.path.split('/')[1];
+    const notes = (await listNotebooks(api)).filter(({ path }) => {
+      if (!path || path.includes('~Trash')) return false;
+      const folder = path.split('/')[1];
       return (
-        folderName === E2E_TEST_FOLDER ||
-        folderName?.startsWith('TestFolder_') ||
-        folderName?.startsWith('TestFolderRenamed_')
+        folder === E2E_TEST_FOLDER || folder?.startsWith('TestFolder_') || folder?.startsWith('TestFolderRenamed_')
       );
     });
 
-    if (testFolders.length === 0) {
-      console.log('No test folder found to clean up');
-      return;
-    }
-
+    const failed = new Set<string>();
     await Promise.all(
-      testFolders.map(async (testFolder: { id: string; path: string }) => {
-        try {
-          console.log(`Deleting test folder: ${testFolder.id} (${testFolder.path})`);
-
-          const deleteResponse = await fetch(`${cleanupBaseUrl}/api/notebook/${testFolder.id}`, {
-            method: 'DELETE'
-          });
-
-          // Although a 500 status code is generally not considered a successful response,
-          // this API returns 500 even when the operation actually succeeds.
-          // I'll investigate this further and create an issue.
-          if (deleteResponse.status === 200 || deleteResponse.status === 500) {
-            console.log(`Deleted test folder: ${testFolder.path}`);
-          } else {
-            console.warn(`Failed to delete test folder ${testFolder.path}: ${deleteResponse.status}`);
-          }
-        } catch (error) {
-          console.error(`Error deleting test folder ${testFolder.path}:`, error);
-        }
+      notes.map(async ({ id }) => {
+        const response = await api.delete(`/api/notebook/${id}`, { maxRedirects: 0 });
+        if (!response.ok()) failed.add(id);
       })
     );
 
-    console.log('Test folder cleanup completed');
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('ECONNREFUSED')) {
-      console.error('Failed to connect to local server. Please start the frontend server first:');
-      console.error('  npm start');
-      console.error(`  or make sure ${cleanupBaseUrl} is running`);
-    } else {
-      console.warn('Failed to cleanup test folder:', error);
+    // Zeppelin can return 500 after removing a note. Check the result before reporting a failure.
+    if (failed.size) {
+      const remaining = (await listNotebooks(api)).filter(note => failed.has(note.id));
+      if (remaining.length)
+        throw new Error(`Failed to delete E2E notebooks: ${remaining.map(note => note.id).join(', ')}`);
     }
+  } finally {
+    await api.dispose();
   }
 };
 
 if (require.main === module) {
-  cleanupTestNotebooks()
-    .then(() => {
-      console.log('Cleanup completed successfully');
-      process.exit(0);
-    })
-    .catch(error => {
-      console.error('Cleanup failed:', error);
-      process.exit(1);
-    });
+  const state = 'playwright/.auth/user.json';
+  cleanupTestNotebooks(existsSync(state) ? state : undefined).catch(error => {
+    console.error('Cleanup failed:', error);
+    process.exitCode = 1;
+  });
 }
