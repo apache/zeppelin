@@ -19,11 +19,6 @@ limitations under the License.
 -->
 {% include JB/setup %}
 
-# Finding a notebook
-
-At each level of the notebook tree, folders appear first, followed by notebooks.
-Each group is sorted alphabetically. Trash appears last.
-
 # Revisions comparator
 
 <div id="toc"></div>
