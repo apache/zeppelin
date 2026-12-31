@@ -1174,22 +1174,22 @@ public class InterpreterSettingManager implements NoteEventListener {
 
   @Override
   public void onNoteRemove(Note note, AuthenticationInfo subject) {
-    // stop all associated interpreters
     if (note.getParagraphs() != null) {
+      ExecutionContext context = note.getExecutionContext();
+      context.setUser(subject.getUser());
+      Set<String> closedSettings = new HashSet<>();
       for (Paragraph paragraph : note.getParagraphs()) {
-        try {
-          Interpreter interpreter = paragraph.getInterpreter();
-          if (interpreter != null) {
-            InterpreterSetting interpreterSetting =
-                    ((ManagedInterpreterGroup) interpreter.getInterpreterGroup()).getInterpreterSetting();
-            ExecutionContext executionContext = note.getExecutionContext();
-            executionContext.setUser(subject.getUser());
-            restart(interpreterSetting.getId(), executionContext);
-          }
-        } catch (InterpreterNotFoundException e) {
-
-        } catch (InterpreterException e) {
-          LOGGER.warn("Fail to stop interpreter setting", e);
+        Interpreter interpreter = paragraph.getInterpreter();
+        if (interpreter == null) {
+          continue;
+        }
+        ManagedInterpreterGroup group = (ManagedInterpreterGroup) interpreter.getInterpreterGroup();
+        InterpreterSetting setting = group.getInterpreterSetting();
+        // Another note may have started a replacement while the first paragraph was closing.
+        // Close only the group this note used, once per setting, without looking it up again by ID.
+        if (setting.getInterpreterGroup(context) == group && closedSettings.add(setting.getId())) {
+          copyDependenciesFromLocalPath(setting);
+          group.close(setting.getInterpreterSessionId(context));
         }
       }
     }

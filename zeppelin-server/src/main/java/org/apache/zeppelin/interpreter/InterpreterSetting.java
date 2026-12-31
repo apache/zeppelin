@@ -414,7 +414,7 @@ public class InterpreterSetting {
     return id + "-" + StringUtils.join(keys, "-");
   }
 
-  private String getInterpreterSessionId(ExecutionContext executionContext) {
+  String getInterpreterSessionId(ExecutionContext executionContext) {
     String key;
     if (option.isExistingProcess()) {
       key = Constants.EXISTING_PROCESS;

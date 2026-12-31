@@ -41,7 +41,9 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
@@ -60,6 +62,46 @@ class InterpreterSettingManagerTest extends AbstractInterpreterTest {
     note1Id = notebook.createNote("/note_1", AuthenticationInfo.ANONYMOUS);
     note2Id = notebook.createNote("/note_2", AuthenticationInfo.ANONYMOUS);
     note3Id = notebook.createNote("/note_3", AuthenticationInfo.ANONYMOUS);
+  }
+
+  @Test
+  void removingNoteDoesNotCloseReplacementForAnOldParagraph() throws IOException {
+    InterpreterSetting setting = interpreterSettingManager.getByName("test");
+    Interpreter original = setting.getDefaultInterpreter("anonymous", note1Id);
+    notebook.processNote(note1Id, note -> {
+      note.addNewParagraph(AuthenticationInfo.ANONYMOUS).setInterpreter(original);
+      note.addNewParagraph(AuthenticationInfo.ANONYMOUS).setInterpreter(original);
+      return null;
+    });
+
+    // A restart detached the group while the deleted note still refers to it.
+    setting.closeInterpreters("anonymous", note1Id);
+    Interpreter replacement = setting.getDefaultInterpreter("anonymous", note2Id);
+    assertNotSame(original.getInterpreterGroup(), replacement.getInterpreterGroup());
+    assertEquals(original.getInterpreterGroup().getId(), replacement.getInterpreterGroup().getId());
+
+    notebook.removeNote(note1Id, AuthenticationInfo.ANONYMOUS);
+
+    assertSame(replacement.getInterpreterGroup(), setting.getInterpreterGroup("anonymous", note2Id));
+    assertSame(replacement, setting.getDefaultInterpreter("anonymous", note2Id));
+  }
+
+  @Test
+  void removingNoteClosesOnlyItsScopedSession() throws IOException {
+    InterpreterSetting setting = interpreterSettingManager.getByName("test");
+    setting.getOption().setPerNote("scoped");
+    Interpreter first = setting.getDefaultInterpreter("anonymous", note1Id);
+    Interpreter second = setting.getDefaultInterpreter("anonymous", note2Id);
+    notebook.processNote(note1Id, note -> {
+      note.addNewParagraph(AuthenticationInfo.ANONYMOUS).setInterpreter(first);
+      note.addNewParagraph(AuthenticationInfo.ANONYMOUS).setInterpreter(first);
+      return null;
+    });
+
+    notebook.removeNote(note1Id, AuthenticationInfo.ANONYMOUS);
+
+    assertEquals(1, second.getInterpreterGroup().getSessionNum());
+    assertSame(second, setting.getDefaultInterpreter("anonymous", note2Id));
   }
 
   @Test
