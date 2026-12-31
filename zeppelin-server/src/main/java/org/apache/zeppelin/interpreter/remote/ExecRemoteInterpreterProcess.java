@@ -134,7 +134,11 @@ public class ExecRemoteInterpreterProcess extends RemoteInterpreterManagedProces
 
   @Override
   public void stop() {
-    if (isRunning()) {
+    if (cancelLaunch()) {
+      // Shutdown connection
+      super.close();
+      LOGGER.warn("Try to stop a not running interpreter process of interpreter group: {}", getInterpreterGroupId());
+    } else {
       super.stop();
       // wait for a clean shutdown
       this.interpreterProcessLauncher.waitForShutdown(RemoteInterpreterServer.DEFAULT_SHUTDOWN_TIMEOUT + 500);
@@ -142,23 +146,21 @@ public class ExecRemoteInterpreterProcess extends RemoteInterpreterManagedProces
       this.interpreterProcessLauncher.stop();
       this.interpreterProcessLauncher = null;
       LOGGER.info("Remote exec process of interpreter group: {} is terminated", getInterpreterGroupId());
-    } else {
-      // Shutdown connection
-      super.close();
-      cancelLaunch();
-      LOGGER.warn("Try to stop a not running interpreter process of interpreter group: {}", getInterpreterGroupId());
     }
   }
 
   /**
    * A process that is still launching has not registered yet, so the server cannot ask it to shut
    * down. Destroy it and end the launch, instead of leaving start() to wait for the connect timeout.
+   *
+   * @return false if the process has registered, so that it has to be stopped as a running process
    */
-  private synchronized void cancelLaunch() {
-    launchCancelled = true;
-    if (interpreterProcessLauncher != null) {
-      interpreterProcessLauncher.cancelLaunch();
+  private synchronized boolean cancelLaunch() {
+    if (interpreterProcessLauncher != null && !interpreterProcessLauncher.cancelLaunch()) {
+      return false;
     }
+    launchCancelled = true;
+    return true;
   }
 
   @VisibleForTesting
@@ -190,6 +192,11 @@ public class ExecRemoteInterpreterProcess extends RemoteInterpreterManagedProces
    * another group (ZEPPELIN-6723).
    */
   private class InterpreterProcessLauncher extends ProcessLauncher {
+
+    // Guarded by this. Whether the process registers and whether the launch is given up are decided
+    // under the same lock, so that exactly one of them wins: a registration that arrives after the
+    // launch is given up is ignored, instead of making a process that is being killed RUNNING.
+    private boolean launchAbandoned;
 
     public InterpreterProcessLauncher(CommandLine commandLine, Map<String, String> envs) {
       super(commandLine, envs);
@@ -223,7 +230,9 @@ public class ExecRemoteInterpreterProcess extends RemoteInterpreterManagedProces
         // RUNNING means interpreter process notify zeppelin-server (onProcessRunning is called)
         // it is in RUNNING state.
         // TERMINATED means the launcher fail to launch interpreter process.
-        while (state != State.RUNNING && state != State.TERMINATED
+        // An abandoned launch ends the wait whatever the state: the launcher process can already
+        // be COMPLETED (yarn-cluster mode) while the interpreter has not registered yet.
+        while (!launchAbandoned && state != State.RUNNING && state != State.TERMINATED
                 && !Thread.currentThread().isInterrupted()) {
           long timetoTimeout = timeoutTime - System.currentTimeMillis();
           if (timetoTimeout <= 0) {
@@ -244,28 +253,48 @@ public class ExecRemoteInterpreterProcess extends RemoteInterpreterManagedProces
       }
     }
 
-    public void cancelLaunch() {
+    /**
+     * @return false if the process has registered, so that the launch can no longer be cancelled
+     */
+    public boolean cancelLaunch() {
       synchronized (this) {
+        if (state == State.RUNNING) {
+          return false;
+        }
+        launchAbandoned = true;
         destroyProcessForcibly();
-        if (state == State.LAUNCHED) {
+        if (state != State.TERMINATED) {
           errorMessage = "The launch is cancelled, because the interpreter process is stopped";
           transition(State.TERMINATED);
         }
         notifyAll();
+        return true;
       }
     }
 
     @Override
     public void onTimeout() {
-      super.onTimeout();
-      // The process never reported that it is running, so stop() leaves it alive.
-      destroyProcessForcibly();
+      synchronized (this) {
+        if (state != State.LAUNCHED) {
+          // The process registered, or ended, right after the wait timed out.
+          return;
+        }
+        launchAbandoned = true;
+        super.onTimeout();
+        // The process never reported that it is running, so stop() leaves it alive.
+        destroyProcessForcibly();
+      }
     }
 
     @Override
     public void onProcessRunning() {
-      super.onProcessRunning();
       synchronized (this) {
+        if (launchAbandoned) {
+          LOGGER.warn("Ignore the registration of the interpreter process of interpreter group: {},"
+              + " because its launch is given up", getInterpreterGroupId());
+          return;
+        }
+        super.onProcessRunning();
         notifyAll();
       }
     }
