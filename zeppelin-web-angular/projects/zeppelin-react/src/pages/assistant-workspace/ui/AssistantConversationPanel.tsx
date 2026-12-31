@@ -80,8 +80,6 @@ class ConversationListView extends Component<ConversationListViewProps> {
   }
 }
 
-const ignoreSearchChange = () => undefined;
-
 export const AssistantConversationPanel = ({ panel, scope, now, renderAnswer }: AssistantConversationPanelProps) => {
   const { conversationList, entry, send: sendQuestion, reload: reloadHistory, retryList } = panel;
 
@@ -89,6 +87,7 @@ export const AssistantConversationPanel = ({ panel, scope, now, renderAnswer }: 
   const { key: sessionKey, draft, ...messageState } = entry;
 
   const [listOpen, setListOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
   const listTrigger = useRef<HTMLButtonElement>(null);
   const back = useRef<HTMLButtonElement>(null);
   const navigation = useRef({ scope, open: false });
@@ -108,6 +107,7 @@ export const AssistantConversationPanel = ({ panel, scope, now, renderAnswer }: 
     if (navigation.current.scope !== scope) {
       navigation.current = { scope, open: false };
       setListOpen(false);
+      setSearchTerm('');
       return;
     }
 
@@ -234,7 +234,8 @@ export const AssistantConversationPanel = ({ panel, scope, now, renderAnswer }: 
               onCreate: createDraft,
               newDisabled: panel.creatingConversation,
               onDelete: confirmation.request,
-              onSearchTermChange: ignoreSearchChange,
+              searchTerm,
+              onSearchTermChange: setSearchTerm,
               now
             }}
           />
