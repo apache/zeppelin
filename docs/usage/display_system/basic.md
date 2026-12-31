@@ -64,10 +64,6 @@ If table contents start with `%html`, it is interpreted as an HTML.
 
 <img src="{{BASE_PATH}}/assets/themes/zeppelin/img/screenshots/display_table_html.png" />
 
-When viewing a published paragraph with `?react=true`, **Export CSV** quotes
-headers and values that contain commas, double quotes, or line breaks.
-A double quote within a field is written as two double quotes.
-
 > **Note :** Display system is backend independent.
 
 ## Network
