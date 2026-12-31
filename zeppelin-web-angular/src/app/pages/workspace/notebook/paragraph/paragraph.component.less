@@ -27,11 +27,14 @@
     position: relative;
 
     .paragraph-error {
-      color: @error-color;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-      max-height: 24em;
-      overflow: auto;
+      .plainTextOutput();
+
+      pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-height: 24em;
+        overflow: auto;
+      }
     }
 
     &.focused {

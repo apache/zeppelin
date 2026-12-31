@@ -114,7 +114,9 @@
           ></zeppelin-notebook-paragraph-result>
         }
         @if (paragraph.status === 'ERROR' && paragraph.errorMessage) {
-          <pre class="paragraph-error" role="alert">{{ paragraph.errorMessage }}</pre>
+          <div class="paragraph-error" role="alert">
+            <pre>{{ paragraph.errorMessage }}</pre>
+          </div>
         }
       }
       @if (shouldUseReactFooter) {

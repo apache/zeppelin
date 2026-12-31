@@ -33,12 +33,6 @@ You can explicitly say you're using `text` display system.
 
 <img src="{{BASE_PATH}}/assets/themes/zeppelin/img/screenshots/display_text1.png" />
 
-### Viewing paragraph errors
-
-Use **Show/hide the output** in the paragraph toolbar to expand collapsed output.
-When a paragraph fails, the notebook displays the server's error message as plain text
-below the results, even if the interpreter returned no results.
-
 ## Html
 
 With `%html` directive, Zeppelin treats your output as HTML

@@ -514,6 +514,7 @@ public class Note implements JsonSerializable {
 
   public void clearParagraphOutputFields(Paragraph p) {
     p.setReturn(null, null);
+    p.setErrorMessage(null);
     p.cleanRuntimeInfos();
     p.cleanOutputBuffer();
   }
@@ -555,6 +556,7 @@ public class Note implements JsonSerializable {
   public void clearAllParagraphOutput() {
     for (Paragraph p : paragraphs) {
       p.setReturn(null, null);
+      p.setErrorMessage(null);
     }
   }
 

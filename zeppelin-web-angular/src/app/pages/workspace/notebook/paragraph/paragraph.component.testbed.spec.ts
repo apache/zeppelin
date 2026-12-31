@@ -71,6 +71,10 @@ describe('Paragraph errors', () => {
     expect(alert()?.textContent).toBe(errorMessage);
     expect(alert()?.querySelector('b')).toBeNull();
 
+    fixture.componentRef.setInput('paragraph', { ...paragraph, errorMessage: null });
+    fixture.detectChanges();
+    expect(alert()).toBeNull();
+
     fixture.componentRef.setInput('paragraph', { ...paragraph, config: { tableHide: true } });
     fixture.detectChanges();
     expect(alert()).toBeNull();
