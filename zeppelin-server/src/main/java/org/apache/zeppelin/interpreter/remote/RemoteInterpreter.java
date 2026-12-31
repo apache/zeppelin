@@ -355,23 +355,9 @@ public class RemoteInterpreter extends Interpreter {
 
   @Override
   public Scheduler getScheduler() {
-    // one session own one Scheduler, so that when one session is closed, all the jobs/paragraphs
-    // running under the scheduler of this session will be aborted.
-    String executionMode = getProperty(".execution.mode", "paragraph");
-    if (executionMode.equals("paragraph")) {
-      String name = RemoteInterpreter.class.getSimpleName() + "-" + getInterpreterGroup().getId()
-          + "-" + sessionId;
-      Scheduler s = new RemoteScheduler(name, this);
-      return SchedulerFactory.singleton().createOrGetScheduler(s);
-    } else if (executionMode.equals("note")) {
-      String noteId = getProperty(".noteId");
-      String name = RemoteInterpreter.class.getSimpleName() + "-" + noteId;
-      Scheduler s = new RemoteScheduler(name, this);
-      return SchedulerFactory.singleton().createOrGetScheduler(s);
-    } else {
-      throw new RuntimeException("Invalid execution mode: " + executionMode);
-    }
-
+    String name = RemoteInterpreter.class.getSimpleName() + "-" + getInterpreterGroup().getId()
+        + "-" + sessionId;
+    return SchedulerFactory.singleton().createOrGetScheduler(new RemoteScheduler(name, this));
   }
 
   private RemoteInterpreterContext convert(InterpreterContext ic) {

@@ -38,6 +38,7 @@ import org.apache.zeppelin.notebook.scheduler.QuartzSchedulerService;
 import org.apache.zeppelin.resource.LocalResourcePool;
 import org.apache.zeppelin.scheduler.Job;
 import org.apache.zeppelin.scheduler.Job.Status;
+import org.apache.zeppelin.scheduler.Scheduler;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.apache.zeppelin.user.Credentials;
 import org.apache.commons.io.FilenameUtils;
@@ -67,6 +68,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -77,6 +79,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
@@ -556,6 +559,37 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
         return null;
       });
     notebook.removeNote(noteId, anonymous);
+  }
+
+  @Test
+  void runAllDoesNotRedirectAnotherNotesSharedScheduler() throws Exception {
+    String noteId = notebook.createNote("run-all", anonymous);
+    String otherId = notebook.createNote("individual", anonymous);
+    try {
+      Note note = notebook.processNote(noteId, n -> n);
+      Paragraph paragraph = note.addNewParagraph(anonymous);
+      paragraph.setText("%mock1 run-all");
+      var other = interpreterSettingManager.getByName("mock1")
+          .getDefaultInterpreter(anonymous.getUser(), otherId);
+      Scheduler original = other.getScheduler();
+      CompletableFuture<Scheduler> duringRun = new CompletableFuture<>();
+      afterStatusChangedListener = (job, before, after) -> {
+        if (job == paragraph && after == Status.PENDING) {
+          duringRun.complete(other.getScheduler());
+        }
+      };
+
+      note.runAll(anonymous, true, false, new HashMap<>());
+
+      assertEquals(Status.FINISHED, paragraph.getStatus());
+      assertSame(other, paragraph.getInterpreter());
+      assertSame(original, duringRun.get(5, TimeUnit.SECONDS));
+      assertSame(original, other.getScheduler());
+    } finally {
+      afterStatusChangedListener = null;
+      notebook.removeNote(noteId, anonymous);
+      notebook.removeNote(otherId, anonymous);
+    }
   }
 
   @Test

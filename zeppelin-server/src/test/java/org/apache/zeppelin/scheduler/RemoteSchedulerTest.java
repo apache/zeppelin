@@ -17,37 +17,35 @@
 
 package org.apache.zeppelin.scheduler;
 
+import org.apache.zeppelin.conf.ZeppelinConfiguration.ConfVars;
 import org.apache.zeppelin.interpreter.AbstractInterpreterTest;
 import org.apache.zeppelin.interpreter.InterpreterContext;
-import org.apache.zeppelin.interpreter.InterpreterException;
 import org.apache.zeppelin.interpreter.InterpreterSetting;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreter;
 import org.apache.zeppelin.resource.LocalResourcePool;
 import org.apache.zeppelin.scheduler.Job.Status;
 import org.apache.zeppelin.user.AuthenticationInfo;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class RemoteSchedulerTest extends AbstractInterpreterTest {
-  private static final Logger LOGGER = LoggerFactory.getLogger(RemoteSchedulerTest.class);
   private InterpreterSetting interpreterSetting;
-  private SchedulerFactory schedulerSvc;
-  private static final int TICK_WAIT = 100;
-  private static final int MAX_WAIT_CYCLES = 100;
-  private static final int CONCURRENT_JOB_SLEEP_MS = 3000;
-  private static final int OVERLAP_WAIT_CYCLES = 30;
+  private final SchedulerFactory schedulerSvc = SchedulerFactory.singleton();
   private String note1Id;
 
   @Override
@@ -55,339 +53,205 @@ class RemoteSchedulerTest extends AbstractInterpreterTest {
   public void setUp() throws Exception {
     super.setUp();
     note1Id = notebook.createNote("/note_1", AuthenticationInfo.ANONYMOUS);
-    schedulerSvc = SchedulerFactory.singleton();
     interpreterSetting = interpreterSettingManager.getInterpreterSettingByName("test");
   }
 
-  @Override
-  @AfterEach
-  public void tearDown() {
-    interpreterSetting.close();
+  @Test
+  void remoteJobReportsRunningThenFinishes() throws Exception {
+    RemoteInterpreter interpreter = openInterpreter(false);
+    TestJob job = remoteJob("job", interpreter, 1000);
+    interpreter.getScheduler().submit(job);
+
+    assertTrue(job.running.await(10, TimeUnit.SECONDS));
+    job.awaitCompletion(Status.FINISHED);
+    assertEquals("1000", job.getReturn());
   }
 
   @Test
-  void test() throws Exception {
-    final RemoteInterpreter intpA = (RemoteInterpreter) interpreterSetting.getInterpreter("user1", note1Id, "mock");
+  void testAbortOnPending() throws Exception {
+    RemoteInterpreter interpreter = openInterpreter(false);
+    // Limit only the local pool so the second job cannot start before cancellation.
+    interpreter.setProperty(ConfVars.ZEPPELIN_INTERPRETER_CONNECTION_POOL_SIZE.getVarName(), "1");
+    Scheduler scheduler = interpreter.getScheduler();
+    CountDownLatch releaseFirst = new CountDownLatch(1);
+    TestJob first = new TestJob("first", () -> {
+      String result = interpret("first", interpreter, 1000);
+      assertTrue(releaseFirst.await(10, TimeUnit.SECONDS));
+      return result;
+    });
+    TestJob second = remoteJob("second", interpreter, 1000);
+    second.setResult("previous result");
 
-    intpA.open();
+    scheduler.submit(first);
+    scheduler.submit(second);
+    try {
+      assertTrue(first.running.await(10, TimeUnit.SECONDS));
+      assertEquals(Status.PENDING, second.getStatus());
+      scheduler.cancel(second.getId());
+    } finally {
+      releaseFirst.countDown();
+    }
 
-    Scheduler scheduler = intpA.getScheduler();
+    first.awaitCompletion(Status.FINISHED);
+    assertNotNull(first.getDateFinished());
+    assertEquals("1000", first.getReturn());
+    second.awaitCompletion(Status.ABORT);
+    assertNull(second.getDateStarted());
+    assertNull(second.getDateFinished());
+    assertEquals("previous result", second.getReturn());
+  }
 
-    Job<Object> job = new Job<Object>("jobId", "jobName", null) {
-      Object results;
+  @Test
+  void removingSchedulerFromWorkerReleasesTheWorker() throws Exception {
+    Scheduler scheduler = interpreterSetting.getInterpreter("user1", note1Id, "mock").getScheduler();
+    CompletableFuture<Thread> worker = new CompletableFuture<>();
+    TestJob job = new TestJob("remove", () -> {
+      worker.complete(Thread.currentThread());
+      schedulerSvc.removeScheduler(scheduler.getName());
+      return "removed";
+    });
 
-      @Override
-      public Object getReturn() {
-        return results;
-      }
-
-      @Override
-      public int progress() {
-        return 0;
-      }
-
-      @Override
-      public Map<String, Object> info() {
-        return null;
-      }
-
-      @Override
-      protected Object jobRun() throws Throwable {
-        intpA.interpret("1000", InterpreterContext.builder()
-                .setNoteId("noteId")
-                .setParagraphId("jobId")
-                .setResourcePool(new LocalResourcePool("pool1"))
-                .build());
-        return "1000";
-      }
-
-      @Override
-      protected boolean jobAbort() {
-        return false;
-      }
-
-      @Override
-      public void setResult(Object results) {
-        this.results = results;
-      }
-    };
     scheduler.submit(job);
-
-    int cycles = 0;
-    while (!job.isRunning() && cycles < MAX_WAIT_CYCLES) {
-      LOGGER.info("Status:" + job.getStatus());
-      Thread.sleep(TICK_WAIT);
-      cycles++;
-    }
-    assertTrue(job.isRunning());
-
-    Thread.sleep(5 * TICK_WAIT);
-
-    cycles = 0;
-    while (!job.isTerminated() && cycles < MAX_WAIT_CYCLES) {
-      Thread.sleep(TICK_WAIT);
-      cycles++;
-    }
-
-    assertTrue(job.isTerminated());
-
-    intpA.close();
-    schedulerSvc.removeScheduler("test");
+    Thread thread = worker.get(5, TimeUnit.SECONDS);
+    thread.join(TimeUnit.SECONDS.toMillis(5));
+    assertFalse(thread.isAlive(), "The worker must exit without waiting for itself");
+    assertEquals(Status.FINISHED, job.getStatus());
+    assertEquals("removed", job.getReturn());
   }
 
   @Test
-  void testAbortOnPending_noteModeSerial() throws Exception {
-    final RemoteInterpreter intpA = (RemoteInterpreter) interpreterSetting.getInterpreter("user1", note1Id, "mock");
-    // Force "note" execution mode: RemoteScheduler keeps a single-threaded pool for it and its
-    // local dispatch gate (runJobInScheduler) blocks until job1 is fully executed - not just
-    // submitted - before even attempting job2. So job2 is deterministically still PENDING, and
-    // never dispatched, when it is aborted below, regardless of the paragraph-mode pool now
-    // being multi-threaded for every interpreter (ZEPPELIN-6129).
-    intpA.setProperty(".execution.mode", "note");
-    intpA.setProperty(".noteId", note1Id);
-    intpA.open();
-
-    Scheduler scheduler = intpA.getScheduler();
-
-    Job<Object> job1 = new Job<Object>("jobId1", "jobName1", null) {
-      Object results;
-      InterpreterContext context = InterpreterContext.builder()
-          .setNoteId("noteId")
-          .setParagraphId("jobId1")
-          .setResourcePool(new LocalResourcePool("pool1"))
-          .build();
-
-      @Override
-      public Object getReturn() {
-        return results;
-      }
-
-      @Override
-      public int progress() {
-        return 0;
-      }
-
-      @Override
-      public Map<String, Object> info() {
-        return null;
-      }
-
-      @Override
-      protected Object jobRun() throws Throwable {
-        intpA.interpret("1000", context);
-        return "1000";
-      }
-
-      @Override
-      protected boolean jobAbort() {
-        if (isRunning()) {
-          try {
-            intpA.cancel(context);
-          } catch (InterpreterException e) {
-            e.printStackTrace();
-          }
-        }
-        return true;
-      }
-
-      @Override
-      public void setResult(Object results) {
-        this.results = results;
-      }
-    };
-
-    Job<Object> job2 = new Job<Object>("jobId2", "jobName2", null) {
-      public Object results;
-      InterpreterContext context = InterpreterContext.builder()
-          .setNoteId("noteId")
-          .setParagraphId("jobId2")
-          .setResourcePool(new LocalResourcePool("pool1"))
-          .build();
-
-      @Override
-      public Object getReturn() {
-        return results;
-      }
-
-      @Override
-      public int progress() {
-        return 0;
-      }
-
-      @Override
-      public Map<String, Object> info() {
-        return null;
-      }
-
-      @Override
-      protected Object jobRun() throws Throwable {
-        intpA.interpret("1000", context);
-        return "1000";
-      }
-
-      @Override
-      protected boolean jobAbort() {
-        if (isRunning()) {
-          try {
-            intpA.cancel(context);
-          } catch (InterpreterException e) {
-            e.printStackTrace();
-          }
-        }
-        return true;
-      }
-
-      @Override
-      public void setResult(Object results) {
-        this.results = results;
-      }
-    };
-
-    job2.setResult("result2");
-
-    scheduler.submit(job1);
-    scheduler.submit(job2);
-
-    CountDownLatch job1Running = new CountDownLatch(1);
-    Thread runningWatcher = new Thread(() -> {
-      int cycles = 0;
-      while (job1Running.getCount() > 0 && cycles < MAX_WAIT_CYCLES) {
-        if (job1.isRunning()) {
-          job1Running.countDown();
-          return;
-        }
-        try {
-          Thread.sleep(TICK_WAIT);
-        } catch (InterruptedException e) {
-          Thread.currentThread().interrupt();
-          return;
-        }
-        cycles++;
-      }
+  void blockedRunningListenerDoesNotDelayTheNextSubmission() throws Exception {
+    RemoteInterpreter interpreter = mock(RemoteInterpreter.class);
+    when(interpreter.isOpened()).thenReturn(true);
+    when(interpreter.getStatus("first")).thenReturn(Status.RUNNING.name());
+    when(interpreter.getStatus("second")).thenReturn(Status.UNKNOWN.name());
+    when(interpreter.getProperty(ConfVars.ZEPPELIN_INTERPRETER_CONNECTION_POOL_SIZE.getVarName()))
+        .thenReturn("2");
+    Scheduler scheduler = schedulerSvc.createOrGetScheduler(new RemoteScheduler(note1Id, interpreter));
+    CountDownLatch listenerEntered = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch secondStarted = new CountDownLatch(1);
+    JobListener listener = mock(JobListener.class);
+    TestJob first = new TestJob("first", () -> {
+      release.await();
+      return "first";
     });
-    runningWatcher.start();
-
-    assertTrue(job1Running.await(MAX_WAIT_CYCLES * TICK_WAIT, TimeUnit.MILLISECONDS),
-        "job1 should reach RUNNING");
-    runningWatcher.join(TICK_WAIT);
-
-    assertTrue(job1.isRunning());
-    assertEquals(Status.PENDING, job2.getStatus());
-
-    job2.abort();
-
-    int cycles = 0;
-    while (!job1.isTerminated() && cycles < MAX_WAIT_CYCLES) {
-      Thread.sleep(TICK_WAIT);
-      cycles++;
+    doAnswer(call -> {
+      listenerEntered.countDown();
+      release.await();
+      return null;
+    }).when(listener).onStatusChange(first, Status.PENDING, Status.RUNNING);
+    first.setListener(listener);
+    try {
+      scheduler.submit(first);
+      assertTrue(listenerEntered.await(5, TimeUnit.SECONDS));
+      scheduler.submit(new TestJob("second", () -> {
+        secondStarted.countDown();
+        return "second";
+      }));
+      assertTrue(secondStarted.await(5, TimeUnit.SECONDS));
+    } finally {
+      release.countDown();
+      schedulerSvc.removeScheduler(scheduler.getName());
     }
-
-    // job1 terminating only unblocks the scheduler thread to dequeue and abort job2; give it
-    // its own bounded wait instead of assuming it is already processed the instant job1 is done.
-    cycles = 0;
-    while (!job2.isTerminated() && cycles < MAX_WAIT_CYCLES) {
-      Thread.sleep(TICK_WAIT);
-      cycles++;
-    }
-
-    assertNotNull(job1.getDateFinished());
-    assertTrue(job1.isTerminated());
-    assertEquals("1000", job1.getReturn());
-    assertNull(job2.getDateFinished());
-    assertTrue(job2.isTerminated());
-    assertEquals("result2", job2.getReturn());
-
-    intpA.close();
-    schedulerSvc.removeScheduler("test");
   }
 
   @Test
-  void testParallelExecution_bothJobsRunConcurrently() throws Exception {
-    final RemoteInterpreter intpA =
+  void parallelInterpreterRunsBothJobsConcurrently() throws Exception {
+    RemoteInterpreter interpreter = openInterpreter(true);
+    Scheduler scheduler = interpreter.getScheduler();
+    TestJob first = remoteJob("first", interpreter, 3000);
+    TestJob second = remoteJob("second", interpreter, 3000);
+
+    scheduler.submit(first);
+    scheduler.submit(second);
+
+    assertTrue(first.running.await(10, TimeUnit.SECONDS));
+    assertTrue(second.running.await(10, TimeUnit.SECONDS));
+    assertTrue(first.isRunning() && second.isRunning(), "Both jobs should overlap");
+    first.awaitCompletion(Status.FINISHED);
+    second.awaitCompletion(Status.FINISHED);
+  }
+
+  private RemoteInterpreter openInterpreter(boolean parallel) throws Exception {
+    RemoteInterpreter interpreter =
         (RemoteInterpreter) interpreterSetting.getInterpreter("user1", note1Id, "mock");
-    // enable parallel execution on the remote interpreter side so that the two jobs
-    // are not serialized by the interpreter's own scheduler. RemoteScheduler itself must
-    // stay interpreter-neutral: no JDBC-specific property is needed to unlock concurrency.
-    intpA.setProperty("parallel", "true");
-    intpA.open();
-
-    Scheduler scheduler = intpA.getScheduler();
-
-    Job<Object> job1 = createSleepingJob("jobId1", intpA, CONCURRENT_JOB_SLEEP_MS);
-    Job<Object> job2 = createSleepingJob("jobId2", intpA, CONCURRENT_JOB_SLEEP_MS);
-
-    scheduler.submit(job1);
-    scheduler.submit(job2);
-
-    CountDownLatch overlapDetected = new CountDownLatch(1);
-    Thread overlapWatcher = new Thread(() -> {
-      int cycles = 0;
-      while (overlapDetected.getCount() > 0 && cycles < OVERLAP_WAIT_CYCLES) {
-        if (job1.isRunning() && job2.isRunning()) {
-          overlapDetected.countDown();
-          return;
-        }
-        try {
-          Thread.sleep(TICK_WAIT);
-        } catch (InterruptedException e) {
-          Thread.currentThread().interrupt();
-          return;
-        }
-        cycles++;
-      }
-    });
-    overlapWatcher.start();
-
-    boolean bothRanConcurrently =
-        overlapDetected.await(OVERLAP_WAIT_CYCLES * TICK_WAIT, TimeUnit.MILLISECONDS);
-    overlapWatcher.join(TICK_WAIT);
-
-    assertTrue(bothRanConcurrently, "job1 and job2 should both be RUNNING at the same time");
-
-    intpA.close();
-    schedulerSvc.removeScheduler("test");
+    interpreter.setProperty("parallel", Boolean.toString(parallel));
+    interpreter.open();
+    return interpreter;
   }
 
-  private Job<Object> createSleepingJob(String jobId, RemoteInterpreter intpA, int sleepMillis) {
-    return new Job<Object>(jobId, jobId, null) {
-      Object results;
-      InterpreterContext context = InterpreterContext.builder()
-          .setNoteId("noteId")
-          .setParagraphId(jobId)
-          .setResourcePool(new LocalResourcePool("pool-" + jobId))
-          .build();
-
-      @Override
-      public Object getReturn() {
-        return results;
-      }
-
-      @Override
-      public int progress() {
-        return 0;
-      }
-
-      @Override
-      public Map<String, Object> info() {
-        return null;
-      }
-
-      @Override
-      protected Object jobRun() throws Throwable {
-        intpA.interpret(String.valueOf(sleepMillis), context);
-        return String.valueOf(sleepMillis);
-      }
-
-      @Override
-      protected boolean jobAbort() {
-        return false;
-      }
-
-      @Override
-      public void setResult(Object results) {
-        this.results = results;
-      }
-    };
+  private TestJob remoteJob(String id, RemoteInterpreter interpreter, int millis) {
+    return new TestJob(id, () -> interpret(id, interpreter, millis));
   }
 
+  private String interpret(String id, RemoteInterpreter interpreter, int millis) throws Exception {
+    InterpreterContext context = InterpreterContext.builder()
+        .setNoteId(note1Id)
+        .setParagraphId(id)
+        .setResourcePool(new LocalResourcePool("pool-" + id))
+        .build();
+    return interpreter.interpret(String.valueOf(millis), context).message().get(0).getData();
+  }
+
+  private static class TestJob extends Job<String> implements JobListener {
+    private final CountDownLatch running = new CountDownLatch(1);
+    private final CountDownLatch completed = new CountDownLatch(1);
+    private final Callable<String> body;
+    private String result;
+
+    TestJob(String id, Callable<String> body) {
+      super(id, id, null);
+      this.body = body;
+      setListener(this);
+    }
+
+    void awaitCompletion(Status expected) throws InterruptedException {
+      assertTrue(completed.await(10, TimeUnit.SECONDS), getId());
+      assertEquals(expected, getStatus(), getId());
+    }
+
+    @Override
+    public void onStatusChange(Job<?> job, Status before, Status after) {
+      if (after == Status.RUNNING) {
+        running.countDown();
+      } else if (after.isCompleted()) {
+        completed.countDown();
+      }
+    }
+
+    @Override
+    public void onProgressUpdate(Job<?> job, int progress) {
+    }
+
+    @Override
+    public String getReturn() {
+      return result;
+    }
+
+    @Override
+    public int progress() {
+      return 0;
+    }
+
+    @Override
+    public Map<String, Object> info() {
+      return null;
+    }
+
+    @Override
+    protected String jobRun() throws Exception {
+      return body.call();
+    }
+
+    @Override
+    protected boolean jobAbort() {
+      return true;
+    }
+
+    @Override
+    public void setResult(String result) {
+      this.result = result;
+    }
+  }
 }

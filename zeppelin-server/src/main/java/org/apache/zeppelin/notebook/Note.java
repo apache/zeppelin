@@ -651,14 +651,14 @@ public class Note implements JsonSerializable {
   }
 
   /**
-   * Run all the paragraphs of this note in different kinds of ways:
-   * - blocking/non-blocking
-   * - isolated/non-isolated
+   * Runs enabled paragraphs in order. Even in a background run, each paragraph must finish
+   * before the next one is submitted.
    *
-   * @param authInfo
-   * @param blocking
-   * @param isolated
-   * @throws Exception
+   * @param authInfo user running the note
+   * @param blocking whether the caller waits for the entire run to finish
+   * @param isolated whether to use dedicated interpreters and release them after the run
+   * @param params temporary form parameters for this run
+   * @throws Exception if the note is already running
    */
   public void runAll(AuthenticationInfo authInfo,
                      boolean blocking,
@@ -693,12 +693,6 @@ public class Note implements JsonSerializable {
     }
   }
 
-  /**
-   * Run all the paragraphs in sync(blocking) way.
-   *
-   * @param authInfo
-   * @param isolated
-   */
   private void runAllSync(AuthenticationInfo authInfo, boolean isolated, Map<String, Object> params) throws Exception {
     try {
       for (Paragraph p : getParagraphs()) {
@@ -711,22 +705,13 @@ public class Note implements JsonSerializable {
           if (params != null && !params.isEmpty()) {
             p.settings.setParams(params);
           }
-          Interpreter interpreter = p.getBindedInterpreter();
-          if (interpreter != null) {
-            // set interpreter property to execution.mode to be note
-            // so that it could use the correct scheduler. see ZEPPELIN-4832
-            interpreter.setProperty(".execution.mode", "note");
-            interpreter.setProperty(".noteId", id);
-          }
-          // Must run each paragraph in blocking way.
-          if (!run(p.getId(), true)) {
-            LOGGER.warn("Skip running the remain notes because paragraph {} fails", p.getId());
+          if (!p.executeAndWait(paragraphJobListener)) {
+            LOGGER.warn("Skipping remaining paragraphs after paragraph {} failed", p.getId());
             return;
           }
         } catch (InterpreterNotFoundException e) {
           p.setInterpreterNotFound(e);
         } finally {
-          // reset params to the original value
           p.settings.setParams(originalParams);
         }
       }
