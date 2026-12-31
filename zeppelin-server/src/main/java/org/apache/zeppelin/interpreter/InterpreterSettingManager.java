@@ -1189,19 +1189,22 @@ public class InterpreterSettingManager implements NoteEventListener {
         if (current == null || closedSettings.contains(setting.getId())) {
           continue;
         }
-        // Completion can start a new process without updating the original paragraph.
-        // Only a group isolated by note belongs exclusively to the note being deleted.
+        // Completion can replace the group without updating the original paragraph.
+        // Only close resources in a replacement if they belong to the deleted note.
         InterpreterOption option = setting.getOption();
-        boolean noteOwned = option.perNoteIsolated() && !option.isExistingProcess();
-        if (!noteOwned && current != cached) {
+        String sessionId = setting.getInterpreterSessionId(context);
+        boolean noteOwnedGroup = option.perNoteIsolated() && !option.isExistingProcess();
+        boolean noteOwnedSession = option.perNoteScoped() && !option.isExistingProcess()
+            && current.get(sessionId) != null;
+        if (current != cached && !noteOwnedGroup && !noteOwnedSession) {
           continue;
         }
         closedSettings.add(setting.getId());
         copyDependenciesFromLocalPath(setting);
-        if (noteOwned) {
+        if (noteOwnedGroup) {
           current.close();
         } else {
-          current.close(setting.getInterpreterSessionId(context));
+          current.close(sessionId);
         }
       }
     }

@@ -31,6 +31,8 @@ import org.apache.zeppelin.notebook.Paragraph;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.eclipse.aether.RepositoryException;
 import org.eclipse.aether.repository.RemoteRepository;
 
@@ -88,36 +90,70 @@ class InterpreterSettingManagerTest extends AbstractInterpreterTest {
     assertSame(replacement, setting.getDefaultInterpreter("anonymous", note2Id));
   }
 
-  @Test
-  void removingIsolatedNoteStopsProcessStartedByCompletionAfterRestart()
-      throws IOException, InterpreterException {
-    InterpreterSetting setting = interpreterSettingManager.getByName("test");
-    setting.getOption().setPerNote(InterpreterOption.ISOLATED);
+  private Paragraph runTestParagraph(String noteId) throws IOException {
     AuthenticationInfo user = AuthenticationInfo.ANONYMOUS;
-    Paragraph paragraph = notebook.processNote(note1Id, note -> {
+    return notebook.processNote(noteId, note -> {
       Paragraph p = note.addNewParagraph(user);
       p.setText("%test hello");
       p.setAuthenticationInfo(user);
       assertTrue(note.run(p.getId(), true));
       return p;
     });
+  }
+
+  private ManagedInterpreterGroup restartAndComplete(InterpreterSetting setting)
+      throws IOException, InterpreterException {
+    Paragraph paragraph = runTestParagraph(note1Id);
     InterpreterGroup original = paragraph.getInterpreter().getInterpreterGroup();
-    interpreterSettingManager.restart(setting.getId(), user.getUser(), note1Id);
+    String user = AuthenticationInfo.ANONYMOUS.getUser();
+    interpreterSettingManager.restart(setting.getId(), user, note1Id);
 
     String buffer = "%test he";
     paragraph.completion(buffer, buffer.length());
-    ManagedInterpreterGroup current = setting.getInterpreterGroup(user.getUser(), note1Id);
+    ManagedInterpreterGroup current = setting.getInterpreterGroup(user, note1Id);
     assertNotNull(current);
     assertNotSame(original, current);
     assertSame(original, paragraph.getInterpreter().getInterpreterGroup());
-    RemoteInterpreterProcess process = current.getInterpreterProcess();
-    assertNotNull(process);
-    assertTrue(process.isRunning());
+    assertNotNull(current.getInterpreterProcess());
+    assertTrue(current.getInterpreterProcess().isRunning());
+    return current;
+  }
 
-    notebook.removeNote(note1Id, user);
+  @ParameterizedTest
+  @ValueSource(strings = {InterpreterOption.ISOLATED, InterpreterOption.SCOPED})
+  void removingLastNoteStopsProcessStartedByCompletionAfterRestart(String perNote)
+      throws IOException, InterpreterException {
+    InterpreterSetting setting = interpreterSettingManager.getByName("test");
+    setting.getOption().setPerNote(perNote);
+    ManagedInterpreterGroup current = restartAndComplete(setting);
+    RemoteInterpreterProcess process = current.getInterpreterProcess();
+
+    notebook.removeNote(note1Id, AuthenticationInfo.ANONYMOUS);
 
     assertNull(setting.getInterpreterGroup(current.getId()));
     assertFalse(process.isRunning());
+  }
+
+  @Test
+  void removingScopedNoteAfterRestartKeepsOtherSessionAndProcess()
+      throws IOException, InterpreterException {
+    InterpreterSetting setting = interpreterSettingManager.getByName("test");
+    setting.getOption().setPerNote(InterpreterOption.SCOPED);
+    ManagedInterpreterGroup current = restartAndComplete(setting);
+    RemoteInterpreterProcess process = current.getInterpreterProcess();
+    Interpreter second = runTestParagraph(note2Id).getInterpreter();
+    assertSame(current, second.getInterpreterGroup());
+    assertNotNull(current.get(note1Id));
+    assertEquals(2, current.getSessionNum());
+
+    notebook.removeNote(note1Id, AuthenticationInfo.ANONYMOUS);
+
+    assertEquals(1, current.getSessionNum());
+    assertNull(current.get(note1Id));
+    assertSame(current, setting.getInterpreterGroup(current.getId()));
+    assertSame(second, runTestParagraph(note2Id).getInterpreter());
+    assertSame(process, current.getInterpreterProcess());
+    assertTrue(process.isRunning());
   }
 
   @Test
