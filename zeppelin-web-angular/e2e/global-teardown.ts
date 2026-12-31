@@ -10,37 +10,18 @@
  * limitations under the License.
  */
 
-import { exec } from 'child_process';
-import { promisify } from 'util';
+import type { FullConfig } from '@playwright/test';
+import { cleanupTestNotebooks } from './cleanup-util';
 import { LoginTestUtil } from './models/login-page.util';
 
-const execAsync = promisify(exec);
-
-const globalTeardown = async () => {
-  console.log('Global Teardown: Cleaning up test environment...');
-
+const globalTeardown = async ({ projects }: FullConfig) => {
   LoginTestUtil.resetCache();
-  console.log('Test cache cleared');
 
-  // CI: Uses ZEPPELIN_E2E_TEST_NOTEBOOK_DIR which gets cleaned up by workflow
-  // Local: Uses API-based cleanup to avoid server restart required for directory changes
-  if (!process.env.CI) {
-    console.log('Running cleanup script: npx tsx e2e/cleanup-util.ts');
+  // The frontend workflow removes its disposable directory. Standalone e2e:ci has no such cleanup.
+  if (process.env.CI && process.env.ZEPPELIN_E2E_TEST_NOTEBOOK_DIR) return;
 
-    try {
-      // The reason for calling it this way instead of using the function directly
-      // is to maintain compatibility between ESM and CommonJS modules.
-      const { stdout, stderr } = await execAsync('npx tsx e2e/cleanup-util.ts');
-      if (stdout) {
-        console.log(stdout);
-      }
-      if (stderr) {
-        console.error(stderr);
-      }
-    } catch (error) {
-      console.error('Cleanup script failed:', error);
-    }
-  }
+  const browser = projects.find(project => project.use.storageState);
+  await cleanupTestNotebooks(browser?.use.storageState);
 };
 
 export default globalTeardown;
