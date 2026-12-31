@@ -139,7 +139,8 @@ describe('NotebookComponent', () => {
   });
 
   it('ignores a late revision after navigation to a different notebook', () => {
-    const { component } = createComponent();
+    const { component, routeParams } = createComponent();
+    routeParams.revisionId = 'r1';
     const current = { id: 'note-b', config: {}, paragraphs: [] } as NonNullable<typeof component.note>;
     component.note = current;
     component.getNoteRevision({ noteId: 'note-a', revisionId: 'r1', note: { ...current, id: 'note-a' } });
