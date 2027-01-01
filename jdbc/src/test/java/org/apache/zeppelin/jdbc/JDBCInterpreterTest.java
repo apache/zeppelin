@@ -16,6 +16,7 @@ package org.apache.zeppelin.jdbc;
 
 
 import org.apache.zeppelin.completer.CompletionType;
+import org.apache.zeppelin.display.AngularObjectRegistry;
 import org.apache.zeppelin.interpreter.InterpreterContext;
 import org.apache.zeppelin.interpreter.InterpreterException;
 
@@ -360,6 +361,37 @@ public class JDBCInterpreterTest extends BasicJDBCTestCaseAdapter {
     assertEquals(InterpreterResult.Code.SUCCESS, interpreterResult.code());
     assertEquals(InterpreterResult.Type.TABLE, resultMessages.get(0).getType());
     assertEquals("ID\tNAME\na\ta_name\n", resultMessages.get(0).getData());
+  }
+
+  @Test
+  void testSelectWithTemplate() throws IOException, InterpreterException {
+    Properties properties = new Properties();
+    properties.setProperty("default.driver", "org.h2.Driver");
+    properties.setProperty("default.url", getJdbcConnection());
+    properties.setProperty("default.user", "");
+    properties.setProperty("default.password", "");
+    JDBCInterpreter t = new JDBCInterpreter(properties);
+    t.open();
+
+    context.setAngularObjectRegistry(new AngularObjectRegistry("jdbc", null));
+    context.getLocalProperties().put("template", "Total: {0}");
+
+    InterpreterResult interpreterResult =
+        t.interpret("select count(*) from test_table", context);
+
+    assertEquals(InterpreterResult.Code.SUCCESS, interpreterResult.code());
+    List<InterpreterResultMessage> resultMessages = context.out.toInterpreterResultMessage();
+    assertEquals(InterpreterResult.Type.ANGULAR, resultMessages.get(0).getType());
+
+    // running the same paragraph again should show the result again
+    context = getInterpreterContext();
+    context.setAngularObjectRegistry(new AngularObjectRegistry("jdbc", null));
+    context.getLocalProperties().put("template", "Total: {0}");
+    interpreterResult = t.interpret("select count(*) from test_table", context);
+
+    assertEquals(InterpreterResult.Code.SUCCESS, interpreterResult.code());
+    resultMessages = context.out.toInterpreterResultMessage();
+    assertEquals(InterpreterResult.Type.ANGULAR, resultMessages.get(0).getType());
   }
 
   @Test
