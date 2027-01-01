@@ -15,6 +15,7 @@ import { NO_ERRORS_SCHEMA, provideZoneChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { FormsModule } from '@angular/forms';
 import { NzDropDownModule } from 'ng-zorro-antd/dropdown';
+import { NzIconModule } from 'ng-zorro-antd/icon';
 import { NzTableModule } from 'ng-zorro-antd/table';
 import { describe, expect, it } from 'vitest';
 
@@ -36,7 +37,7 @@ const mountTable = async (transformed?: {
   ];
   await TestBed.configureTestingModule({
     declarations: [TableVisualizationComponent],
-    imports: [FormsModule, NzDropDownModule, NzTableModule],
+    imports: [FormsModule, NzDropDownModule, NzIconModule, NzTableModule],
     providers: [
       provideZoneChangeDetection(),
       { provide: VISUALIZATION, useValue: { transformed: transformed ?? { columns: ['city', 'sales'], rows } } }
@@ -70,6 +71,20 @@ describe('TableVisualizationComponent header clicks (TestBed)', () => {
     expect(filterIcon.classList).toContain('ant-table-filter-open');
     expect(fixture.componentInstance.getColOptionOrThrow('city').sort).toBe('');
     expect(fixture.componentInstance.rows.map(row => row.city)).toEqual(['City1', 'City2', 'City10']);
+  });
+
+  it('resets the filter arrow when the menu closes outside the table', async () => {
+    const { fixture, cityHeader } = await mountTable();
+    fixture.autoDetectChanges();
+    const filterIcon = cityHeader.querySelector('.filter-icon') as HTMLElement;
+
+    filterIcon.click();
+    await fixture.whenStable();
+    expect(filterIcon.querySelector('svg')?.style.transform).toBe('rotate(180deg)');
+
+    document.body.click();
+    await fixture.whenStable();
+    expect(filterIcon.querySelector('svg')?.style.transform).toBe('');
   });
 
   it('still sorts when the header itself is clicked', async () => {

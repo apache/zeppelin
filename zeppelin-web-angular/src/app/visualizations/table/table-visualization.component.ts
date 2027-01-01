@@ -232,7 +232,7 @@ export class TableVisualizationComponent implements OnInit {
 
   constructor(
     @Inject(VISUALIZATION) public visualization: Visualization,
-    private cdr: ChangeDetectorRef
+    protected readonly cdr: ChangeDetectorRef
   ) {}
 
   ngOnInit() {}

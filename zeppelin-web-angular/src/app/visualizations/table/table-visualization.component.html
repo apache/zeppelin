@@ -63,6 +63,7 @@
             [nzClickHide]="false"
             [nzDropdownMenu]="filterMenu"
             nzTableFilter
+            (nzVisibleChange)="cdr.markForCheck()"
             [nzRotate]="dropdown.nzVisible ? 180 : 0"
             class="ant-table-filter-icon filter-icon"
             [class.ant-table-filter-open]="dropdown.nzVisible"
