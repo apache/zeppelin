@@ -395,12 +395,13 @@ public class S3NotebookRepo extends AbstractNotebookRepo {
     final ListObjectsRequest listObjectsRequest = new ListObjectsRequest()
             .withBucketName(bucketName).withPrefix(rootFolder + folderPath + "/");
     try {
-      ObjectListing objects = s3client.listObjects(listObjectsRequest);
+      ObjectListing objects;
       do {
+        objects = s3client.listObjects(listObjectsRequest);
         for (S3ObjectSummary objectSummary : objects.getObjectSummaries()) {
           s3client.deleteObject(bucketName, objectSummary.getKey());
         }
-        objects = s3client.listNextBatchOfObjects(objects);
+        listObjectsRequest.setMarker(objects.getNextMarker());
       } while (objects.isTruncated());
     } catch (AmazonClientException ace) {
       throw new IOException("Unable to remove folder " + folderPath  + " in S3", ace);

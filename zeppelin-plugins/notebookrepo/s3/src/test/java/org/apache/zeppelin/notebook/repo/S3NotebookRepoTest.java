@@ -195,6 +195,22 @@ class S3NotebookRepoTest {
         () -> notebookRepo.validateFolderMove("/foo", "/destination"));
   }
 
+  @Test
+  void testRemoveFolderDeletesEveryListingPage() throws IOException {
+    // A single S3 listing returns at most 1000 keys, so this folder spans two pages.
+    int noteCount = 1001;
+    for (int i = 0; i < noteCount; i++) {
+      notebookRepo.save(createNote("/paged/note_" + i), anonymous);
+    }
+    Note sibling = createNote("/paged_sibling/note");
+    notebookRepo.save(sibling, anonymous);
+    assertEquals(noteCount + 1, notebookRepo.list(anonymous).size());
+
+    notebookRepo.remove("/paged", anonymous);
+
+    assertEquals(Collections.singleton(sibling.getId()), notebookRepo.list(anonymous).keySet());
+  }
+
   private Note createNote(String path) {
     Note note = new Note();
     note.setZeppelinConfiguration(zConf);
