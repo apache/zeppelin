@@ -53,8 +53,10 @@ export interface FixtureMetadata {
   knownExclusions: string[];
   owner: string;
   scenario: string;
-  // Recorded for provenance; neither is read or validated by this module.
+  // Recorded for provenance; none of these is read or validated by this module.
   capturedAt?: string;
+  environment?: Record<string, unknown>;
+  source?: { repository: string; commit: string; serverCommit: string };
   zeppelinVersion?: string;
 }
 

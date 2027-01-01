@@ -37,7 +37,12 @@ const metadata = (scenario: string, operations: string[]) => ({
   ]
 });
 
-export const captureMetadata = async (page: Page, scenario: string, operations: string[]) => {
+export const captureMetadata = async (
+  page: Page,
+  scenario: string,
+  operations: string[],
+  paragraphStatusProgress = true
+) => {
   const expected = process.env.ZEPPELIN_CAPTURE_MASTER_COMMIT;
   if (!expected || !/^[a-f0-9]{40}$/.test(expected)) {
     throw new Error('Live baseline requires ZEPPELIN_CAPTURE_MASTER_COMMIT from the verified Apache master ref');
@@ -58,7 +63,7 @@ export const captureMetadata = async (page: Page, scenario: string, operations: 
   expect(launch.root.startsWith('/')).toBe(true);
   expect(launch.authentication).toBe((await LoginTestUtil.isShiroEnabled()) ? 'auth' : 'anonymous');
   expect(launch.storage).toMatch(/^(vfs|git)$/);
-  expect(launch.paragraphStatusProgress).toBe(true);
+  expect(launch.paragraphStatusProgress).toBe(paragraphStatusProgress);
 
   let configuration: Record<string, string> = {
     'zeppelin.notebook.dir': `${launch.root}/notebook`,

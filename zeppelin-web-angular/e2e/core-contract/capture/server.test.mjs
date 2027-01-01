@@ -242,6 +242,45 @@ await import(${JSON.stringify(stub)});
   }
 });
 
+test('capture server launches with and records the requested paragraph status and progress setting', () => {
+  const root = createRoot();
+  const probe = path.join(root.root, 'probe.mjs');
+  const observed = path.join(root.root, 'jvm-options');
+  writeFileSync(
+    probe,
+    `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(observed)}, process.env.ZEPPELIN_JAVA_OPTS);
+await import(${JSON.stringify(stub)});
+`
+  );
+  const result = run(
+    ['start', '--root', root.root, '--port', String(root.zeppelinPort), '--paragraph-status-progress', 'false'],
+    { CAPTURE_ZEPPELIN_COMMAND: `node ${probe}` }
+  );
+  try {
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(readFileSync(observed, 'utf8'), /-Dzeppelin\.websocket\.paragraph_status_progress\.enable=false/);
+    const environment = JSON.parse(readFileSync(path.join(root.root, 'capture-environment.json'), 'utf8'));
+    assert.equal(environment.paragraphStatusProgress, false);
+  } finally {
+    if (existsSync(path.join(root.root, 'zeppelin.pid'))) stop(root);
+  }
+});
+
+test('capture server rejects an invalid paragraph status and progress setting before side effects', () => {
+  const parent = createRoot();
+  const root = path.join(parent.root, 'invalid-streaming');
+  const launched = path.join(parent.root, 'launched');
+  const result = run(
+    ['start', '--root', root, '--port', String(parent.zeppelinPort), '--paragraph-status-progress', 'sometimes'],
+    { CAPTURE_ZEPPELIN_COMMAND: `touch '${launched}'` }
+  );
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /must be true or false/);
+  assert.equal(existsSync(root), false);
+  assert.equal(existsSync(launched), false);
+});
+
 test('capture-server starts and stops a server in its own root', () => {
   const root = createRoot();
 

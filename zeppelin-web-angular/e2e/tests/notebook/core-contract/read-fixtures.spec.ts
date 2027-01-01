@@ -73,7 +73,7 @@ const readCaptureMetadata = async (
     zeppelinVersion: version.version,
     // Captures are taken from Apache master, so `commit` lives in apache/zeppelin.
     source: { repository: 'apache/zeppelin', commit, serverCommit: version['git-commit-id'] }
-  } as LifecycleFixture['metadata'];
+  };
 };
 
 test.describe('Notebook read transport fixtures', () => {
