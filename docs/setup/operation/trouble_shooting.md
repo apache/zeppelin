@@ -36,9 +36,4 @@ check the registration failure before increasing
 [`zeppelin.interpreter.connect.timeout`](./configuration.html). A longer timeout
 also makes queued paragraphs wait longer when registration fails.
 
-Code completion can start a new process after a restart, even if the original paragraph
-still refers to the previous one. With [per-note isolation](../../usage/interpreter/interpreter_binding_mode.html#isolated-mode),
-deleting the note closes its current process. In [per-note scoped mode](../../usage/interpreter/interpreter_binding_mode.html#scoped-mode),
-deleting a note closes its session and leaves the process running for other sessions.
-
 See [Interpreter Lifecycle Management](../../usage/interpreter/overview.html#interpreter-lifecycle-management).
