@@ -27,6 +27,7 @@ import org.apache.thrift.protocol.TType;
 import org.apache.thrift.transport.TMemoryBuffer;
 import org.apache.thrift.transport.TSocket;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
+import org.apache.zeppelin.conf.ZeppelinConfiguration.ConfVars;
 import org.apache.zeppelin.interpreter.remote.InvokeResourceMethodEventMessage;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterRunningProcess;
@@ -130,7 +131,7 @@ class RemoteResourceResponseTest {
     when(manager.getInterpreterGroupById("pool")).thenReturn(group);
     when(group.getResourcePool()).thenReturn(pool);
     RemoteInterpreterEventServer server =
-        new RemoteInterpreterEventServer(mock(ZeppelinConfiguration.class), manager);
+        new RemoteInterpreterEventServer(outputConfiguration(), manager);
     ResourceId requested = ResourceId.fromJson(
         "{\"resourcePoolId\":\"pool\",\"name\":\"table\","
             + "\"noteId\":\"note\",\"paragraphId\":\"paragraph\"}");
@@ -153,7 +154,7 @@ class RemoteResourceResponseTest {
     when(manager.getInterpreterGroupById("pool")).thenReturn(group);
     when(group.getResourcePool()).thenReturn(resources);
     RemoteInterpreterEventServer server =
-        new RemoteInterpreterEventServer(mock(ZeppelinConfiguration.class), manager);
+        new RemoteInterpreterEventServer(outputConfiguration(), manager);
 
     ByteBuffer response = server.getResource(RESOURCE_ID.toJson());
     assertEquals("local-value",
@@ -283,7 +284,7 @@ class RemoteResourceResponseTest {
     when(group.getRemoteInterpreterProcess()).thenReturn(process);
     when(process.isRunning()).thenReturn(true);
     doReturn(response).when(process).callResourceResponseFunction(any());
-    return new RemoteInterpreterEventServer(mock(ZeppelinConfiguration.class), manager);
+    return new RemoteInterpreterEventServer(outputConfiguration(), manager);
   }
 
   private RemoteInterpreterEventServer createServer(RemoteInterpreterProcess process) {
@@ -291,7 +292,7 @@ class RemoteResourceResponseTest {
     ManagedInterpreterGroup group = mock(ManagedInterpreterGroup.class);
     when(manager.getInterpreterGroupById(RESOURCE_ID.getResourcePoolId())).thenReturn(group);
     when(group.getRemoteInterpreterProcess()).thenReturn(process);
-    return new RemoteInterpreterEventServer(mock(ZeppelinConfiguration.class), manager);
+    return new RemoteInterpreterEventServer(outputConfiguration(), manager);
   }
 
   private RemoteInterpreterEventServer createFailingServer(RuntimeException failure) {
@@ -302,7 +303,16 @@ class RemoteResourceResponseTest {
     when(group.getRemoteInterpreterProcess()).thenReturn(process);
     when(process.isRunning()).thenReturn(true);
     doThrow(failure).when(process).callResourceResponseFunction(any());
-    return new RemoteInterpreterEventServer(mock(ZeppelinConfiguration.class), manager);
+    return new RemoteInterpreterEventServer(outputConfiguration(), manager);
+  }
+
+  private ZeppelinConfiguration outputConfiguration() {
+    ZeppelinConfiguration zConf = mock(ZeppelinConfiguration.class);
+    when(zConf.getInt(ConfVars.ZEPPELIN_INTERPRETER_OUTPUT_WORKER_COUNT))
+        .thenReturn(ConfVars.ZEPPELIN_INTERPRETER_OUTPUT_WORKER_COUNT.getIntValue());
+    when(zConf.getInt(ConfVars.ZEPPELIN_INTERPRETER_OUTPUT_EVENTS_PER_BATCH))
+        .thenReturn(ConfVars.ZEPPELIN_INTERPRETER_OUTPUT_EVENTS_PER_BATCH.getIntValue());
+    return zConf;
   }
 
   private InvokeResourceMethodEventMessage invocation() {
