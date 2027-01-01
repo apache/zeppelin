@@ -28,6 +28,7 @@ import org.apache.zeppelin.interpreter.Constants;
 import org.apache.zeppelin.interpreter.Interpreter;
 import org.apache.zeppelin.interpreter.Interpreter.FormType;
 import org.apache.zeppelin.interpreter.InterpreterContext;
+import org.apache.zeppelin.interpreter.InterpreterNotFoundException;
 import org.apache.zeppelin.interpreter.InterpreterOption;
 import org.apache.zeppelin.interpreter.InterpreterResult;
 import org.apache.zeppelin.interpreter.InterpreterResult.Code;
@@ -37,12 +38,18 @@ import org.apache.zeppelin.interpreter.InterpreterSetting;
 import org.apache.zeppelin.interpreter.InterpreterSetting.Status;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.resource.ResourcePool;
+import org.apache.zeppelin.scheduler.AbstractScheduler;
+import org.apache.zeppelin.scheduler.Job;
+import org.apache.zeppelin.scheduler.JobListener;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.apache.zeppelin.user.Credentials;
 import org.apache.zeppelin.user.UserCredentials;
 import org.apache.zeppelin.user.UsernamePassword;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.util.ArrayList;
@@ -50,8 +57,11 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -61,14 +71,161 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ParagraphTest extends AbstractInterpreterTest {
+
+  private static final class TestScheduler extends AbstractScheduler {
+    TestScheduler() {
+      super("paragraph-test");
+    }
+
+    @Override
+    public void runJobInScheduler(Job<?> job) {
+      runJob(job);
+    }
+
+    @Override
+    public void stop(int timeout, TimeUnit unit) {
+      stop();
+    }
+
+    void runNext() {
+      runJobInScheduler(queue.remove());
+    }
+  }
+
+  @Test
+  void runsOnlyTheAcceptedSourceEvenIfEditedDuringBindingAndSubmittedAgain() throws Throwable {
+    Note note = mock(Note.class);
+    when(note.getCredentials()).thenReturn(mock(Credentials.class));
+    Paragraph paragraph = spy(new Paragraph("queued", note, null));
+    paragraph.setAuthenticationInfo(new AuthenticationInfo("user"));
+    paragraph.setText("%test(marker=submitted) first");
+
+    Interpreter interpreter = mock(Interpreter.class);
+    ManagedInterpreterGroup group = mock(ManagedInterpreterGroup.class);
+    InterpreterSetting setting = mock(InterpreterSetting.class);
+    TestScheduler scheduler = new TestScheduler();
+    String edited = "%other(marker=edited) second";
+    doAnswer(invocation -> {
+      paragraph.setText(edited);
+      return interpreter;
+    }).when(paragraph).bindInterpreter("test", "user");
+    doReturn(interpreter).when(paragraph).bindInterpreter("other", "user");
+    when(interpreter.getScheduler()).thenReturn(scheduler);
+    when(interpreter.getInterpreterGroup()).thenReturn(group);
+    when(interpreter.getFormType()).thenReturn(FormType.NONE);
+    when(group.getInterpreterSetting()).thenReturn(setting);
+    when(setting.getStatus()).thenReturn(Status.READY);
+    when(setting.isUserAuthorized(any())).thenReturn(true);
+    when(interpreter.interpret(anyString(), any(InterpreterContext.class)))
+        .thenReturn(new InterpreterResult(Code.SUCCESS));
+
+    assertTrue(paragraph.execute(false));
+    assertTrue(paragraph.execute(false));
+    scheduler.runNext();
+
+    verify(interpreter).interpret(eq("first"), Mockito.argThat(context ->
+        "%test(marker=submitted) first".equals(context.getParagraphText())
+            && "submitted".equals(context.getStringLocalProperty("marker", ""))));
+    assertEquals(edited, paragraph.getText());
+    await().until(() -> scheduler.getJob(paragraph.getId()) != null);
+    scheduler.runNext();
+    assertEquals(Job.Status.FINISHED, paragraph.getStatus());
+    verify(interpreter).interpret(eq("second"), Mockito.argThat(context ->
+        edited.equals(context.getParagraphText())
+            && "edited".equals(context.getStringLocalProperty("marker", ""))));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  @Timeout(10)
+  void retryRunsAfterInterpreterLinkageFailure(boolean queued) throws Throwable {
+    Note note = mock(Note.class);
+    when(note.getCredentials()).thenReturn(mock(Credentials.class));
+    Paragraph paragraph = spy(new Paragraph("binding-failure", note, null));
+    AuthenticationInfo actor = new AuthenticationInfo("user");
+    Interpreter interpreter = mock(Interpreter.class);
+    ManagedInterpreterGroup group = mock(ManagedInterpreterGroup.class);
+    InterpreterSetting setting = mock(InterpreterSetting.class);
+    TestScheduler scheduler = new TestScheduler();
+    doThrow(new NoClassDefFoundError("missing/Dependency")).doReturn(interpreter)
+        .when(paragraph).bindInterpreter("test", "user");
+    doReturn(interpreter).when(paragraph).bindInterpreter("other", "user");
+    when(interpreter.getScheduler()).thenReturn(scheduler);
+    when(interpreter.getInterpreterGroup()).thenReturn(group);
+    when(interpreter.getFormType()).thenReturn(FormType.NONE);
+    when(group.getInterpreterSetting()).thenReturn(setting);
+    when(setting.getStatus()).thenReturn(Status.READY);
+    when(setting.isUserAuthorized(any())).thenReturn(true);
+    when(interpreter.interpret(anyString(), any(InterpreterContext.class)))
+        .thenReturn(new InterpreterResult(Code.SUCCESS));
+
+    if (queued) {
+      paragraph.submit(null, "%other active", actor);
+    }
+    Paragraph.Run failed = paragraph.submit(null, "%test fails to bind", actor);
+    Paragraph.Run retry = paragraph.submit(null, "%test retry", actor);
+    if (queued) {
+      scheduler.runNext();
+    }
+
+    Paragraph.RunResult failure = failed.await();
+    assertEquals(Job.Status.ERROR, failure.getStatus());
+    assertEquals(Code.ERROR, failure.getResult().code());
+    assertFalse(failed.wasDispatched());
+
+    scheduler.runNext();
+    assertEquals(Job.Status.FINISHED, retry.await().getStatus());
+    assertFalse(paragraph.hasRunInProgress());
+    verify(interpreter).interpret(eq("retry"), any(InterpreterContext.class));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  @Timeout(10)
+  void closeOrDeletionCancelsWaitingRunsAndRetainsTheJobUntilRelease(boolean deleted)
+      throws Throwable {
+    Note note = mock(Note.class);
+    when(note.getCredentials()).thenReturn(mock(Credentials.class));
+    Paragraph paragraph = spy(new Paragraph("closing", note, null));
+    AuthenticationInfo actor = new AuthenticationInfo("user");
+    Interpreter interpreter = mock(Interpreter.class);
+    ManagedInterpreterGroup group = mock(ManagedInterpreterGroup.class);
+    InterpreterSetting setting = mock(InterpreterSetting.class);
+    TestScheduler scheduler = new TestScheduler();
+    doReturn(interpreter).when(paragraph).bindInterpreter("test", "user");
+    when(interpreter.getScheduler()).thenReturn(scheduler);
+    when(interpreter.getInterpreterGroup()).thenReturn(group);
+    when(group.getInterpreterSetting()).thenReturn(setting);
+
+    Paragraph.Run active = paragraph.submit(null, "%test first", actor);
+    Paragraph.Run queued = paragraph.submit(null, "%test second", actor);
+    if (deleted) {
+      paragraph.removeFromNote();
+    } else {
+      paragraph.closeRuns(scheduler, true);
+      assertEquals(Job.Status.ABORT, paragraph.getStatus());
+    }
+    assertTrue(paragraph.hasRunInProgress());
+    assertEquals(Job.Status.ABORT, queued.await().getStatus());
+    assertFalse(queued.wasDispatched());
+    assertEquals(Job.Status.ABORT, paragraph.submit(null, "%test third", actor).await().getStatus());
+
+    scheduler.runNext();
+    assertEquals(Job.Status.ABORT, active.await().getStatus());
+    assertFalse(paragraph.hasRunInProgress());
+    verify(interpreter, never()).interpret(anyString(), any(InterpreterContext.class));
+  }
 
   @Test
   void scriptBodyWithReplName() {
@@ -278,8 +435,9 @@ class ParagraphTest extends AbstractInterpreterTest {
     Paragraph spyParagraph = spy(new Paragraph("para_1", mockNote, null));
 
     Interpreter mockInterpreter = mock(Interpreter.class);
-    spyParagraph.setInterpreter(mockInterpreter);
-    doReturn(mockInterpreter).when(spyParagraph).getBindedInterpreter();
+    TestScheduler scheduler = new TestScheduler();
+    when(mockInterpreter.getScheduler()).thenReturn(scheduler);
+    doReturn(mockInterpreter).when(spyParagraph).bindInterpreter(anyString(), any());
 
     ManagedInterpreterGroup mockInterpreterGroup = mock(ManagedInterpreterGroup.class);
     when(mockInterpreter.getInterpreterGroup()).thenReturn(mockInterpreterGroup);
@@ -310,13 +468,15 @@ class ParagraphTest extends AbstractInterpreterTest {
     when(mockInterpreterResult.code()).thenReturn(Code.SUCCESS);
 
     // Actual test
+    spyParagraph.setText("show result");
     List<InterpreterResultMessage> result1 = new ArrayList<>();
     result1.add(new InterpreterResultMessage(Type.TEXT, "result1"));
     when(mockInterpreterResult.message()).thenReturn(result1);
 
     AuthenticationInfo user1 = new AuthenticationInfo("user1");
     spyParagraph.setAuthenticationInfo(user1);
-    spyParagraph.jobRun();
+    assertTrue(spyParagraph.execute(false));
+    scheduler.runNext();
     Paragraph p1 = spyParagraph.getUserParagraph(user1.getUser());
 
     mockInterpreterResult = mock(InterpreterResult.class);
@@ -329,7 +489,8 @@ class ParagraphTest extends AbstractInterpreterTest {
 
     AuthenticationInfo user2 = new AuthenticationInfo("user2");
     spyParagraph.setAuthenticationInfo(user2);
-    spyParagraph.jobRun();
+    assertTrue(spyParagraph.execute(false));
+    scheduler.runNext();
     Paragraph p2 = spyParagraph.getUserParagraph(user2.getUser());
 
     assertNotEquals(p1.getReturn().toString(), p2.getReturn().toString());
@@ -380,8 +541,9 @@ class ParagraphTest extends AbstractInterpreterTest {
     when(uc.getUsernamePassword("ent")).thenReturn(up);
 
     Interpreter mockInterpreter = mock(Interpreter.class);
-    spyParagraph.setInterpreter(mockInterpreter);
-    doReturn(mockInterpreter).when(spyParagraph).getBindedInterpreter();
+    TestScheduler scheduler = new TestScheduler();
+    when(mockInterpreter.getScheduler()).thenReturn(scheduler);
+    doReturn(mockInterpreter).when(spyParagraph).bindInterpreter(anyString(), any());
 
     InterpreterSetting mockInterpreterSetting = mock(InterpreterSetting.class);
     when(mockInterpreterSetting.getStatus()).thenReturn(InterpreterSetting.Status.READY);
@@ -409,20 +571,49 @@ class ParagraphTest extends AbstractInterpreterTest {
 
     // Credentials should only be injected when it is enabled for an interpreter or when specified in a local property
     when(mockInterpreter.getProperty(Constants.INJECT_CREDENTIALS, "false")).thenReturn("false");
-    spyParagraph.jobRun();
+    assertTrue(spyParagraph.execute(false));
+    scheduler.runNext();
     verify(mockInterpreter).interpret(eq("val x = \"usr={ent.user}&pass={ent.password}\""), any(InterpreterContext.class));
 
     when(mockInterpreter.getProperty(Constants.INJECT_CREDENTIALS, "false")).thenReturn("true");
     mockInterpreter.setProperty(Constants.INJECT_CREDENTIALS, "false");
-    spyParagraph.jobRun();
+    assertTrue(spyParagraph.execute(false));
+    scheduler.runNext();
     verify(mockInterpreter).interpret(eq("val x = \"usr=user&pass=pwd\""), any(InterpreterContext.class));
 
     // Check if local property override works
     when(mockInterpreter.getProperty(Constants.INJECT_CREDENTIALS, "false")).thenReturn("false");
-    spyParagraph.getLocalProperties().put(Constants.INJECT_CREDENTIALS, "true");
-    spyParagraph.jobRun();
+    spyParagraph.setText("%test(" + Constants.INJECT_CREDENTIALS
+        + "=true) val x = \"usr={ent.user}&pass={ent.password}\"");
+    assertTrue(spyParagraph.execute(false));
+    scheduler.runNext();
     verify(mockInterpreter, times(2)).interpret(eq("val x = \"usr=user&pass=pwd\""), any(InterpreterContext.class));
 
+  }
+
+  @Test
+  void lookupErrorSurvivesClearingParagraphOutput() throws InterpreterNotFoundException {
+    Note note = mock(Note.class);
+    when(note.getCredentials()).thenReturn(mock(Credentials.class));
+    Paragraph paragraph = spy(new Paragraph("lookup-error", note, null));
+    AuthenticationInfo actor = new AuthenticationInfo("user");
+    doThrow(new InterpreterNotFoundException("missing"))
+        .when(paragraph).bindInterpreter("missing", "user");
+
+    JobListener listener = mock(JobListener.class);
+    doAnswer(invocation -> {
+      // Clear the shared output after the error is published, but before the run completes.
+      paragraph.setReturn(null, null);
+      return null;
+    }).when(listener).onStatusChange(eq(paragraph), any(), eq(Job.Status.ERROR));
+    paragraph.setListener(listener);
+
+    Paragraph.RunResult result = paragraph.submit(null, "%missing\nignored", actor).await();
+
+    assertNull(paragraph.getReturn());
+    assertTrue(result.isInterpreterNotFound());
+    assertEquals(Code.ERROR, result.getResult().code());
+    assertEquals("Interpreter missing not found", result.getResult().message().get(0).getData());
   }
 
   @Test
@@ -431,8 +622,7 @@ class ParagraphTest extends AbstractInterpreterTest {
     Paragraph paragraph = new Paragraph(note, null);
     // When no interpreter is specified, intpText is empty
     paragraph.setText("some code without interpreter");
-    paragraph.setInterpreterNotFound(
-        new org.apache.zeppelin.interpreter.InterpreterNotFoundException("test"));
+    paragraph.setInterpreterNotFound(new InterpreterNotFoundException("test"));
 
     InterpreterResult result = paragraph.getReturn();
     assertEquals(Code.ERROR, result.code());
@@ -446,8 +636,7 @@ class ParagraphTest extends AbstractInterpreterTest {
     Note note = createNote();
     Paragraph paragraph = new Paragraph(note, null);
     paragraph.setText("%invalid some code");
-    paragraph.setInterpreterNotFound(
-        new org.apache.zeppelin.interpreter.InterpreterNotFoundException("test"));
+    paragraph.setInterpreterNotFound(new InterpreterNotFoundException("test"));
 
     InterpreterResult result = paragraph.getReturn();
     assertEquals(Code.ERROR, result.code());

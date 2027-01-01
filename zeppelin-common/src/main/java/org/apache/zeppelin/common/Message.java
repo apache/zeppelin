@@ -51,6 +51,7 @@ public class Message implements JsonSerializable {
     NOTE,             // [s-c] note info
                       // @param note serialized Note object
 
+    PARAGRAPH_STATUS, // [s-c] status of a rejected paragraph run
     PARAGRAPH,        // [s-c] paragraph info
                       // @param paragraph serialized paragraph object
 

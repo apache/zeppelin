@@ -34,6 +34,7 @@ public class JobProgressPoller extends Thread {
 
   private Job<?> job;
   private long intervalMs;
+  private volatile boolean retired;
 
   public JobProgressPoller(Job<?> job, long intervalMs) {
     super("JobProgressPoller, jobId=" + job.getId());
@@ -44,15 +45,25 @@ public class JobProgressPoller extends Thread {
     this.intervalMs = intervalMs == 0 ? DEFAULT_INTERVAL_MSEC : intervalMs;
   }
 
+  synchronized void retire() {
+    retired = true;
+    interrupt();
+  }
+
   @Override
   public void run() {
     try {
-      while (!Thread.interrupted()) {
+      while (!retired && !Thread.interrupted()) {
         JobListener listener = job.getListener();
         if (listener != null) {
           try {
             if (job.isRunning()) {
-              listener.onProgressUpdate(job, job.progress());
+              int progress = job.progress();
+              synchronized (this) {
+                if (!retired) {
+                  listener.onProgressUpdate(job, progress);
+                }
+              }
             }
           } catch (Exception e) {
             LOGGER.error("Can not get or update progress", e);

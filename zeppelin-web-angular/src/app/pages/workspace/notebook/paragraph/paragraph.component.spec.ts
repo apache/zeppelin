@@ -32,6 +32,7 @@ vi.mock('./code-editor/code-editor.component', () => ({
   NotebookParagraphCodeEditorComponent: class {}
 }));
 
+import type { OfflineParagraphDraftService } from './offline-paragraph-draft.service';
 import { NotebookParagraphComponent } from './paragraph.component';
 
 describe('Paragraph command focus', () => {
@@ -53,6 +54,7 @@ describe('Paragraph command focus', () => {
       {} as NoteVarShareService,
       {} as NzModalService,
       {} as ShortcutService,
+      { confirmQueuedSave: vi.fn() } as OfflineParagraphDraftService,
       {} as NoteStatusService,
       { markForCheck: vi.fn() } as unknown as ChangeDetectorRef,
       {} as NgZService
