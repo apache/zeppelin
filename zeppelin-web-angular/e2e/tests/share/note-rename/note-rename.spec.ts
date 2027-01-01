@@ -25,6 +25,7 @@ test.describe('Note Rename', () => {
   // JUSTIFIED: page objects and notebook ids are stored in describe scope; fullyParallel can overwrite them.
   test.describe.configure({ mode: 'default' });
 
+  let renameRequests: string[];
   let noteRenamePage: NoteRenamePage;
   let noteRenameUtil: NoteRenamePageUtil;
   let testNotebook: { noteId: string; paragraphId: string };
@@ -32,6 +33,18 @@ test.describe('Note Rename', () => {
   addPageAnnotationBeforeEach(PAGES.SHARE.NOTE_RENAME);
 
   test.beforeEach(async ({ page }) => {
+    renameRequests = [];
+    page.on('websocket', socket => {
+      socket.on('framesent', ({ payload }) => {
+        if (typeof payload !== 'string' || !payload.includes('"NOTE_RENAME"')) {
+          return;
+        }
+        const { op, data } = JSON.parse(payload);
+        if (op === 'NOTE_RENAME') {
+          renameRequests.push(data.id);
+        }
+      });
+    });
     noteRenamePage = new NoteRenamePage(page);
     noteRenameUtil = new NoteRenamePageUtil(noteRenamePage);
 
@@ -47,6 +60,14 @@ test.describe('Note Rename', () => {
     await navigateToNotebookWithFallback(page, testNotebook.noteId);
   });
 
+  const savedTitle = async (): Promise<string> => {
+    const { noteId } = testNotebook;
+    const response = await noteRenamePage.page.request.get(`/api/notebook/${noteId}`, { failOnStatusCode: true });
+    const { body } = await response.json();
+    expect(body.id).toBe(noteId);
+    return body.name;
+  };
+
   test('Given notebook page is loaded, When checking note title, Then title should be displayed', async () => {
     await expect(noteRenamePage.noteTitle).toBeVisible();
   });
@@ -61,7 +82,9 @@ test.describe('Note Rename', () => {
   });
 
   test('Given title input is displayed, When entering new title and pressing Enter, Then title should be updated', async () => {
-    await noteRenameUtil.verifyTitleCanBeChanged(`Test Note 1-${Date.now()}`);
+    const title = `Test Note 1-${Date.now()}`;
+    await noteRenameUtil.verifyTitleCanBeChanged(title);
+    await expect.poll(savedTitle).toBe(title);
   });
 
   test('Given title input is displayed, When entering new title and blurring, Then title should be updated', async () => {
@@ -71,30 +94,39 @@ test.describe('Note Rename', () => {
     await noteRenamePage.enterTitle(newTitle);
     await noteRenamePage.blur();
     await noteRenameUtil.verifyTitleText(newTitle);
+    await expect.poll(savedTitle).toBe(newTitle);
   });
 
   test('Given title input is displayed, When entering text and pressing Escape, Then changes should be cancelled', async () => {
-    const originalTitle = await noteRenamePage.getTitle();
+    const originalTitle = await savedTitle();
+    await expect(noteRenamePage.noteTitle).toHaveText(originalTitle);
     await noteRenamePage.clickTitle();
     await noteRenamePage.clearTitle();
     await noteRenamePage.enterTitle('Temporary Title');
     await noteRenamePage.pressEscape();
-    await noteRenameUtil.verifyTitleText(originalTitle);
+    await expect(noteRenamePage.noteTitle).toHaveText(originalTitle);
     await expect(noteRenamePage.noteTitleInput).not.toBeVisible();
+    expect(await savedTitle()).toBe(originalTitle);
+    expect(renameRequests).not.toContain(testNotebook.noteId);
   });
 
   test('Given title input is displayed, When clearing title and pressing Enter, Then empty title should not be allowed', async () => {
-    const originalTitle = await noteRenamePage.getTitle();
+    const originalTitle = await savedTitle();
+    await expect(noteRenamePage.noteTitle).toHaveText(originalTitle);
     await noteRenamePage.clickTitle();
     await noteRenamePage.clearTitle();
     await noteRenamePage.pressEnter();
-    await noteRenameUtil.verifyTitleText(originalTitle);
+    await expect(noteRenamePage.noteTitle).toHaveText(originalTitle);
+    expect(await savedTitle()).toBe(originalTitle);
+    expect(renameRequests).not.toContain(testNotebook.noteId);
   });
 
   test('Given note title exists, When changing title multiple times, Then each change should persist', async () => {
-    await noteRenameUtil.verifyTitleCanBeChanged(`First Change-${Date.now()}`);
-    await noteRenameUtil.verifyTitleCanBeChanged(`Second Change-${Date.now()}`);
-    await noteRenameUtil.verifyTitleCanBeChanged(`Third Change-${Date.now()}`);
+    for (const step of ['First', 'Second', 'Third']) {
+      const title = `${step} Change-${Date.now()}`;
+      await noteRenameUtil.verifyTitleCanBeChanged(title);
+      await expect.poll(savedTitle).toBe(title);
+    }
   });
 
   test('Given title is in edit mode, When checking input visibility, Then input should be visible and title should be hidden', async () => {
@@ -110,5 +142,6 @@ test.describe('Note Rename', () => {
     await noteRenamePage.enterTitle(title);
     await noteRenamePage.pressEnter();
     await noteRenameUtil.verifyTitleText(title);
+    await expect.poll(savedTitle).toBe(title);
   });
 });

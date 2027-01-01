@@ -11,6 +11,8 @@
  */
 
 import { expect, test } from '@playwright/test';
+import { HomePage } from 'e2e/models/home-page';
+import { NoteCreateModal } from 'e2e/models/note-create-modal';
 import { NotebookActionBarPage } from 'e2e/models/notebook-action-bar-page';
 import { NotebookKeyboardPage } from 'e2e/models/notebook-keyboard-page';
 import {
@@ -33,18 +35,23 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
 
   let keyboardPage: NotebookKeyboardPage;
   let testNotebook: { noteId: string; paragraphId: string };
+  let interpreterLists: string[][];
   let editorSettings: Map<string, { language?: string; editOnDblClick?: boolean }>;
 
   test.beforeEach(async ({ page }) => {
     keyboardPage = new NotebookKeyboardPage(page);
+    interpreterLists = [];
     editorSettings = new Map();
     page.on('websocket', socket => {
       socket.on('framereceived', ({ payload }) => {
-        if (typeof payload === 'string' && payload.includes('"EDITOR_SETTING"')) {
-          const { op, data } = JSON.parse(payload);
-          if (op === 'EDITOR_SETTING') {
-            editorSettings.set(data.paragraphId, data.editor);
-          }
+        if (typeof payload !== 'string' || !/"(EDITOR_SETTING|INTERPRETER_SETTINGS)"/.test(payload)) {
+          return;
+        }
+        const { op, data } = JSON.parse(payload);
+        if (op === 'EDITOR_SETTING') {
+          editorSettings.set(data.paragraphId, data.editor);
+        } else if (op === 'INTERPRETER_SETTINGS') {
+          interpreterLists.push(data.interpreterSettings.map((setting: { name: string }) => setting.name));
         }
       });
     });
@@ -822,7 +829,7 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
   // ===== AUTOCOMPLETION AND NAVIGATION =====
 
   test.describe('Control+Space: Code Autocompletion', () => {
-    test('should trigger autocomplete for Python code', async () => {
+    test('should trigger autocomplete for Python code and dismiss the popup with Escape', async () => {
       // Given: Code editor with partial Python function
       await keyboardPage.tryFocusCodeEditor();
       await keyboardPage.setCodeEditorContent('%python\npr');
@@ -836,49 +843,45 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
       // JUSTIFIED: single-paragraph test notebook; first() is deterministic
       await expect(keyboardPage.codeEditor.first()).toBeVisible();
 
-      const isAutocompleteVisible = await keyboardPage.isAutocompleteVisible();
-      if (isAutocompleteVisible) {
-        // If autocomplete appeared, verify we can interact with it and close it cleanly
-        const autocompletePopup = keyboardPage.page
-          .locator('.monaco-editor .suggest-widget, .autocomplete-popup, [role="listbox"]')
-          // JUSTIFIED: compound selector; first() picks any visible autocomplete popup
-          .first();
-        await expect(autocompletePopup).toBeVisible();
-        await keyboardPage.pressEscape();
-      }
-      // If no autocomplete (e.g., no Python kernel): editor-visible assertion above is the baseline
+      await keyboardPage.pressEscape();
+      await expect(keyboardPage.autocompletePopup).toBeHidden();
     });
 
     test('should complete autocomplete selection when available', async () => {
-      // Given: Code editor with content likely to have autocomplete suggestions
-      await keyboardPage.tryFocusCodeEditor();
-      await keyboardPage.setCodeEditorContent('%python\nimport os\nos.');
-      await keyboardPage.pressKey('End');
-
-      // When: User triggers autocomplete and selects an option
+      // A per-note prefix keeps unrelated completions from a shared interpreter out of the fixture.
+      const prefix = `zeppelin${testNotebook.noteId}`;
+      const code = `%python\n${prefix}Alpha = 1\n${prefix}Beta = 2\n${prefix}Gamma = 3\n`;
+      await keyboardPage.setCodeEditorContent(code + prefix);
       await keyboardPage.pressControlSpace();
-      await expect(keyboardPage.autocompletePopup).toBeVisible({ timeout: 3000 });
+      await expect(keyboardPage.autocompletePopup).toBeVisible({ timeout: 10000 });
+      // With only two rows, moving up and moving down both select the same item.
+      let first = { position: 0, size: 0, label: '' };
+      await expect
+        .poll(async () => {
+          const current = await keyboardPage.readSelectedSuggestion();
+          if (!current?.label || current.position < 1) {
+            return 0;
+          }
+          first = current;
+          return first.size;
+        })
+        .toBeGreaterThanOrEqual(3);
 
-      const isAutocompleteVisible = await keyboardPage.isAutocompleteVisible();
-      if (isAutocompleteVisible) {
-        // Navigate and select first suggestion
-        await keyboardPage.pressArrowDown();
-        await keyboardPage.pressKey('Enter');
-
-        // Then: Content should be modified with autocomplete suggestion
-        const finalContent = await keyboardPage.getCodeEditorContent();
-        expect(finalContent.length).toBeGreaterThan('os.'.length);
-        expect(finalContent).toContain('os.');
-      } else {
-        // If autocomplete not available, verify typing still works
-        await keyboardPage.pressKey('p');
-        await keyboardPage.pressKey('a');
-        await keyboardPage.pressKey('t');
-        await keyboardPage.pressKey('h');
-
-        const finalContent = await keyboardPage.getCodeEditorContent();
-        expect(finalContent).toContain('os.path');
-      }
+      await keyboardPage.pressArrowDown();
+      const nextPosition = (first.position % first.size) + 1;
+      let next = '';
+      await expect
+        .poll(async () => {
+          const current = await keyboardPage.readSelectedSuggestion();
+          if (!current?.label || current.label === first.label || current.label === prefix) {
+            return null;
+          }
+          next = current.label;
+          return current.position;
+        })
+        .toBe(nextPosition);
+      await keyboardPage.pressKey('Enter');
+      await expect.poll(() => keyboardPage.getCodeEditorContent()).toBe(code + next);
     });
   });
 
@@ -890,26 +893,16 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
       await keyboardPage.pressKey('End');
       await keyboardPage.pressKey('Enter');
 
+      await expect.poll(() => keyboardPage.getCodeEditorContent()).toMatch(/\n[ \t]*$/);
       const contentBeforeTab = await keyboardPage.getCodeEditorContent();
-
-      // When: User presses Tab for indentation
       await keyboardPage.pressTab();
 
-      // Then: Content should be longer (indentation added); poll until CodeMirror processes the Tab asynchronously
-      let contentAfterTab = '';
-      await expect(async () => {
-        contentAfterTab = await keyboardPage.getCodeEditorContent();
-        expect(contentAfterTab.length).toBeGreaterThan(contentBeforeTab.length);
-      }).toPass({ timeout: 5000 });
-
-      // And: The difference should be the addition of indentation characters
-      const addedContent = contentAfterTab.substring(contentBeforeTab.length);
-
-      // Check that indentation was added and is either tabs (1-2 chars) or spaces (2-8 chars)
-      expect(addedContent.length).toBeLessThanOrEqual(8); // Reasonable indentation limit
-
-      // Should be only whitespace characters
-      expect(addedContent).toMatch(/^\s+$/);
+      await expect
+        .poll(async () => {
+          const content = await keyboardPage.getCodeEditorContent();
+          return content.startsWith(contentBeforeTab) ? content.slice(contentBeforeTab.length) : '';
+        })
+        .toMatch(/^[ \t]{1,8}$/);
     });
   });
 
@@ -920,30 +913,27 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
       const testContent = '%python\nfirst line\nsecond line\nthird line';
       await keyboardPage.setCodeEditorContent(testContent);
 
-      // Position cursor at the beginning
-      await keyboardPage.pressKey('Control+Home');
-
-      // When: User navigates with arrow keys
-      await keyboardPage.pressArrowDown(); // Move down one line
-      await keyboardPage.pressArrowRight(); // Move right one character
-
-      // Type a character to verify cursor position
+      // Collapse the selection at its start on both macOS and non-Mac keymaps.
+      await keyboardPage.pressSelectAll();
+      await keyboardPage.pressKey('ArrowLeft');
+      await keyboardPage.pressArrowDown();
+      await keyboardPage.pressArrowRight();
       await keyboardPage.pressKey('X');
 
-      // Then: Character should be inserted at the correct position
-      const finalContent = await keyboardPage.getCodeEditorContent();
-      expect(finalContent).toContain('X');
-      expect(finalContent).not.toBe(testContent); // Content should have changed
+      await expect
+        .poll(() => keyboardPage.getCodeEditorContent())
+        .toBe('%python\nfXirst line\nsecond line\nthird line');
     });
   });
 
   test.describe('Interpreter Selection', () => {
     test('should recognize and highlight interpreter directives', async () => {
-      // Given: Empty code editor
-      await keyboardPage.tryFocusCodeEditor();
+      // Start outside Python mode so the initial setup cannot satisfy the assertion.
+      await keyboardPage.setCodeEditorContent('%md');
+      const model = keyboardPage.getEditorModel(0);
+      await expect(model).toHaveAttribute('data-mode-id', 'markdown');
       await keyboardPage.setCodeEditorContent('');
 
-      // When: User types various interpreter directives
       await keyboardPage.typeInEditor('%python\nprint("Hello")\n');
 
       // Then: Content should contain the interpreter directive
@@ -951,18 +941,12 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
       expect(pythonContent).toContain('%python');
       expect(pythonContent).toContain('print("Hello")');
 
-      // When: User changes to different interpreter
-      await keyboardPage.setCodeEditorContent('%scala\nval x = 1');
+      await expect(model).toHaveAttribute('data-mode-id', 'python');
 
-      // Then: New interpreter directive should be recognized
-      const scalaContent = await keyboardPage.getCodeEditorContent();
-      expect(scalaContent).toContain('%scala');
-
-      // Monaco editor removes line breaks, check individual parts
-      expect(scalaContent).toContain('val');
-      expect(scalaContent).toContain('x');
-      expect(scalaContent).toContain('=');
-      expect(scalaContent).toContain('1');
+      // Preserve the literal directive even on installations without Spark.
+      const scalaContent = '%scala\nval x = 1';
+      await keyboardPage.setCodeEditorContent(scalaContent);
+      await expect.poll(() => keyboardPage.getCodeEditorContent()).toBe(scalaContent);
 
       // When: User types markdown directive
       await keyboardPage.setCodeEditorContent('%md\n# Header\nMarkdown content');
@@ -974,22 +958,34 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
       // Monaco editor removes line breaks, check individual parts
       expect(markdownContent).toContain('#');
       expect(markdownContent).toContain('Header');
+      await expect(model).toHaveAttribute('data-mode-id', 'markdown');
+    });
+
+    test('should use Scala mode for the Spark interpreter', async ({ page }) => {
+      // The note picker requests only the interpreters available to the current user.
+      await page.goto('/#/');
+      await waitForZeppelinReady(page);
+      const nextList = interpreterLists.length;
+      await new HomePage(page).clickCreateNewNote();
+      await expect.poll(() => interpreterLists[nextList], { timeout: 15000 }).toBeDefined();
+      await new NoteCreateModal(page).close();
+      test.skip(!interpreterLists[nextList].includes('spark'), 'Spark is not available to the current user');
+      await keyboardPage.navigateToNotebook(testNotebook.noteId);
+
+      const code = '%spark\nval x = 1';
+      await keyboardPage.setCodeEditorContent(code);
+      await expect.poll(() => keyboardPage.getCodeEditorContent()).toBe(code);
+      await expect(keyboardPage.getEditorModel(0)).toHaveAttribute('data-mode-id', 'scala');
     });
   });
 
   test.describe('Comprehensive Shortcuts Integration', () => {
     test('should maintain shortcut functionality after errors', async () => {
-      // Given: An error has occurred
+      // Trigger an interpreter lookup error without depending on a Python kernel.
       await keyboardPage.tryFocusCodeEditor();
-      await keyboardPage.setCodeEditorContent('invalid python syntax here');
+      await keyboardPage.setCodeEditorContent('%nonexistent_interpreter_for_shortcut_test\n1');
       await keyboardPage.pressRunParagraph();
-      // Real interpreter run: a cold interpreter under CI load can stay RUNNING past the 30s default.
-      await keyboardPage.waitForParagraphExecution(0, 60000);
-
-      // Verify error result exists (invalid syntax produces a final ERROR or FINISHED with error output)
-      // JUSTIFIED: single-paragraph test notebook; first() is deterministic
-      const statusElError = keyboardPage.paragraphContainer.first().locator('.status');
-      await expect(statusElError).toHaveText(/FINISHED|ERROR/, { timeout: 60000 });
+      await expect(keyboardPage.getParagraphStatus(0)).toHaveText('ERROR', { timeout: 60000 });
 
       // When: User continues with shortcuts (insert new paragraph)
       const initialCount = await keyboardPage.getParagraphCount();
@@ -1004,6 +1000,9 @@ test.describe.serial('Comprehensive Keyboard Shortcuts (ShortcutsMap)', () => {
 
       // Allow extra time; a cold interpreter under CI load can stay RUNNING past the 30s default.
       await keyboardPage.waitForParagraphExecution(newParagraphIndex, 60000);
+      await expect(keyboardPage.getParagraphStatus(newParagraphIndex)).toHaveText('FINISHED');
+      const recovered = keyboardPage.getParagraphByIndex(newParagraphIndex);
+      await expect(recovered.getByRole('heading', { name: 'Recovery Test', exact: true })).toBeVisible();
     });
 
     test('should gracefully handle shortcuts when no paragraph is focused', async () => {

@@ -15,6 +15,10 @@ import { BasePage } from './base-page';
 
 export class NotebookActionBarPage extends BasePage {
   readonly titleEditor: Locator;
+  readonly titleTooltip: Locator;
+  readonly codeEditors: Locator;
+  readonly paragraphs: Locator;
+  readonly results: Locator;
   readonly runAllButton: Locator;
   readonly cancelAllButton: Locator;
   readonly showHideCodeButton: Locator;
@@ -41,6 +45,10 @@ export class NotebookActionBarPage extends BasePage {
   constructor(page: Page) {
     super(page);
     this.titleEditor = page.locator('zeppelin-elastic-input');
+    this.titleTooltip = page.locator('.ant-tooltip-inner:visible');
+    this.codeEditors = page.locator('zeppelin-notebook-paragraph-code-editor .monaco-editor');
+    this.paragraphs = page.locator('zeppelin-notebook-paragraph');
+    this.results = page.getByTestId('paragraph-result');
     this.runAllButton = page.locator('button[nzTooltipTitle="Run all paragraphs"]');
     this.cancelAllButton = page.locator('button[nzTooltipTitle="Cancel all paragraphs"]');
     this.showHideCodeButton = page.locator('button[nzTooltipTitle="Show/hide the code"]');
@@ -87,17 +95,5 @@ export class NotebookActionBarPage extends BasePage {
 
   async openSchedulerDropdown(): Promise<void> {
     await this.schedulerButton.click();
-  }
-
-  async isCodeVisible(): Promise<boolean> {
-    const icon = this.showHideCodeButton.locator('i[nz-icon] svg');
-    const iconType = await icon.getAttribute('data-icon');
-    return iconType === 'fullscreen-exit';
-  }
-
-  async isOutputVisible(): Promise<boolean> {
-    const icon = this.showHideOutputButton.locator('i[nz-icon] svg');
-    const iconType = await icon.getAttribute('data-icon');
-    return iconType === 'read';
   }
 }
