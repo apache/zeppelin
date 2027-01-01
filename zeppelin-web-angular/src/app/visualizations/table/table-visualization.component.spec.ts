@@ -38,6 +38,21 @@ const createComponent = () => {
 };
 
 describe('TableVisualizationComponent page range', () => {
+  it('preserves the original cell for numeric extrema and clears it for empty results', () => {
+    const { component, visualization } = createComponent();
+    const option = component.getColOptionOrThrow('id');
+    option.type = 'number';
+    option.aggregation = 'max';
+    component.aggregate();
+    expect(option.aggregationValue).toBe('25');
+    visualization.transformed.rows = [];
+    component.aggregate();
+    expect(option.aggregationValue).toBeNull();
+    option.aggregation = 'min';
+    component.aggregate();
+    expect(option.aggregationValue).toBeNull();
+  });
+
   it('moves to the last available page when a rerun shrinks the result', () => {
     const { component, visualization } = createComponent();
     component.pageIndex = 3;
@@ -47,6 +62,22 @@ describe('TableVisualizationComponent page range', () => {
 
     expect(component.pageIndex).toBe(2);
     expect(component.rows).toEqual(visualization.transformed.rows);
+  });
+
+  it('clears the average on an empty rerun and recomputes it when data returns', () => {
+    const { component, visualization } = createComponent();
+    const option = component.getColOptionOrThrow('id');
+    option.aggregation = 'avg';
+    component.aggregate();
+    expect(option.aggregationValue).toBe(13);
+
+    visualization.transformed.rows = [];
+    component.aggregate();
+    expect(option.aggregationValue).toBeNull();
+
+    visualization.transformed.rows = [{ id: '0' }];
+    component.aggregate();
+    expect(option.aggregationValue).toBe(0);
   });
 
   it('resets an empty rerun to page one and keeps it there when data returns', () => {
