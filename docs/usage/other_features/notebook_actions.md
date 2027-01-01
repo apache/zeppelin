@@ -26,6 +26,8 @@ limitations under the License.
 Apache Zeppelin allows you to compare revisions of notebook.
 To see which paragraphs have been changed, removed or added.
 This action becomes available if your notebook has more than one revision.
+If you switch revisions or open another notebook while a revision is loading,
+Zeppelin ignores the earlier response and keeps your latest selection.
 
 <center><img src="{{BASE_PATH}}/assets/themes/zeppelin/img/docs-img/revisions-comparator-button.png" height="90%" width="90%"></center>
 

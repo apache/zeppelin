@@ -138,6 +138,36 @@ describe('NotebookComponent', () => {
     expect(component.interpreterBindings).toBe(originalBindings);
   });
 
+  it('ignores a late revision after navigation to a different notebook', () => {
+    const { component, routeParams } = createComponent();
+    routeParams.revisionId = 'r1';
+    const current = { id: 'note-b', config: {}, paragraphs: [] } as NonNullable<typeof component.note>;
+    component.note = current;
+    component.getNoteRevision({ noteId: 'note-a', revisionId: 'r1', note: { ...current, id: 'note-a' } });
+    expect(component.note).toBe(current);
+  });
+
+  it('keeps the selected revision when an earlier revision of the same notebook arrives late', () => {
+    const { component, routeParams } = createComponent();
+    routeParams.revisionId = 'r2';
+    const current = { id: 'note-b', name: 'Current', config: {}, paragraphs: [] } as NonNullable<typeof component.note>;
+    const earlier = { ...current, name: 'Earlier' };
+
+    component.getNoteRevision({ noteId: current.id, revisionId: 'r2', note: current });
+    component.getNoteRevision({ noteId: current.id, revisionId: 'r1', note: earlier });
+
+    expect(component.note).toBe(current);
+  });
+
+  it('ignores a missing revision reply after switching revisions within a notebook', () => {
+    const { component, routeParams, router } = createComponent();
+    routeParams.revisionId = 'r2';
+
+    component.getNoteRevision({ noteId: 'note-b', revisionId: 'r1' });
+
+    expect(router.navigate).not.toHaveBeenCalled();
+  });
+
   it('ignores stale revision history replies', () => {
     const { component } = createComponent();
 
@@ -279,7 +309,8 @@ describe('NotebookComponent', () => {
   });
 
   it('cleans up removed paragraph state when a revision replaces the notebook snapshot', () => {
-    const { component, ngZService } = createComponent();
+    const { component, ngZService, routeParams } = createComponent();
+    routeParams.revisionId = 'r1';
     component.note = {
       id: 'note-b',
       config: {},
@@ -326,7 +357,8 @@ describe('NotebookComponent', () => {
   });
 
   it('keeps a revision and its forms intact until returning to the live note', () => {
-    const { component } = createComponent();
+    const { component, routeParams } = createComponent();
+    routeParams.revisionId = 'r1';
     const snapshot = {
       id: 'note-b',
       name: 'Notebook',
@@ -346,6 +378,7 @@ describe('NotebookComponent', () => {
     expect(component.note?.noteParams).toEqual({ city: 'London' });
 
     component.revisionView = false;
+    delete routeParams.revisionId;
     component.getNote({ op: OP.NOTE, data: { note: live } });
     component.saveNoteForms({ formsData });
     expect(component.note).toBe(live);
@@ -353,7 +386,8 @@ describe('NotebookComponent', () => {
   });
 
   it('preserves bindings while viewing a revision and reconciles them only on a live read', () => {
-    const { component, ngZService } = createComponent();
+    const { component, ngZService, routeParams } = createComponent();
+    routeParams.revisionId = 'r1';
     const note = {
       id: 'note-b',
       name: 'Notebook',
@@ -378,6 +412,7 @@ describe('NotebookComponent', () => {
     expect(recreatedOutput.controlValue).toBe('before-revision');
     expect(recreatedOutput.localValue).toBe('client-local');
 
+    delete routeParams.revisionId;
     component.getNote({ op: OP.NOTE, msgId: 'return-to-live', data: { note } });
 
     expect(recreatedOutput.controlValue).toBeUndefined();
