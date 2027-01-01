@@ -283,16 +283,18 @@ describe('terminal authorization relay', () => {
     vi.spyOn(result, 'renderDefaultDisplay').mockImplementation(() => {});
     result.ngAfterViewInit();
     try {
-      window.dispatchEvent(new MessageEvent('message', {
-        data: {
-          type: 'ZEPPELIN_TERMINAL_AUTH_REQUEST',
-          noteId: 'note',
-          paragraphId: 'paragraph',
-          challenge
-        },
-        origin,
-        source: frame
-      }));
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: 'ZEPPELIN_TERMINAL_AUTH_REQUEST',
+            noteId: 'note',
+            paragraphId: 'paragraph',
+            challenge
+          },
+          origin,
+          source: frame
+        })
+      );
       expect(createTerminalAuthorizationProof).toHaveBeenCalledWith('note', 'paragraph', challenge);
 
       deniedProof$.error(new Error('Forbidden'));
