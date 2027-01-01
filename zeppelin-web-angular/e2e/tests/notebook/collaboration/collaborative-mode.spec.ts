@@ -12,6 +12,8 @@
 
 import { expect, Page, test } from '@playwright/test';
 import { CollaborationPage } from 'e2e/models/collaboration-page';
+import { NotebookKeyboardPage } from 'e2e/models/notebook-keyboard-page';
+import { installCommitParagraphProbe } from 'e2e/models/notebook-save-timing.util';
 import {
   addPageAnnotationBeforeEach,
   createTestNotebook,
@@ -64,6 +66,57 @@ test.describe('Collaborative mode', () => {
     } finally {
       await collaboratorContext.close();
     }
+  });
+
+  test('keeps typing in the active paragraph after a REST insert', async ({ page }) => {
+    const workspace = new CollaborationPage(page);
+    const keyboard = new NotebookKeyboardPage(page);
+    const commits = await installCommitParagraphProbe(page);
+    await prepareWorkspace(page);
+    const { noteId } = await createTestNotebook(page);
+    const append = async (text: string) => {
+      const response = await page.request.post(`/api/notebook/${noteId}/paragraph`, { data: { text } });
+      await expect(response).toBeOK();
+      return (await response.json()).body as string;
+    };
+
+    const saved = '%sh echo second';
+    const draft = `${saved} draft`;
+    const secondId = await append(saved);
+    const editor = page.getByTestId(secondId).getByRole('textbox', { name: 'Editor content', exact: true });
+    await test.step('Given a selection in an unsaved draft in the second paragraph', async () => {
+      await workspace.openNotebook(noteId);
+      await keyboard.waitForEditorRendered(1);
+      await keyboard.tryFocusCodeEditor(1);
+      await expect(editor).toBeFocused();
+      await page.keyboard.press('End');
+      await page.keyboard.insertText(' draft');
+      await expect.poll(() => keyboard.getCodeEditorContentByIndex(1)).toBe(draft);
+      await page.keyboard.press('Shift+ArrowLeft');
+      await page.keyboard.press('Shift+ArrowLeft');
+    });
+
+    await test.step('When a REST client adds another paragraph', async () => {
+      const addedId = await append('%sh echo added');
+      await expect(page.getByTestId(addedId)).toContainText('added');
+    });
+
+    await test.step('Then the draft and focus survive without a save', async () => {
+      await expect(editor).toBeFocused();
+      await expect.poll(() => keyboard.getCodeEditorContentByIndex(1)).toBe(draft);
+      expect(await keyboard.getParagraphTextByIndex(1)).toBe(saved);
+      expect(commits.commitCount()).toBe(0);
+    });
+
+    await test.step('Then typing replaces the selection and the first save includes that change', async () => {
+      await page.keyboard.insertText('Q');
+      const edited = `${saved} draQ`;
+      await expect.poll(() => keyboard.getCodeEditorContentByIndex(1)).toBe(edited);
+      await page.keyboard.press('Escape');
+      const [commit] = await commits.waitForCommitCount(1);
+      expect(commit.data.id).toBe(secondId);
+      expect(commit.data.paragraph).toBe(edited);
+    });
   });
 
   test('toggles between personal and collaboration mode from the action bar', async ({ page }) => {
