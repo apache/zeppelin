@@ -19,6 +19,7 @@ import type {
   NotebookReadFailure,
   NotebookReadNote,
   NotebookReadParagraph,
+  NotebookReadParagraphDisplay,
   NotebookReadSnapshot,
   NotebookReadStatus,
   NotebookReadTarget,
@@ -125,7 +126,20 @@ const emptyAcl = (status: NotebookAclStatus): NotebookReadAcl =>
 const unknownAcl = emptyAcl('unknown');
 const loadingAcl = emptyAcl('loading');
 
-const buildParagraph = (input: NotebookParagraphInput): NotebookReadParagraph => {
+/** The title an editable notebook shows for a paragraph whose title is shown but empty. */
+const UNTITLED_PARAGRAPH = 'Untitled';
+
+// Follows the editable notebook's paragraph template outside edit mode: the title shows only when
+// `config.title` is set, the editor only while `config.editorHide` is not and the note is not in
+// report look, and the results only while `config.tableHide` is not. Each flag is read as the
+// template reads it, by truthiness.
+const buildDisplay = (input: NotebookParagraphInput, report: boolean): NotebookReadParagraphDisplay => ({
+  title: input.config?.title ? input.title || UNTITLED_PARAGRAPH : null,
+  text: !input.config?.editorHide && !report,
+  results: !input.config?.tableHide
+});
+
+const buildParagraph = (input: NotebookParagraphInput, report: boolean): NotebookReadParagraph => {
   const chartConfigs: { [resultIndex: string]: unknown } = {};
   const configResults = input.config?.results ?? {};
   for (const resultIndex of Object.keys(configResults)) {
@@ -138,6 +152,7 @@ const buildParagraph = (input: NotebookParagraphInput): NotebookReadParagraph =>
     id: input.id,
     title: input.title ?? null,
     text: input.text ?? '',
+    display: buildDisplay(input, report),
     status: input.status,
     resultCode: input.results?.code ?? null,
     resultMessages: (input.results?.msg ?? []).map(message => ({ type: message.type, data: message.data })),
@@ -146,13 +161,14 @@ const buildParagraph = (input: NotebookParagraphInput): NotebookReadParagraph =>
 };
 
 const buildNote = (input: NotebookNoteInput, previous: NotebookReadNote | null): NotebookReadNote => {
+  const report = input.config?.looknfeel === 'report';
   const paragraphsById: { [paragraphId: string]: NotebookReadParagraph } = {};
   for (const paragraphInput of input.paragraphs) {
     const previousParagraph =
       previous && Object.prototype.hasOwnProperty.call(previous.paragraphsById, paragraphInput.id)
         ? previous.paragraphsById[paragraphInput.id]
         : undefined;
-    setOwn(paragraphsById, paragraphInput.id, reuse(previousParagraph, buildParagraph(paragraphInput)));
+    setOwn(paragraphsById, paragraphInput.id, reuse(previousParagraph, buildParagraph(paragraphInput, report)));
   }
   const next: NotebookReadNote = Object.freeze({
     id: input.id,

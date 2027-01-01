@@ -99,6 +99,7 @@ describe('notebook read store', () => {
       status: 'FINISHED',
       resultCode: 'SUCCESS',
       resultMessages: [{ type: 'TEXT', data: 'p1 output' }],
+      display: { title: null, text: true, results: true },
       chartConfigs: { '0': { mode: 'table', height: 300 } }
     });
   });
@@ -110,6 +111,71 @@ describe('notebook read store', () => {
     expect(request.fail(reason)).toBe(true);
 
     expect(store.getSnapshot()).toMatchObject({ noteId: 'note-a', status: reason, note: null });
+  });
+
+  it.each([
+    ['no saved settings', undefined, { title: null, text: true, results: true }],
+    ['the title shown', { title: true }, { title: 'p1 title', text: true, results: true }],
+    ['the title hidden', { title: false }, { title: null, text: true, results: true }],
+    ['the editor hidden', { editorHide: true }, { title: null, text: false, results: true }],
+    ['the results hidden', { tableHide: true }, { title: null, text: true, results: false }],
+    [
+      'everything hidden but the title',
+      { title: true, editorHide: true, tableHide: true },
+      { title: 'p1 title', text: false, results: false }
+    ]
+  ] as const)('shows what the editable notebook shows for a paragraph saved with %s', (_, config, display) => {
+    const store = createNotebookReadStore();
+    store.activate({ kind: 'note', noteId: 'note-a' }).acceptNote(note('note-a', [paragraph('p1', { config })]));
+
+    expect(store.getSnapshot().note?.paragraphsById.p1).toMatchObject({
+      display,
+      title: 'p1 title',
+      text: '%md p1',
+      resultMessages: [{ type: 'TEXT', data: 'p1 output' }]
+    });
+  });
+
+  it.each([undefined, ''])('shows a title saved as shown but with %j text as Untitled', title => {
+    const store = createNotebookReadStore();
+    store
+      .activate({ kind: 'note', noteId: 'note-a' })
+      .acceptNote(note('note-a', [paragraph('p1', { title, config: { title: true } })]));
+
+    expect(store.getSnapshot().note?.paragraphsById.p1.display.title).toBe('Untitled');
+  });
+
+  it('shows no paragraph text in a note saved in report look, as the editable notebook hides every editor', () => {
+    const store = createNotebookReadStore();
+    store.activate({ kind: 'note', noteId: 'note-a' }).acceptNote({
+      ...note('note-a', [
+        paragraph('p1', { config: { title: true } }),
+        paragraph('p2', { config: { editorHide: true, tableHide: true } })
+      ]),
+      config: { looknfeel: 'report' }
+    });
+
+    const loaded = store.getSnapshot().note;
+    expect(loaded?.paragraphsById.p1.display).toEqual({ title: 'p1 title', text: false, results: true });
+    expect(loaded?.paragraphsById.p2.display).toEqual({ title: null, text: false, results: false });
+  });
+
+  it('hides the paragraph text when a reloaded note switches to report look', () => {
+    const store = createNotebookReadStore();
+    const request = store.activate({ kind: 'note', noteId: 'note-a' });
+    request.acceptNote(note('note-a'));
+    const before = store.getSnapshot().note!;
+
+    request.acceptNote({ ...note('note-a'), config: { looknfeel: 'report' } });
+
+    const after = store.getSnapshot().note!;
+    expect(after).not.toBe(before);
+    expect(after.paragraphsById.p1).not.toBe(before.paragraphsById.p1);
+    expect(after.paragraphsById.p1.display.text).toBe(false);
+    expect(after.paragraphsById.p1.text).toBe('%md p1');
+
+    request.acceptNote(note('note-a'));
+    expect(store.getSnapshot().note?.paragraphsById.p1.display.text).toBe(true);
   });
 
   it('ends a request at its first failure', () => {
