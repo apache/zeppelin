@@ -116,7 +116,7 @@ public class RemoteInterpreterEventServerTest {
 
   @Test
   void processUnregisterUsesTheProcessInitiatedClosePath() throws Exception {
-    ZeppelinConfiguration zConf = mock(ZeppelinConfiguration.class);
+    ZeppelinConfiguration zConf = outputConfiguration();
     InterpreterSettingManager manager = mock(InterpreterSettingManager.class);
     ManagedInterpreterGroup group = mock(ManagedInterpreterGroup.class);
     when(manager.getInterpreterGroupById("group-id")).thenReturn(group);
