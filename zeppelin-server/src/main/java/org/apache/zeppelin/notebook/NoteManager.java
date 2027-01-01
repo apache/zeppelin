@@ -23,13 +23,13 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.locks.Lock;
-import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
@@ -79,8 +79,54 @@ public class NoteManager {
   private final Map<String, WeakReference<Note>> liveNotes = new HashMap<>();
   /** Advances whenever topology, content, or the current Java incarnation changes. */
   private long lifecycleVersion;
-  /** Keeps reload publication from invalidating a callback that has already been admitted. */
-  private final ReentrantReadWriteLock lifecycleGuard = new ReentrantReadWriteLock(true);
+  /** New-note identities held from ACL admission through publication or exact rollback. */
+  private final Map<Note, NewNoteAdmission> newNoteAdmissionsByNote = new IdentityHashMap<>();
+  private final Map<String, NewNoteAdmission> newNoteAdmissionsById = new HashMap<>();
+  private final Map<String, NewNoteAdmission> newNoteAdmissionsByPath = new HashMap<>();
+  /** Number of callbacks admitted against the current lifecycle. Guarded by this manager. */
+  private int activeCallbacks;
+  /** Detects a reload attempted recursively from an admitted callback. */
+  private final ThreadLocal<Integer> callbackDepth = ThreadLocal.withInitial(() -> 0);
+  /** Monotonic process-local note-incarnation source. Guarded by this manager. */
+  private long nextNoteIncarnation = 1L;
+  /** Test hooks for deterministic lifecycle interleavings. */
+  private volatile Runnable beforeCallbackAdmission;
+  private volatile Runnable beforeCandidateValidation;
+
+  /** Exact, short-lived authority to create one previously absent note identity. */
+  static final class NewNoteAdmission implements AutoCloseable {
+    private final NoteManager manager;
+    private final Note note;
+    private final String noteId;
+    private final String notePath;
+    private final Thread owner;
+    private boolean closed;
+
+    private NewNoteAdmission(NoteManager manager, Note note) {
+      this.manager = manager;
+      this.note = note;
+      this.noteId = note.getId();
+      this.notePath = note.getPath();
+      this.owner = Thread.currentThread();
+    }
+
+    private boolean matches(Note candidate) {
+      return note == candidate
+          && StringUtils.equals(noteId, candidate.getId())
+          && StringUtils.equals(notePath, candidate.getPath());
+    }
+
+    @Override
+    public void close() {
+      synchronized (this) {
+        if (closed) {
+          return;
+        }
+        closed = true;
+      }
+      manager.releaseNewNoteAdmission(this);
+    }
+  }
 
   @Inject
   public NoteManager(NotebookRepo notebookRepo, ZeppelinConfiguration zConf) throws IOException {
@@ -126,7 +172,7 @@ public class NoteManager {
    * @throws IOException
    */
   public void reloadNotes() throws IOException {
-    if (lifecycleGuard.getReadHoldCount() > 0) {
+    if (callbackDepth.get() > 0) {
       throw new IOException("Cannot reload notes from an active note callback");
     }
     for (int attempt = 0; attempt < MAX_LIFECYCLE_RETRIES; attempt++) {
@@ -135,47 +181,72 @@ public class NoteManager {
         expectedVersion = lifecycleVersion;
       }
       NoteTree reloadedTree = buildNoteTree();
-      Lock lifecycleWriteLock = acquireLifecycleWriteLock("reload notes");
-      try {
-        synchronized (this) {
-          if (lifecycleVersion != expectedVersion) {
-            continue;
-          }
-          for (Iterator<Map.Entry<String, WeakReference<Note>>> iterator =
-              liveNotes.entrySet().iterator(); iterator.hasNext();) {
-            Map.Entry<String, WeakReference<Note>> entry = iterator.next();
-            Note liveNote = entry.getValue().get();
-            if (liveNote != null) {
-              liveNote.setRemoved(true);
-              noteCache.removeNote(entry.getKey(), liveNote);
-            }
-            iterator.remove();
-          }
-          noteTree = reloadedTree;
-          lifecycleVersion++;
-          return;
+      synchronized (this) {
+        awaitLifecyclePublication("reload notes");
+        if (lifecycleVersion != expectedVersion) {
+          continue;
         }
-      } finally {
-        lifecycleWriteLock.unlock();
+        for (Iterator<Map.Entry<String, WeakReference<Note>>> iterator =
+            liveNotes.entrySet().iterator(); iterator.hasNext();) {
+          Map.Entry<String, WeakReference<Note>> entry = iterator.next();
+          Note liveNote = entry.getValue().get();
+          if (liveNote != null) {
+            retireLiveNoteObject(entry.getKey(), liveNote);
+          }
+          iterator.remove();
+        }
+        noteTree = reloadedTree;
+        lifecycleVersion++;
+        return;
       }
     }
     throw new IOException("Notebook lifecycle changed repeatedly while metadata was reloaded");
   }
 
-  private Lock acquireLifecycleWriteLock(String operation) throws IOException {
-    Lock lifecycleWriteLock = lifecycleGuard.writeLock();
-    boolean guardAcquired;
-    try {
-      guardAcquired = lifecycleWriteLock.tryLock(
-          RELOAD_GUARD_TIMEOUT_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new IOException("Interrupted while waiting to " + operation, e);
+  /** Waits under the manager monitor so callback admission and publication have one boundary. */
+  private void awaitLifecyclePublication(String operation) throws IOException {
+    long deadline = System.nanoTime()
+        + TimeUnit.MILLISECONDS.toNanos(RELOAD_GUARD_TIMEOUT_MILLIS);
+    while (activeCallbacks > 0 || hasNewNoteAdmissionOwnedByAnotherThread()) {
+      long remaining = deadline - System.nanoTime();
+      if (remaining <= 0) {
+        throw new IOException("Timed out waiting for note lifecycle activity to " + operation);
+      }
+      try {
+        TimeUnit.NANOSECONDS.timedWait(this, remaining);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IOException("Interrupted while waiting to " + operation, e);
+      }
     }
-    if (!guardAcquired) {
-      throw new IOException("Timed out waiting for active note callbacks to " + operation);
+  }
+
+  private boolean hasNewNoteAdmissionOwnedByAnotherThread() {
+    Thread current = Thread.currentThread();
+    for (NewNoteAdmission admission : newNoteAdmissionsById.values()) {
+      if (admission.owner != current) {
+        return true;
+      }
     }
-    return lifecycleWriteLock;
+    return false;
+  }
+
+  private void enterCallback() {
+    activeCallbacks++;
+    callbackDepth.set(callbackDepth.get() + 1);
+  }
+
+  private void exitCallback() {
+    synchronized (this) {
+      int depth = callbackDepth.get() - 1;
+      if (depth == 0) {
+        callbackDepth.remove();
+      } else {
+        callbackDepth.set(depth);
+      }
+      activeCallbacks--;
+      notifyAll();
+    }
   }
 
   private Note getLiveNote(String noteId) {
@@ -190,22 +261,48 @@ public class NoteManager {
     return note;
   }
 
-  private void registerLiveNote(Note note) {
+  private void registerLiveNote(Note note) throws IOException {
     Note previous = getLiveNote(note.getId());
-    if (previous != null && previous != note) {
-      previous.setRemoved(true);
-      noteCache.removeNote(note.getId(), previous);
+    if (previous == note) {
+      long incarnation = note.getNoteManagerIncarnation();
+      if (!note.isRegisteredWith(this, incarnation)) {
+        throw new StaleNoteException("Current note lost its manager incarnation");
+      }
+      note.setRemoved(false);
+      return;
     }
+    if (note.wasManaged()) {
+      note.setRemoved(true);
+      throw new StaleNoteException("A retired note incarnation cannot be registered again");
+    }
+    if (previous != null && previous != note) {
+      retireLiveNoteObject(note.getId(), previous);
+    }
+    long incarnation = nextNoteIncarnation();
+    note.registerNoteManager(this, incarnation);
     note.setRemoved(false);
     liveNotes.put(note.getId(), new WeakReference<>(note));
+  }
+
+  private long nextNoteIncarnation() throws IOException {
+    if (nextNoteIncarnation <= 0 || nextNoteIncarnation == Long.MAX_VALUE) {
+      throw new IOException("Note incarnation sequence exhausted");
+    }
+    return nextNoteIncarnation++;
+  }
+
+  private void retireLiveNoteObject(String noteId, Note note) {
+    long incarnation = note.getNoteManagerIncarnation();
+    note.clearNoteManager(this, incarnation);
+    note.setRemoved(true);
+    noteCache.removeNote(noteId, note);
   }
 
   private void retireLiveNote(String noteId) {
     WeakReference<Note> reference = liveNotes.remove(noteId);
     Note note = reference == null ? null : reference.get();
     if (note != null) {
-      note.setRemoved(true);
-      noteCache.removeNote(noteId, note);
+      retireLiveNoteObject(noteId, note);
     } else {
       noteCache.removeNote(noteId);
     }
@@ -292,6 +389,34 @@ public class NoteManager {
     saveNote(note, subject, true);
   }
 
+  /** Applies one NOTE_UPDATE mutation and rolls fields back on a proven no-effect failure. */
+  void updateExistingNote(
+      Note note, String name, Map<String, Object> config, AuthenticationInfo subject)
+      throws IOException {
+    synchronized (this) {
+      String previousPath = note.getPath();
+      String previousName = note.getName();
+      String previousPendingSource = note.getPendingPathSource();
+      Map<String, Object> previousConfig = new HashMap<>(note.getConfig());
+      note.setNameInternal(name, true);
+      note.setConfig(new HashMap<>(config));
+      try {
+        saveNote(note, subject, true);
+      } catch (IOException | RuntimeException e) {
+        boolean topologyUnchanged =
+            StringUtils.equals(previousPath, this.noteTree.notesInfo.get(note.getId()));
+        boolean provedNoEffect = e instanceof NotePathAlreadyExistsNotAppliedException
+            || e instanceof NotebookRepoOperationNotAppliedException;
+        if (topologyUnchanged && provedNoEffect) {
+          note.restoreUpdateState(
+              previousPath, previousName, previousPendingSource, previousConfig);
+          lifecycleVersion++;
+        }
+        throw e;
+      }
+    }
+  }
+
   /**
    * Persists a detached revision only while its id and path still identify the published note.
    *
@@ -320,9 +445,11 @@ public class NoteManager {
   private void saveNote(Note note, AuthenticationInfo subject, boolean requireRegistration)
       throws IOException {
     synchronized (this) {
+      rejectConflictingNewNoteAdmission(note);
       Note current = getLiveNote(note.getId());
       if (note.isRemoved() || (requireRegistration
-          && current != note)) {
+          && (current != note
+              || !note.isRegisteredWith(this, note.getNoteManagerIncarnation())))) {
         note.setRemoved(true);
         LOGGER.warn("Try to save note: {} when it is removed or no longer registered",
             note.getId());
@@ -331,6 +458,22 @@ public class NoteManager {
               "Note " + note.getId() + " is removed or no longer registered");
         }
         return;
+      }
+      if (!requireRegistration && current != note && note.wasManaged()) {
+        note.setRemoved(true);
+        throw new StaleNoteException("A retired note incarnation cannot be saved");
+      }
+
+      String committedPath = this.noteTree.notesInfo.get(note.getId());
+      boolean pendingPathChange = note.hasPendingPathChangeFrom(committedPath);
+      if (requireRegistration && !StringUtils.equals(committedPath, note.getPath())
+          && !pendingPathChange) {
+        note.setRemoved(true);
+        throw new StaleNoteException(
+            "Note " + note.getId() + " no longer identifies its committed path");
+      }
+      if (pendingPathChange) {
+        commitPendingPathChange(note, committedPath, subject);
       }
 
       // Persist before publishing a new path or Java incarnation. If the repository reports a
@@ -346,14 +489,49 @@ public class NoteManager {
       addOrUpdateNoteNode(this.noteTree, new NoteInfo(note), false);
       noteCache.putNote(note);
       registerLiveNote(note);
+      note.clearPendingPathChange();
       // A force load that started before this save must retry instead of publishing older bytes.
       lifecycleVersion++;
+    }
+  }
+
+  private void commitPendingPathChange(
+      Note note, String committedPath, AuthenticationInfo subject) throws IOException {
+    String destinationPath = note.getPath();
+    if (!isNotePathAvailable(this.noteTree, destinationPath)) {
+      throw new NotePathAlreadyExistsNotAppliedException(
+          "Note '" + destinationPath + "' existed");
+    }
+    try {
+      this.notebookRepo.validateNoteMove(
+          note.getId(), committedPath, destinationPath, subject);
+    } catch (NotebookRepoOperationNotAppliedException e) {
+      throw e;
+    } catch (IOException | RuntimeException e) {
+      throw new NotebookRepoOperationNotAppliedException(
+          "Repository rejected note move before mutation", e);
+    }
+    this.notebookRepo.move(note.getId(), committedPath, destinationPath, subject);
+    publishNoteMove(this.noteTree, note.getId(), committedPath, destinationPath);
+    note.clearPendingPathChange();
+    lifecycleVersion++;
+  }
+
+  boolean setPendingName(Note note, String name) {
+    synchronized (this) {
+      if (note == null || getLiveNote(note.getId()) != note || note.isRemoved()) {
+        return false;
+      }
+      note.setNameInternal(name, true);
+      lifecycleVersion++;
+      return true;
     }
   }
 
   public void addNote(Note note, AuthenticationInfo subject) throws IOException {
     synchronized (this) {
       validateNewNotePath(note, subject);
+      validateNewNotePublication(note);
       addOrUpdateNoteNode(this.noteTree, new NoteInfo(note), true);
       noteCache.putNote(note);
       registerLiveNote(note);
@@ -364,11 +542,7 @@ public class NoteManager {
   /** Saves a new note before publishing it through the in-memory tree and cache. */
   void addAndSaveNote(Note note, AuthenticationInfo subject) throws IOException {
     synchronized (this) {
-      if (this.noteTree.notesInfo.containsKey(note.getId())
-          || !isNotePathAvailable(this.noteTree, note.getPath())) {
-        throw new NotePathAlreadyExistsNotAppliedException(
-            "Note '" + note.getPath() + "' existed");
-      }
+      validateNewNotePublication(note);
       try {
         this.notebookRepo.save(note, subject);
       } catch (IOException | RuntimeException e) {
@@ -379,6 +553,71 @@ public class NoteManager {
       noteCache.putNote(note);
       registerLiveNote(note);
       lifecycleVersion++;
+    }
+  }
+
+  NewNoteAdmission reserveNewNoteAdmission(Note note) throws IOException {
+    synchronized (this) {
+      if (note == null || note.getId() == null || note.getPath() == null
+          || note.wasManaged()
+          || this.noteTree.notesInfo.containsKey(note.getId())
+          || !isNotePathAvailable(this.noteTree, note.getPath())
+          || newNoteAdmissionsById.containsKey(note.getId())
+          || newNoteAdmissionsByPath.containsKey(note.getPath())) {
+        throw new NotePathAlreadyExistsNotAppliedException(
+            "Note '" + (note == null ? null : note.getPath()) + "' existed");
+      }
+      NewNoteAdmission admission = new NewNoteAdmission(this, note);
+      newNoteAdmissionsByNote.put(note, admission);
+      newNoteAdmissionsById.put(admission.noteId, admission);
+      newNoteAdmissionsByPath.put(admission.notePath, admission);
+      lifecycleVersion++;
+      return admission;
+    }
+  }
+
+  private void releaseNewNoteAdmission(NewNoteAdmission admission) {
+    synchronized (this) {
+      newNoteAdmissionsByNote.remove(admission.note, admission);
+      newNoteAdmissionsById.remove(admission.noteId, admission);
+      newNoteAdmissionsByPath.remove(admission.notePath, admission);
+      lifecycleVersion++;
+      notifyAll();
+    }
+  }
+
+  void completeNewNoteAdmission(NewNoteAdmission admission) {
+    admission.close();
+  }
+
+  private void validateNewNotePublication(Note note) throws IOException {
+    NewNoteAdmission byNote = newNoteAdmissionsByNote.get(note);
+    NewNoteAdmission byId = newNoteAdmissionsById.get(note.getId());
+    NewNoteAdmission byPath = newNoteAdmissionsByPath.get(note.getPath());
+    if (byNote != null && (!byNote.matches(note) || byId != byNote || byPath != byNote)) {
+      throw new NotePathAlreadyExistsNotAppliedException(
+          "New-note admission changed before publication");
+    }
+    if (byNote == null && (byId != null || byPath != null)) {
+      throw new NotePathAlreadyExistsNotAppliedException(
+          "Note '" + note.getPath() + "' is reserved for creation");
+    }
+    if (this.noteTree.notesInfo.containsKey(note.getId())
+        || !isNotePathAvailable(this.noteTree, note.getPath())) {
+      throw new NotePathAlreadyExistsNotAppliedException(
+          "Note '" + note.getPath() + "' existed");
+    }
+  }
+
+  private void rejectConflictingNewNoteAdmission(Note note) throws IOException {
+    NewNoteAdmission byNote = newNoteAdmissionsByNote.get(note);
+    NewNoteAdmission byId = newNoteAdmissionsById.get(note.getId());
+    NewNoteAdmission byPath = newNoteAdmissionsByPath.get(note.getPath());
+    if ((byNote != null && !byNote.matches(note))
+        || (byId != null && !byId.matches(note))
+        || (byPath != null && !byPath.matches(note))) {
+      throw new NotePathAlreadyExistsNotAppliedException(
+          "Note '" + note.getPath() + "' is reserved for creation");
     }
   }
 
@@ -475,32 +714,27 @@ public class NoteManager {
         throw new NotePathAlreadyExistsException("Note '" + newNotePath + "' existed");
       }
 
-      // move the old NoteNode from notePath to newNotePath
       notePath = tree.notesInfo.get(noteId);
-      NoteNode noteNode = getNoteNode(tree, notePath);
+      getNoteNode(tree, notePath);
+      Note liveNote = getLiveNote(noteId);
+      if (liveNote != null && liveNote.hasPendingPathChange()) {
+        throw new StaleNoteException(
+            "Cannot move note while a deferred name change is pending: " + noteId);
+      }
 
       // Repositories with a non-mutating preflight can reject invalid destinations before
       // in-memory metadata changes. The move itself remains in its original sequence because
       // remote repositories may mutate state before reporting a failure.
       this.notebookRepo.validateNoteMove(noteId, notePath, newNotePath, subject);
 
-      noteNode.getParent().removeNote(getNoteName(notePath));
-      noteNode.setNotePath(newNotePath);
-      String newParent = getFolderName(newNotePath);
-      Folder newFolder = getOrCreateFolder(tree, newParent);
-      newFolder.addNoteNode(noteNode);
-
-      // update noteInfo mapping
-      tree.notesInfo.put(noteId, newNotePath);
-
       // update notebookrepo
       this.notebookRepo.move(noteId, notePath, newNotePath, subject);
+      publishNoteMove(tree, noteId, notePath, newNotePath);
 
       // Update path of the note. Access the cache directly to avoid the readLock and the
       // disk load that processNote would add while we hold this monitor. The reverse edge
       // via noteCache.putNote() -> LRU eviction is safe: NoteCache only ever tryLock()s.
       if (!StringUtils.equals(notePath, newNotePath)) {
-        Note liveNote = getLiveNote(noteId);
         if (liveNote != null) {
           liveNote.setPath(newNotePath);
         }
@@ -523,13 +757,26 @@ public class NoteManager {
           synchronized (this) {
             String currentPath = this.noteTree.notesInfo.get(noteId);
             if (currentPath != null) {
-              note.setPath(currentPath);
+              if (!note.hasPendingPathChangeFrom(currentPath)) {
+                note.setPath(currentPath);
+              }
               saveExistingNote(note, subject);
             }
           }
           return null;
         });
     }
+  }
+
+  private void publishNoteMove(
+      NoteTree tree, String noteId, String notePath, String newNotePath) throws IOException {
+    NoteNode noteNode = getNoteNode(tree, notePath);
+    noteNode.getParent().removeNote(getNoteName(notePath));
+    noteNode.setNotePath(newNotePath);
+    String newParent = getFolderName(newNotePath);
+    Folder newFolder = getOrCreateFolder(tree, newParent);
+    newFolder.addNoteNode(noteNode);
+    tree.notesInfo.put(noteId, newNotePath);
   }
 
   public void moveFolder(String folderPath,
@@ -610,7 +857,7 @@ public class NoteManager {
    */
   public <T> T processNote(String noteId, boolean reload, NoteProcessor<T> noteProcessor)
       throws IOException {
-    if (reload && lifecycleGuard.getReadHoldCount() > 0) {
+    if (reload && callbackDepth.get() > 0) {
       throw new IOException("Cannot force reload a note from an active note callback");
     }
     for (int attempt = 0; attempt < MAX_LIFECYCLE_RETRIES; attempt++) {
@@ -632,7 +879,7 @@ public class NoteManager {
           noteNode = getNoteNode(expectedTree, expectedPath);
           expectedVersion = lifecycleVersion;
           note = reload ? null : getLiveNote(noteId);
-          if (note != null && !StringUtils.equals(expectedPath, note.getPath())) {
+          if (note != null && !isCurrentOrPendingPath(note, expectedPath)) {
             note = null;
           }
         }
@@ -643,70 +890,79 @@ public class NoteManager {
       }
       // A candidate loaded through the public NoteNode bridge may be cached without manager
       // validation. When no exact live incarnation exists, read repository bytes directly.
+      boolean repositoryCandidateLoaded = note == null;
       Note candidate = note == null ? noteNode.loadNote(reload, false) : note;
+      Runnable candidateHook = beforeCandidateValidation;
+      if (candidateHook != null) {
+        candidateHook.run();
+      }
 
-      Lock reloadPublicationLock = reload
-          ? acquireLifecycleWriteLock("publish force-reloaded note") : null;
-      try {
-        synchronized (this) {
-          if (this.noteTree != expectedTree || lifecycleVersion != expectedVersion
-              || !StringUtils.equals(expectedPath, this.noteTree.notesInfo.get(noteId))) {
-            continue;
-          }
-
-          Note current = getLiveNote(noteId);
-          if (!reload && current != null) {
-            note = current;
-          } else if (candidate == null) {
-            if (reload) {
-              if (current != null) {
-                retireLiveNote(noteId);
-              } else {
-                noteCache.removeNote(noteId);
-              }
-              lifecycleVersion++;
-            }
-            note = null;
-          } else {
-            if (!StringUtils.equals(noteId, candidate.getId())) {
-              throw new IOException("Repository returned note " + candidate.getId()
-                  + " while loading " + noteId);
-            }
-            candidate.setPath(expectedPath);
-            candidate.setCronSupported(zConf);
-            if (current != candidate) {
-              registerLiveNote(candidate);
-              noteCache.putNote(candidate);
-              lifecycleVersion++;
-            } else if (reload) {
-              lifecycleVersion++;
-            }
-            note = candidate;
-          }
+      synchronized (this) {
+        if (reload) {
+          awaitLifecyclePublication("publish force-reloaded note");
         }
-      } finally {
-        if (reloadPublicationLock != null) {
-          reloadPublicationLock.unlock();
+        if (this.noteTree != expectedTree
+            || (repositoryCandidateLoaded && lifecycleVersion != expectedVersion)
+            || !StringUtils.equals(expectedPath, this.noteTree.notesInfo.get(noteId))) {
+          continue;
+        }
+
+        Note current = getLiveNote(noteId);
+        if (!reload && current != null && isCurrentOrPendingPath(current, expectedPath)) {
+          note = current;
+        } else if (candidate == null) {
+          if (reload) {
+            if (current != null) {
+              retireLiveNote(noteId);
+            } else {
+              noteCache.removeNote(noteId);
+            }
+            lifecycleVersion++;
+          }
+          note = null;
+        } else {
+          if (!StringUtils.equals(noteId, candidate.getId())) {
+            throw new IOException("Repository returned note " + candidate.getId()
+                + " while loading " + noteId);
+          }
+          candidate.setPath(expectedPath);
+          candidate.setCronSupported(zConf);
+          if (current != candidate) {
+            registerLiveNote(candidate);
+            noteCache.putNote(candidate);
+            lifecycleVersion++;
+          } else if (reload) {
+            lifecycleVersion++;
+          }
+          note = candidate;
         }
       }
 
       if (note == null) {
         return noteProcessor.process(null);
       }
-      Lock lifecycleReadLock = lifecycleGuard.readLock();
-      lifecycleReadLock.lock();
       note.getLock().readLock().lock();
       try {
+        Runnable admissionHook = beforeCallbackAdmission;
+        if (admissionHook != null) {
+          admissionHook.run();
+        }
         synchronized (this) {
           if (getLiveNote(noteId) != note
-              || !StringUtils.equals(this.noteTree.notesInfo.get(noteId), note.getPath())) {
+              || this.noteTree != expectedTree
+              || !StringUtils.equals(expectedPath, this.noteTree.notesInfo.get(noteId))
+              || !isCurrentOrPendingPath(note, expectedPath)) {
             continue;
           }
+          enterCallback();
         }
-        return noteProcessor.process(note);
+        try {
+          return noteProcessor.process(note);
+        } finally {
+          exitCallback();
+        }
       } finally {
         note.getLock().readLock().unlock();
-        lifecycleReadLock.unlock();
       }
     }
     throw new IOException("Notebook lifecycle changed repeatedly while note was loaded");
@@ -722,6 +978,19 @@ public class NoteManager {
    */
   public <T> T processNote(String noteId, NoteProcessor<T> noteProcessor) throws IOException {
     return processNote(noteId, false, noteProcessor);
+  }
+
+  void setBeforeCallbackAdmissionForTesting(Runnable hook) {
+    this.beforeCallbackAdmission = hook;
+  }
+
+  void setBeforeCandidateValidationForTesting(Runnable hook) {
+    this.beforeCandidateValidation = hook;
+  }
+
+  private static boolean isCurrentOrPendingPath(Note note, String committedPath) {
+    return StringUtils.equals(committedPath, note.getPath())
+        || note.hasPendingPathChangeFrom(committedPath);
   }
 
   /**
@@ -1071,10 +1340,10 @@ public class NoteManager {
             throw new IOException("Repository returned note " + note.getId()
                 + " while loading " + noteInfo.getId());
           }
-          if (note.isRemoved() || (reload && !allowCache)) {
+          if (note.isRemoved() || note.wasManaged()) {
             // Some in-memory/plugin repositories return the same mutable Note instance they were
-            // given. A metadata or force reload still needs a new Java incarnation so an old
-            // retained reference cannot regain save authority through object-identity ABA.
+            // given. A previously managed object must be cloned so an old retained reference
+            // cannot regain save authority through object-identity ABA.
             NoteParser parser = notebookRepo.getNoteParser();
             if (parser == null) {
               parser = new GsonNoteParser(zConf);

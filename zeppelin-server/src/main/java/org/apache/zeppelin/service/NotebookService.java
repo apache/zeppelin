@@ -1018,9 +1018,7 @@ public class NotebookService {
 
         }
         boolean cronUpdated = isCronUpdated(config, note.getConfig());
-        note.setName(name);
-        note.setConfig(config);
-        notebook.updateNote(note, context.getAutheInfo());
+        notebook.updateNote(note, name, config, context.getAutheInfo());
         callback.onSuccess(note, context);
         // refresh cron scheduler after note update
         if (cronUpdated) {

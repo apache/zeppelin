@@ -105,14 +105,17 @@ public class AuthorizationService {
   /** Creates and persists one exact authorization registration for a new note. */
   synchronized NoteAuthRegistration createNoteAuthAndSave(
       String noteId, AuthenticationInfo subject) throws IOException {
-    NoteAuth previous = notesAuth.get(noteId);
+    if (notesAuth.containsKey(noteId)) {
+      throw new NoteManager.NotePathAlreadyExistsNotAppliedException(
+          "Note id '" + noteId + "' existed");
+    }
     NoteAuth noteAuth = new NoteAuth(noteId, subject, zConf);
     notesAuth.put(noteId, noteAuth);
     try {
       saveNoteAuth();
-      return new NoteAuthRegistration(noteId, noteAuth, previous);
+      return new NoteAuthRegistration(noteId, noteAuth, null);
     } catch (IOException | RuntimeException e) {
-      restoreNoteAuth(noteId, noteAuth, previous);
+      restoreNoteAuth(noteId, noteAuth, null);
       try {
         saveNoteAuth();
       } catch (IOException | RuntimeException restoreFailure) {

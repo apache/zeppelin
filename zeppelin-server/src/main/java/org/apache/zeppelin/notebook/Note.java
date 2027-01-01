@@ -105,6 +105,13 @@ public class Note implements JsonSerializable {
    */
   private transient final ReentrantReadWriteLock lock = new ReentrantReadWriteLock(false);
   private transient boolean removed = false;
+  /** Exact manager/incarnation that may persist this mutable note object. */
+  private transient NoteManager noteManager;
+  private transient long noteManagerIncarnation;
+  /** Once managed, this Java object can never be adopted by a later incarnation. */
+  private transient boolean managerRegistrationRequired;
+  /** Committed source path while a NOTE_UPDATE rename is staged on this object. */
+  private transient String pendingPathSource;
   private transient InterpreterFactory interpreterFactory;
   private transient InterpreterSettingManager interpreterSettingManager;
   private transient ParagraphJobListener paragraphJobListener;
@@ -213,6 +220,7 @@ public class Note implements JsonSerializable {
       this.path = path;
     }
     this.name = getName(path);
+    this.pendingPathSource = null;
   }
 
   public void setVersion(String version) {
@@ -248,6 +256,15 @@ public class Note implements JsonSerializable {
   }
 
   public void setName(String name) {
+    NoteManager manager = noteManager;
+    if (manager != null && manager.setPendingName(this, name)) {
+      return;
+    }
+    setNameInternal(name, false);
+  }
+
+  boolean setNameInternal(String name, boolean trackPendingPath) {
+    String previousPath = this.path;
     this.name = name;
     // for the notes before 0.9, get path from name.
     if (this.path == null) {
@@ -260,6 +277,75 @@ public class Note implements JsonSerializable {
       int pos = this.path.lastIndexOf('/');
       this.path = this.path.substring(0, pos + 1) + this.name;
     }
+    boolean changed = !StringUtils.equals(previousPath, this.path);
+    if (trackPendingPath && previousPath != null && changed) {
+      if (pendingPathSource == null) {
+        pendingPathSource = previousPath;
+      }
+      if (StringUtils.equals(pendingPathSource, this.path)) {
+        pendingPathSource = null;
+      }
+    } else if (!trackPendingPath) {
+      pendingPathSource = null;
+    }
+    return changed;
+  }
+
+  String getPendingPathSource() {
+    return pendingPathSource;
+  }
+
+  boolean hasPendingPathChangeFrom(String committedPath) {
+    return pendingPathSource != null
+        && StringUtils.equals(pendingPathSource, committedPath)
+        && !StringUtils.equals(committedPath, path);
+  }
+
+  boolean hasPendingPathChange() {
+    return pendingPathSource != null;
+  }
+
+  void clearPendingPathChange() {
+    pendingPathSource = null;
+  }
+
+  void restoreUpdateState(
+      String path, String name, String pendingPathSource, Map<String, Object> config) {
+    this.path = path;
+    this.name = name;
+    this.pendingPathSource = pendingPathSource;
+    this.config = new HashMap<>(config);
+  }
+
+  void registerNoteManager(NoteManager manager, long incarnation) {
+    if (manager == null || incarnation <= 0) {
+      throw new IllegalArgumentException("A live note requires a manager and incarnation");
+    }
+    if (managerRegistrationRequired
+        && (noteManager != manager || noteManagerIncarnation != incarnation)) {
+      throw new IllegalStateException("A retired note incarnation cannot be registered again");
+    }
+    noteManager = manager;
+    noteManagerIncarnation = incarnation;
+    managerRegistrationRequired = true;
+  }
+
+  void clearNoteManager(NoteManager manager, long incarnation) {
+    if (noteManager == manager && noteManagerIncarnation == incarnation) {
+      noteManager = null;
+    }
+  }
+
+  boolean wasManaged() {
+    return managerRegistrationRequired;
+  }
+
+  boolean isRegisteredWith(NoteManager manager, long incarnation) {
+    return noteManager == manager && noteManagerIncarnation == incarnation;
+  }
+
+  long getNoteManagerIncarnation() {
+    return noteManagerIncarnation;
   }
 
   public InterpreterFactory getInterpreterFactory() {

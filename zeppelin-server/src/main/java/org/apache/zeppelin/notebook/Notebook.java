@@ -364,6 +364,7 @@ public class Notebook {
 
     AuthorizationService.NoteAuthRegistration authorizationRegistration = null;
     boolean inMemoryPublicationAttempted = false;
+    NoteManager.NewNoteAdmission admission = noteManager.reserveNewNoteAdmission(note);
     try {
       authorizationRegistration =
           authorizationService.createNoteAuthAndSave(note.getId(), subject);
@@ -377,6 +378,7 @@ public class Notebook {
         inMemoryPublicationAttempted = true;
         noteManager.addNote(note, subject);
       }
+      noteManager.completeNewNoteAdmission(admission);
     } catch (IOException | RuntimeException e) {
       if (inMemoryPublicationAttempted) {
         try {
@@ -394,6 +396,7 @@ public class Notebook {
           e.addSuppressed(cleanupException);
         }
       }
+      noteManager.completeNewNoteAdmission(admission);
       throw e;
     }
     if (deferInitializerEvents) {
@@ -591,6 +594,13 @@ public class Notebook {
 
   public void updateNote(Note note, AuthenticationInfo subject) throws IOException {
     noteManager.saveExistingNote(note, subject);
+    fireNoteUpdateEvent(note, subject);
+  }
+
+  public void updateNote(
+      Note note, String name, Map<String, Object> config, AuthenticationInfo subject)
+      throws IOException {
+    noteManager.updateExistingNote(note, name, config, subject);
     fireNoteUpdateEvent(note, subject);
   }
 
