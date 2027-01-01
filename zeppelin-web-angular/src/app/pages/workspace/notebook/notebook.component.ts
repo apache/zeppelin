@@ -158,14 +158,16 @@ export class NotebookComponent extends MessageListenersManager implements OnInit
       return;
     }
     const definedNote = this.note;
-    this.ngZService.removeParagraphBindings(data.id);
     const paragraphIndex = definedNote.paragraphs.findIndex(p => p.id === data.id);
-    definedNote.paragraphs = definedNote.paragraphs.filter((p, index) => index !== paragraphIndex);
-    const adjustedCursorIndex =
-      paragraphIndex === definedNote.paragraphs.length ? paragraphIndex - 1 : paragraphIndex + 1;
-    const targetParagraph = this.listOfNotebookParagraphComponent.find((_, index) => index === adjustedCursorIndex);
-    if (targetParagraph) {
-      targetParagraph.focusEditor();
+    if (paragraphIndex < 0) {
+      return;
+    }
+    this.ngZService.removeParagraphBindings(data.id);
+    definedNote.paragraphs = definedNote.paragraphs.filter(p => p.id !== data.id);
+    if (this.selectId === data.id) {
+      const target = definedNote.paragraphs[paragraphIndex] ?? definedNote.paragraphs[paragraphIndex - 1];
+      this.selectId = target?.id ?? null;
+      this.listOfNotebookParagraphComponent.find(p => p.paragraph.id === target?.id)?.focusEditor();
     }
     this.cdr.markForCheck();
   }

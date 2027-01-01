@@ -100,6 +100,46 @@ afterEach(() => {
 });
 
 describe('NotebookComponent', () => {
+  it('ignores repeated removals and leaves focus alone when another paragraph is removed', () => {
+    const { component, ngZService } = createComponent();
+    const removeBindings = vi.spyOn(ngZService, 'removeParagraphBindings');
+    const paragraphs = ['A', 'B', 'C'].map(id => ({ id, config: {} }));
+    const focusEditor = vi.fn();
+    component.note = { id: 'note-b', config: {}, paragraphs } as NonNullable<typeof component.note>;
+    component.selectId = 'C';
+    component.listOfNotebookParagraphComponent = new QueryList<NotebookParagraphComponent>();
+    component.listOfNotebookParagraphComponent.reset(
+      paragraphs.map(paragraph => ({ paragraph, focusEditor }) as unknown as NotebookParagraphComponent)
+    );
+
+    component.removeParagraph({ id: 'A' });
+    component.removeParagraph({ id: 'A' });
+
+    expect(component.note.paragraphs.map(p => p.id)).toEqual(['B', 'C']);
+    expect(component.selectId).toBe('C');
+    expect(removeBindings).toHaveBeenCalledExactlyOnceWith('A');
+    expect(focusEditor).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['A', 'B'],
+    ['B', 'C'],
+    ['C', 'B']
+  ])('moves focus from removed paragraph %s to %s', (removed, next) => {
+    const { component } = createComponent();
+    const paragraphs = ['A', 'B', 'C'].map(id => ({ id, config: {} }));
+    const editors = paragraphs.map(paragraph => ({ paragraph, focusEditor: vi.fn() }));
+    component.note = { id: 'note-b', config: {}, paragraphs } as NonNullable<typeof component.note>;
+    component.selectId = removed;
+    component.listOfNotebookParagraphComponent = new QueryList<NotebookParagraphComponent>();
+    component.listOfNotebookParagraphComponent.reset(editors as unknown as NotebookParagraphComponent[]);
+
+    component.removeParagraph({ id: removed });
+
+    expect(component.selectId).toBe(next);
+    expect(editors.find(editor => editor.paragraph.id === next)?.focusEditor).toHaveBeenCalledOnce();
+  });
+
   it('groups live-note history with the GET_NOTE msgId', () => {
     const { component, messageService } = createComponent();
 
