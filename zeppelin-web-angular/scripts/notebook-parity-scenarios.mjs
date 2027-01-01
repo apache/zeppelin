@@ -12,6 +12,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +26,7 @@ export const markdownPath = 'e2e/scenarios/notebook-parity.md';
 export const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const roles = ['owner', 'writer', 'reader', 'runner'];
+export const renderers = ['angular', 'react'];
 
 const escapeTableCell = value => String(value).replace(/\|/g, '\\|').replace(/\n/g, '<br>');
 const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
@@ -219,6 +221,19 @@ export const renderMarkdown = registry => {
     lines.push(
       `- Observable outcomes: ${scenario.observableOutcomes.map(outcome => `${outcome.id}: ${outcome.description}`).join(' ')}`
     );
+    const rendererOutcomes = scenario.observableOutcomes.filter(outcome => outcome.renderers);
+    if (rendererOutcomes.length > 0) {
+      lines.push(
+        `- Renderer outcomes: ${rendererOutcomes
+          .map(
+            outcome =>
+              `${outcome.id} expects \`${JSON.stringify(outcome.expected)}\` (${renderers
+                .map(renderer => `${renderer}: ${outcome.renderers[renderer]}`)
+                .join(', ')})`
+          )
+          .join('; ')}`
+      );
+    }
     lines.push(
       `- Implementation evidence: ${scenario.implementationEvidence.map(item => `${item.path} (${item.symbol})`).join('; ') || 'not-applicable'}`
     );
@@ -327,6 +342,14 @@ export const validateRegistry = (registry, root = webRoot, { checkMarkdown = tru
     if (!coverage || typeof coverage !== 'object') {
       continue;
     }
+    const hasNotImplementedRenderer = (scenario.observableOutcomes ?? []).some(outcome =>
+      renderers.some(renderer => outcome?.renderers?.[renderer] === 'not-implemented')
+    );
+    if (hasNotImplementedRenderer && (!Array.isArray(coverage.issues) || coverage.issues.length === 0)) {
+      errors.push(
+        `${prefix}.coverage.issues must name the issue that implements its not-implemented renderer outcomes`
+      );
+    }
     const uncoveredOutcomes = Array.isArray(coverage.uncoveredOutcomes) ? coverage.uncoveredOutcomes : [];
     for (const [outcomeIndex, outcomeId] of uncoveredOutcomes.entries()) {
       if (!outcomeIds.has(outcomeId)) {
@@ -370,3 +393,9 @@ export const validateRegistry = (registry, root = webRoot, { checkMarkdown = tru
 };
 
 export const loadRegistry = (root = webRoot) => readJson(path.join(root, registryPath));
+
+/** SHA-256 of the registry file; the parity spec records it so the gate can reject a report run against another one. */
+export const registryHash = (root = webRoot) =>
+  createHash('sha256')
+    .update(readFileSync(path.join(root, registryPath)))
+    .digest('hex');

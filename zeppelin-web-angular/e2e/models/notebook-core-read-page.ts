@@ -67,9 +67,30 @@ export class NotebookCoreReadPage extends BasePage {
       .or(this.skeleton.getByText(id, { exact: true }));
   }
 
+  /** The revision label the user sees. The Angular view also sets data-revision-id, which nobody sees. */
+  shownRevision(id: string): Locator {
+    return this.revisionBadge.filter({ hasText: id }).or(this.skeleton.getByText(id, { exact: true }));
+  }
+
   /** The rendered chart of a saved TABLE result; G2 draws into a canvas. */
   resultChart(index: number): Locator {
     return this.results.nth(index).locator('canvas').first();
+  }
+
+  /**
+   * The geometry types G2 drew for a saved TABLE result, or null when it drew no chart. The Angular renderer records
+   * them in data-chart-geometry; the React renderer must record the same attribute when ZEPPELIN-6729 implements
+   * charts.
+   */
+  async resultChartGeometry(index: number): Promise<string | null> {
+    const chart = this.results
+      .nth(index)
+      .locator('[data-chart-geometry]')
+      .filter({ has: this.page.locator('canvas:visible') });
+    if (!(await chart.first().isVisible())) {
+      return null;
+    }
+    return chart.first().getAttribute('data-chart-geometry');
   }
 
   resultTable(index: number): Locator {
