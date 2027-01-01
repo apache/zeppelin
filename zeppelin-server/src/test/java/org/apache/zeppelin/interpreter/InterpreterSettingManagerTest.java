@@ -22,10 +22,15 @@ import org.apache.log4j.AppenderSkeleton;
 import org.apache.log4j.Level;
 import org.apache.log4j.Logger;
 import org.apache.log4j.spi.LoggingEvent;
+import org.apache.zeppelin.common.SessionInfo;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.dep.Dependency;
 import org.apache.zeppelin.display.AngularObjectRegistryListener;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcessListener;
+import org.apache.zeppelin.notebook.Note;
+import org.apache.zeppelin.notebook.Paragraph;
+import org.apache.zeppelin.scheduler.ExecutorFactory;
+import org.apache.zeppelin.service.SessionManagerService;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,7 +46,9 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
@@ -295,6 +302,121 @@ class InterpreterSettingManagerTest extends AbstractInterpreterTest {
 
     interpreterSettingManager.restart(interpreterSetting.getId(), "user1", note1Id);
     assertEquals(1, interpreterSetting.getAllInterpreterGroups().size());
+  }
+
+  @Test
+  void testZSessionCleanupDoesNotCloseOrdinaryInterpreterGroup() throws Exception {
+    String ownerName = "owner";
+    AuthenticationInfo owner = new AuthenticationInfo(ownerName);
+    SessionManagerService sessionManager =
+        new SessionManagerService(notebook, interpreterSettingManager, zConf);
+    try {
+      SessionInfo session = sessionManager.createSession("test", owner);
+      Note sessionNote = notebook.processNote(session.getNoteId(), note -> note);
+      InterpreterSetting interpreterSetting = interpreterSettingManager.getByName("test");
+      interpreterSetting.getOption().setPerUser("isolated");
+      interpreterSetting.getOption().setPerNote("shared");
+
+      Interpreter ordinaryInterpreter =
+          interpreterSetting.getDefaultInterpreter(ownerName, session.getNoteId());
+      ManagedInterpreterGroup ordinaryGroup =
+          (ManagedInterpreterGroup) ordinaryInterpreter.getInterpreterGroup();
+
+      ExecutionContext sessionContext = sessionNote.getExecutionContext();
+      sessionContext.setUser(ownerName);
+      sessionContext.setInterpreterGroupId(session.getSessionId());
+      Interpreter sessionInterpreter = interpreterSetting.getDefaultInterpreter(sessionContext);
+      ManagedInterpreterGroup sessionGroup =
+          (ManagedInterpreterGroup) sessionInterpreter.getInterpreterGroup();
+      notebook.retainSessionInterpreterGroup(
+          session.getNoteId(), session.getSessionId(), sessionGroup);
+      InterpreterSetting siblingSetting = interpreterSettingManager.getByName("mock1");
+      ManagedInterpreterGroup siblingGroup = (ManagedInterpreterGroup)
+          siblingSetting.getDefaultInterpreter(sessionContext).getInterpreterGroup();
+      Paragraph sessionParagraph = sessionNote.addNewParagraph(owner);
+      // The lifecycle-owned group id must win over a stale or rebound paragraph interpreter.
+      sessionParagraph.setInterpreter(ordinaryInterpreter);
+      sessionContext.setInterpreterGroupId(null);
+
+      assertNotSame(ordinaryGroup, sessionGroup);
+      assertTrue(interpreterSetting.getAllInterpreterGroups().contains(ordinaryGroup));
+      assertTrue(interpreterSetting.getAllInterpreterGroups().contains(sessionGroup));
+      assertTrue(siblingSetting.getAllInterpreterGroups().contains(siblingGroup));
+      assertEquals(1, ordinaryGroup.getSessionNum());
+
+      assertTrue(sessionManager.stopSession(session.getSessionId(), owner));
+
+      assertNull(interpreterSettingManager.getInterpreterGroupById(
+          "test", session.getSessionId()));
+      assertSame(siblingGroup, interpreterSettingManager.getInterpreterGroupById(
+          "mock1", session.getSessionId()));
+      assertFalse(interpreterSetting.getAllInterpreterGroups().contains(sessionGroup));
+      assertTrue(siblingSetting.getAllInterpreterGroups().contains(siblingGroup));
+      assertEquals(1, siblingGroup.getSessionNum());
+      assertTrue(interpreterSetting.getAllInterpreterGroups().contains(ordinaryGroup));
+      assertEquals(1, ordinaryGroup.getSessionNum());
+    } finally {
+      ExecutorFactory.singleton().shutdown("Session-Checker-Executor");
+    }
+  }
+
+  @Test
+  void testStaleGroupCloseDoesNotRemoveSameIdReplacement() {
+    InterpreterSetting interpreterSetting = interpreterSettingManager.getByName("test");
+    ExecutionContext context = new ExecutionContext();
+    context.setUser("owner");
+    context.setNoteId(note1Id);
+    context.setInterpreterGroupId("same-id");
+
+    ManagedInterpreterGroup staleGroup = (ManagedInterpreterGroup)
+        interpreterSetting.getDefaultInterpreter(context).getInterpreterGroup();
+    interpreterSetting.removeInterpreterGroup(staleGroup.getId());
+    ManagedInterpreterGroup replacementGroup = (ManagedInterpreterGroup)
+        interpreterSetting.getDefaultInterpreter(context).getInterpreterGroup();
+
+    staleGroup.close();
+
+    assertNotSame(staleGroup, replacementGroup);
+    assertSame(replacementGroup, interpreterSetting.getInterpreterGroup("same-id"));
+    assertEquals(1, replacementGroup.getSessionNum());
+  }
+
+  @Test
+  void testZSessionNoteCleanupDoesNotCloseSameIdReplacement() throws Exception {
+    String ownerName = "owner";
+    AuthenticationInfo owner = new AuthenticationInfo(ownerName);
+    String noteId = notebook.createNote("/session-replacement", owner);
+    Note sessionNote = notebook.processNote(noteId, note -> note);
+    InterpreterSetting interpreterSetting = interpreterSettingManager.getByName("test");
+    interpreterSetting.getOption().setPerUser("isolated");
+    interpreterSetting.getOption().setPerNote("shared");
+
+    Interpreter ordinaryInterpreter =
+        interpreterSetting.getDefaultInterpreter(ownerName, noteId);
+    ManagedInterpreterGroup ordinaryGroup =
+        (ManagedInterpreterGroup) ordinaryInterpreter.getInterpreterGroup();
+    Paragraph sessionParagraph = sessionNote.addNewParagraph(owner);
+    sessionParagraph.setInterpreter(ordinaryInterpreter);
+
+    String sessionId = "test-session";
+    ExecutionContext sessionContext = sessionNote.getExecutionContext();
+    sessionContext.setUser(ownerName);
+    sessionContext.setInterpreterGroupId(sessionId);
+    ManagedInterpreterGroup originalSessionGroup = (ManagedInterpreterGroup)
+        interpreterSetting.getDefaultInterpreter(sessionContext).getInterpreterGroup();
+    originalSessionGroup.close();
+    ManagedInterpreterGroup replacementSessionGroup = (ManagedInterpreterGroup)
+        interpreterSetting.getDefaultInterpreter(sessionContext).getInterpreterGroup();
+
+    assertNotSame(originalSessionGroup, replacementSessionGroup);
+    assertEquals(originalSessionGroup.getId(), replacementSessionGroup.getId());
+
+    notebook.removeNote(noteId, owner, sessionId);
+
+    assertTrue(interpreterSetting.getAllInterpreterGroups().contains(replacementSessionGroup));
+    assertEquals(1, replacementSessionGroup.getSessionNum());
+    assertTrue(interpreterSetting.getAllInterpreterGroups().contains(ordinaryGroup));
+    assertEquals(1, ordinaryGroup.getSessionNum());
   }
 
   @Test

@@ -89,6 +89,9 @@ public class Notebook {
   private final List<Consumer<String>> initConsumers;
   private ExecutorService initExecutor;
   private EventBus eventBus;
+  private final Object sessionInterpreterGroupMonitor = new Object();
+  private final Map<String, SessionInterpreterGroupBinding> sessionInterpreterGroups =
+      new HashMap<>();
 
   /**
    * Main constructor \w manual Dependency Injection
@@ -434,13 +437,18 @@ public class Notebook {
   }
 
   private void removeNote(Note note, AuthenticationInfo subject) throws IOException {
+    removeNote(note, subject, null);
+  }
+
+  private void removeNote(Note note, AuthenticationInfo subject,
+                          String interpreterGroupId) throws IOException {
     LOGGER.info("Remove note: {}", note.getId());
-    // Set Remove to true to cancel saving this note
-    note.setRemoved(true);
-    noteManager.removeNote(note.getId(), subject);
+    if (!noteManager.removeNoteAndMarkRemoved(note, subject)) {
+      return;
+    }
     authorizationService.removeNoteAuth(note.getId());
 
-    fireNoteRemoveEvent(note, subject);
+    fireNoteRemoveEvent(note, subject, interpreterGroupId);
     if (zConf.isEventBusEnabled()) {
       eventBus.post(new NoteRemovedEvent(note, subject));
     }
@@ -463,6 +471,25 @@ public class Notebook {
       note -> {
         if (note != null) {
           removeNote(note, subject);
+        }
+        return null;
+    });
+  }
+
+  /**
+   * Removes a session backing note using its authoritative interpreter group id.
+   *
+   * @param noteId the backing note id
+   * @param subject the immutable session owner
+   * @param interpreterGroupId the exact group owned by the session lifecycle
+   * @throws IOException when the note cannot be removed from NotebookRepo
+   */
+  public void removeNote(String noteId, AuthenticationInfo subject,
+                         String interpreterGroupId) throws IOException {
+    processNote(noteId,
+      note -> {
+        if (note != null) {
+          removeNote(note, subject, interpreterGroupId);
         }
         return null;
     });
@@ -541,6 +568,62 @@ public class Notebook {
    */
   public boolean containsNote(String notePath) {
     return noteManager.containsNote(notePath);
+  }
+
+  public void registerSessionInterpreterGroup(String noteId, String interpreterGroupId) {
+    synchronized (sessionInterpreterGroupMonitor) {
+      sessionInterpreterGroups.put(
+          noteId, new SessionInterpreterGroupBinding(interpreterGroupId));
+    }
+  }
+
+  public void retainSessionInterpreterGroup(
+      String noteId, String interpreterGroupId, ManagedInterpreterGroup interpreterGroup) {
+    synchronized (sessionInterpreterGroupMonitor) {
+      SessionInterpreterGroupBinding binding = sessionInterpreterGroups.get(noteId);
+      if (binding != null
+          && binding.interpreterGroupId.equals(interpreterGroupId)
+          && binding.interpreterGroupId.equals(interpreterGroup.getId())) {
+        binding.interpreterGroups.removeIf(ManagedInterpreterGroup::isCloseCompleted);
+        if (binding.interpreterGroups.stream().noneMatch(group -> group == interpreterGroup)) {
+          binding.interpreterGroups.add(interpreterGroup);
+        }
+      }
+    }
+  }
+
+  public ManagedInterpreterGroup getRetainedSessionInterpreterGroup(
+      String noteId, String interpreterGroupId) {
+    synchronized (sessionInterpreterGroupMonitor) {
+      SessionInterpreterGroupBinding binding = sessionInterpreterGroups.get(noteId);
+      if (binding == null || !binding.interpreterGroupId.equals(interpreterGroupId)) {
+        return null;
+      }
+      binding.interpreterGroups.removeIf(ManagedInterpreterGroup::isCloseCompleted);
+      if (binding.interpreterGroups.size() > 1) {
+        throw new IllegalStateException(
+            "Multiple interpreter groups were retained for session " + interpreterGroupId);
+      }
+      return binding.interpreterGroups.isEmpty() ? null : binding.interpreterGroups.get(0);
+    }
+  }
+
+  public void clearRetainedSessionInterpreterGroup(String noteId, String interpreterGroupId) {
+    synchronized (sessionInterpreterGroupMonitor) {
+      SessionInterpreterGroupBinding binding = sessionInterpreterGroups.get(noteId);
+      if (binding != null && binding.interpreterGroupId.equals(interpreterGroupId)) {
+        sessionInterpreterGroups.remove(noteId);
+      }
+    }
+  }
+
+  private static class SessionInterpreterGroupBinding {
+    private final String interpreterGroupId;
+    private final List<ManagedInterpreterGroup> interpreterGroups = new ArrayList<>();
+
+    private SessionInterpreterGroupBinding(String interpreterGroupId) {
+      this.interpreterGroupId = interpreterGroupId;
+    }
   }
 
   /**
@@ -859,8 +942,13 @@ public class Notebook {
 
 
   private void fireNoteRemoveEvent(Note note, AuthenticationInfo subject) {
+    fireNoteRemoveEvent(note, subject, null);
+  }
+
+  private void fireNoteRemoveEvent(Note note, AuthenticationInfo subject,
+                                   String interpreterGroupId) {
     for (NoteEventListener listener : noteEventListeners) {
-      listener.onNoteRemove(note, subject);
+      listener.onNoteRemove(note, subject, interpreterGroupId);
     }
   }
 
