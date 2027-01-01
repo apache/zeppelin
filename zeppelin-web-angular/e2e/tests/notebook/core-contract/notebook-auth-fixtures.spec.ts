@@ -121,10 +121,10 @@ const authMetadata = async (
   scenario: string,
   operations: string[],
   extra: Record<string, unknown> = {}
-) => {
+): Promise<LifecycleFixture['metadata']> => {
   const metadata = await captureMetadata(page, scenario, operations);
   const { directories: _directories, serverPidFile: _serverPidFile, ...environment } = metadata.environment;
-  return { ...metadata, knownExclusions, environment, ...extra } as LifecycleFixture['metadata'];
+  return { ...metadata, knownExclusions, environment, ...extra };
 };
 
 const signIn = async (context: BrowserContext, account: TestCredentials) => {

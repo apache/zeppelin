@@ -316,12 +316,15 @@ test.describe('Notebook AI Assistant conversations over REST and WebSocket', () 
           scrollTop.set!.call(this, value);
         }
       });
+      const streamRevenue = 'streamRevenueOnWheel' in window && window.streamRevenueOnWheel;
+      if (typeof streamRevenue !== 'function') throw new Error('Missing wheel stream binding');
       record('before wheel');
       element.addEventListener(
         'wheel',
         event => {
+          if (!(event instanceof WheelEvent)) return;
           record('wheel', { deltaY: event.deltaY, deltaMode: event.deltaMode, trusted: event.isTrusted });
-          void (window as Window & { streamRevenueOnWheel(): Promise<void> }).streamRevenueOnWheel();
+          void streamRevenue();
         },
         { once: true }
       );

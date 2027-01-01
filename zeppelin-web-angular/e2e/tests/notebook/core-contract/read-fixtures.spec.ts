@@ -47,7 +47,8 @@ const readCaptureMetadata = async (
   }
   const ticket = (await (await page.request.get('/api/security/ticket')).json()).body as { principal: string };
   expect(ticket.principal === 'anonymous' ? 'anonymous' : 'auth').toBe(authentication);
-  const capabilities = (await (await page.request.get('/api/notebook/capabilities')).json()).body;
+  const { isRevisionSupported } = (await (await page.request.get('/api/notebook/capabilities')).json()).body;
+  if (typeof isRevisionSupported !== 'boolean') throw new Error('Missing revision capability');
   const version = (await (await page.request.get('/api/version')).json()).body as {
     'git-commit-id': string;
     version: string;
@@ -66,14 +67,14 @@ const readCaptureMetadata = async (
       authentication,
       browser: { name: page.context().browser()!.browserType().name(), version: page.context().browser()!.version() },
       origin: new URL(page.url()).origin,
-      revisionSupported: capabilities.isRevisionSupported,
+      revisionSupported: isRevisionSupported,
       interpreterExecution: 'none'
     },
     capturedAt: new Date().toISOString(),
     zeppelinVersion: version.version,
     // Captures are taken from Apache master, so `commit` lives in apache/zeppelin.
     source: { repository: 'apache/zeppelin', commit, serverCommit: version['git-commit-id'] }
-  } as LifecycleFixture['metadata'];
+  };
 };
 
 test.describe('Notebook read transport fixtures', () => {

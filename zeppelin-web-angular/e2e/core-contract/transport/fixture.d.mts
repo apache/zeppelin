@@ -65,31 +65,62 @@ export interface TransportFixture {
 }
 
 // Minimal interfaces shared by Playwright objects and test doubles.
-// Untyped callbacks allow both implementations.
-/* eslint-disable @typescript-eslint/no-explicit-any */
+// The adapter awaits completion but ignores values returned by test doubles.
+type FixtureAction = void | Promise<unknown>;
+
 export interface FixtureRouteLike {
-  fallback?: (...args: any[]) => any;
-  fulfill: (...args: any[]) => any;
+  fallback?(): FixtureAction;
+  fulfill(options: {
+    body: string;
+    contentType: string;
+    headers: Record<string, string>;
+    status: number;
+  }): FixtureAction;
 }
 
 export interface FixtureRequestLike {
+  failure?: () => { errorText: string } | null;
   headers: () => Record<string, string>;
   method: () => string;
   postData: () => string | null;
   url: () => string;
 }
 
-// Require only the page methods each adapter uses.
+export interface FixtureResponseLike {
+  headers(): Record<string, string>;
+  request(): FixtureRequestLike;
+  status(): number;
+  text(): Promise<string>;
+}
+
+interface FixtureSocketLike {
+  url(): string;
+  on(
+    event: 'framesent' | 'framereceived',
+    listener: (frame: { payload: string | Buffer } | string | Buffer) => void
+  ): void;
+}
+
 export interface RecorderPageLike {
-  on: (...args: any[]) => any;
+  on(event: 'request', listener: (request: FixtureRequestLike) => void): void;
+  on(event: 'requestfinished', listener: (request: FixtureRequestLike) => void): void;
+  on(event: 'requestfailed', listener: (request: FixtureRequestLike) => void): void;
+  on(event: 'response', listener: (response: FixtureResponseLike) => void): void;
+  on(event: 'websocket', listener: (socket: FixtureSocketLike) => void): void;
+}
+
+interface ReplaySocketLike {
+  onMessage(handler: (message: string | Buffer) => void): void;
+  send(message: string | Buffer): void;
 }
 
 export interface ReplayPageLike {
-  on?: (...args: any[]) => any;
-  route: (...args: any[]) => any;
-  routeWebSocket: (...args: any[]) => any;
+  route(
+    pattern: string,
+    handler: (route: FixtureRouteLike, request: FixtureRequestLike) => Promise<void>
+  ): FixtureAction;
+  routeWebSocket(pattern: (url: URL) => boolean, handler: (socket: ReplaySocketLike) => void): FixtureAction;
 }
-/* eslint-enable @typescript-eslint/no-explicit-any */
 
 export interface PlaywrightFixtureAdapter {
   assertComplete(): void;

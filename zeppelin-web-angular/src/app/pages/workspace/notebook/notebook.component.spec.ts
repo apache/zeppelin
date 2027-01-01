@@ -37,6 +37,24 @@ vi.mock('./paragraph/paragraph.component', () => ({
 
 import { NotebookComponent } from './notebook.component';
 
+const createNote = (): NonNullable<NotebookComponent['note']> => ({
+  id: 'note-b',
+  name: 'Notebook',
+  path: '/Notebook',
+  defaultInterpreterGroup: 'spark',
+  paragraphs: [],
+  noteParams: {},
+  noteForms: {},
+  angularObjects: {},
+  config: {
+    releaseresource: false,
+    isZeppelinNotebookCronEnable: false,
+    looknfeel: 'default',
+    personalizedMode: 'false'
+  },
+  info: {}
+});
+
 const createComponent = () => {
   const messageService = {
     receive: vi.fn(() => NEVER),
@@ -218,23 +236,7 @@ describe('NotebookComponent', () => {
   it('uses the paragraph added envelope msgId for local focus', () => {
     const { component, messageService } = createComponent();
 
-    component.note = {
-      id: 'note-b',
-      name: 'Notebook',
-      path: '/Notebook',
-      defaultInterpreterGroup: 'spark',
-      paragraphs: [],
-      noteParams: {},
-      noteForms: {},
-      angularObjects: {},
-      config: {
-        releaseresource: false,
-        isZeppelinNotebookCronEnable: false,
-        looknfeel: 'default',
-        personalizedMode: 'false'
-      },
-      info: {}
-    };
+    component.note = createNote();
 
     const message: WebSocketMessage<MessageReceiveDataTypeMap, OP.PARAGRAPH_ADDED> = {
       op: OP.PARAGRAPH_ADDED,
@@ -411,11 +413,7 @@ describe('NotebookComponent', () => {
 
   it('retires the assistant before the next route note loads and ignores old NOTE replies', () => {
     const { component, params, routeParams, messageService } = createComponent();
-    const oldNote = {
-      id: 'note-b',
-      config: {},
-      paragraphs: []
-    } as NonNullable<typeof component.note>;
+    const oldNote = createNote();
     component.note = oldNote;
     const retire = vi.fn();
     component.assistantHost = { retire } as unknown as AssistantHostComponent;
