@@ -948,7 +948,7 @@ public class ZeppelinConfiguration {
   public boolean isEventBusEnabled() { return getBoolean(ConfVars.ZEPPELIN_EVENTBUS_ENABLED); }
 
   public DEFAULT_UI getDefaultUi() {
-    return DEFAULT_UI.valueOf(getString(ConfVars.ZEPPELIN_DEFAULT_UI).toUpperCase());
+    return DEFAULT_UI.valueOf(getString(ConfVars.ZEPPELIN_DEFAULT_UI).toUpperCase(Locale.ROOT));
   }
 
   /**
