@@ -208,8 +208,10 @@ public class NotebookRepoSync implements NotebookRepoWithVersionControl {
 
   @Override
   public void remove(String noteId, String notePath, AuthenticationInfo subject) throws IOException {
-    for (NotebookRepo repo : repos) {
-      removeOrConfirmAbsent(repo, noteId, notePath, subject);
+    // Notes are listed and loaded from the primary storage only. Remove the note from it last,
+    // so that a failure in another storage leaves a note that can still be loaded and removed.
+    for (int i = repos.size() - 1; i >= 0; i--) {
+      removeOrConfirmAbsent(repos.get(i), noteId, notePath, subject);
     }
   }
 
