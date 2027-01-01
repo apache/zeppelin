@@ -20,7 +20,7 @@ package org.apache.zeppelin.notebook.scheduler;
 public class NoSchedulerService implements SchedulerService {
   @Override
   public boolean refreshCron(String noteId) {
-    return false;
+    return true;
   }
 
   @Override

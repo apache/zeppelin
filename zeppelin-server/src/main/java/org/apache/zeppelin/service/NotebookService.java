@@ -994,8 +994,13 @@ public class NotebookService {
             return null;
           }
         } else {
-          if (config.get("cron") != null) {
-            AuthenticationInfo requestingAuth = new AuthenticationInfo((String) config.get("cronExecutingUser"), (String) config.get("cronExecutingRoles"), null);
+          String cronExecutingUser = (String) config.get("cronExecutingUser");
+          String cronExecutingRoles = (String) config.get("cronExecutingRoles");
+          if (config.get("cron") != null
+              || StringUtils.isNotBlank(cronExecutingUser)
+              || StringUtils.isNotBlank(cronExecutingRoles)) {
+            AuthenticationInfo requestingAuth = new AuthenticationInfo(
+                cronExecutingUser, cronExecutingRoles, null);
 
             String requestCronUser = requestingAuth.getUser();
             Set<String> requestCronRoles = requestingAuth.getRoles();
@@ -1164,6 +1169,9 @@ public class NotebookService {
         try {
           Note resultNote = notebook.setNoteRevision(noteId, note.getPath(), revisionId,
               context.getAutheInfo());
+          if (!schedulerService.refreshCron(noteId)) {
+            throw new IOException("Failed to reconcile the cron schedule for note " + noteId);
+          }
           callback.onSuccess(resultNote, context);
         } catch (Exception e) {
           callback.onFailure(new IOException("Fail to set given note revision", e), context);

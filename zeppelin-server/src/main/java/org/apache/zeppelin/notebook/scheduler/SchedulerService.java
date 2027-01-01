@@ -21,7 +21,8 @@ public interface SchedulerService {
 
   /**
    * @param noteId
-   * @return return true if the cron refresh was successfull
+   * @return true if the refresh completed without a scheduler or note access error;
+   *     successfully removing an obsolete schedule is also a successful refresh
    */
   boolean refreshCron(String noteId);
 

@@ -18,6 +18,7 @@
 package org.apache.zeppelin.notebook;
 
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
+import org.apache.zeppelin.conf.ZeppelinConfiguration.ConfVars;
 import org.apache.zeppelin.notebook.exception.NotePathAlreadyExistsException;
 import org.apache.zeppelin.notebook.repo.InMemoryNotebookRepo;
 import org.apache.zeppelin.user.AuthenticationInfo;
@@ -38,12 +39,15 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 class NoteManagerTest {
   private NoteManager noteManager;
@@ -353,6 +357,106 @@ class NoteManagerTest {
             "notesInfo entry " + noteId + " no longer resolves to a note");
       }
     }
+  }
+
+  @Test
+  void testRevisionRestoreWaitsForScheduledExecution() throws Exception {
+    Note note = createNote("/scheduled/note");
+    noteManager.saveNote(note);
+    CountDownLatch readerEntered = new CountDownLatch(1);
+    CountDownLatch releaseReader = new CountDownLatch(1);
+    CountDownLatch updateAttempted = new CountDownLatch(1);
+    CountDownLatch updateEntered = new CountDownLatch(1);
+    AtomicReference<Throwable> updateFailure = new AtomicReference<>();
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    Thread updateThread = new Thread(() -> {
+      updateAttempted.countDown();
+      try {
+        noteManager.processNoteForRevisionRestore(note.getId(), current -> {
+          updateEntered.countDown();
+          return null;
+        });
+      } catch (Throwable t) {
+        updateFailure.set(t);
+      }
+    }, "note-revision-update");
+    try {
+      Future<?> reader = pool.submit(() ->
+          noteManager.processNoteForScheduledExecution(note.getId(), current -> {
+        readerEntered.countDown();
+        try {
+          assertTrue(releaseReader.await(10, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException("Interrupted while holding the note read lock", e);
+        }
+        return null;
+      }));
+      assertTrue(readerEntered.await(10, TimeUnit.SECONDS));
+
+      updateThread.start();
+      assertTrue(updateAttempted.await(10, TimeUnit.SECONDS));
+      awaitBlocked(updateThread);
+      assertEquals(1, updateEntered.getCount(),
+          "revision replacement must wait for an active scheduled execution");
+      releaseReader.countDown();
+      reader.get(10, TimeUnit.SECONDS);
+      updateThread.join(TimeUnit.SECONDS.toMillis(10));
+      assertFalse(updateThread.isAlive());
+      if (updateFailure.get() != null) {
+        throw new AssertionError("Revision replacement failed", updateFailure.get());
+      }
+      assertEquals(0, updateEntered.getCount());
+    } finally {
+      releaseReader.countDown();
+      updateThread.interrupt();
+      updateThread.join(TimeUnit.SECONDS.toMillis(10));
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  void testReaderProcessesNoteEvictedDuringLoad() throws Exception {
+    ZeppelinConfiguration cacheConf = ZeppelinConfiguration.load();
+    cacheConf.setProperty(ConfVars.ZEPPELIN_NOTE_CACHE_THRESHOLD.getVarName(), "1");
+    NoteParser cacheParser = new GsonNoteParser(cacheConf);
+    InMemoryNotebookRepo repo = new InMemoryNotebookRepo();
+    repo.init(cacheConf, cacheParser);
+    NoteManager cacheManager = new NoteManager(repo, cacheConf);
+    Note lockedNote = new Note(
+        "/locked", "test", null, null, null, null, null, cacheConf, cacheParser);
+    Note targetNote = new Note(
+        "/target", "test", null, null, null, null, null, cacheConf, cacheParser);
+    cacheManager.saveNote(lockedNote);
+
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    lockedNote.getLock().readLock().lock();
+    try {
+      // With a one-entry cache, the locked eldest entry makes LRU cleanup evict the newly saved
+      // target. Loading it again may be evicted for the same legitimate reason.
+      cacheManager.saveNote(targetNote);
+      Future<Note> reader = pool.submit(() ->
+          cacheManager.processNoteForScheduledExecution(targetNote.getId(), current -> current));
+      assertSame(targetNote, reader.get(10, TimeUnit.SECONDS));
+    } finally {
+      lockedNote.getLock().readLock().unlock();
+      pool.shutdownNow();
+    }
+  }
+
+  private static void awaitBlocked(Thread thread) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (System.nanoTime() < deadline) {
+      Thread.State state = thread.getState();
+      if (state == Thread.State.WAITING || state == Thread.State.BLOCKED) {
+        return;
+      }
+      if (state == Thread.State.TERMINATED) {
+        fail("Revision replacement completed before the scheduled execution was released");
+      }
+      Thread.sleep(10);
+    }
+    fail("Revision replacement did not block on the scheduled execution");
   }
 
   private void runConcurrently(List<Runnable> tasks) throws Exception {

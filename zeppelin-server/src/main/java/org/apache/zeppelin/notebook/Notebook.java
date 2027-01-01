@@ -76,6 +76,8 @@ import org.slf4j.LoggerFactory;
  */
 public class Notebook {
   private static final Logger LOGGER = LoggerFactory.getLogger(Notebook.class);
+  private static final Set<String> CRON_CONFIG_KEYS = Set.of(
+      "cron", "cronExecutingUser", "cronExecutingRoles", "releaseresource");
 
   private AuthorizationService authorizationService;
   private NoteManager noteManager;
@@ -417,7 +419,9 @@ public class Notebook {
               newNote.addCloneParagraph(p, subject);
             }
 
-            newNote.setConfig(new HashMap<>(note.getConfig()));
+            Map<String, Object> clonedConfig = new HashMap<>(note.getConfig());
+            removeCronConfig(clonedConfig);
+            newNote.setConfig(clonedConfig);
             newNote.setInfo(new HashMap<>(note.getInfo()));
             newNote.setDefaultInterpreterGroup(note.getDefaultInterpreterGroup());
             newNote.setNoteForms(new HashMap<>(note.getNoteForms()));
@@ -495,21 +499,36 @@ public class Notebook {
    * @throws IOException when fail to get it from {@link NotebookRepo}
    */
   public <T> T processNote(String noteId, boolean reload, NoteProcessor<T> noteProcessor) throws IOException {
-    return noteManager.processNote(noteId, reload, note -> {
-      if (note == null) {
-        return noteProcessor.process(note);
-      }
-      note.setInterpreterFactory(replFactory);
-      note.setInterpreterSettingManager(interpreterSettingManager);
-      note.setParagraphJobListener(paragraphJobListener);
-      note.setNoteEventListeners(noteEventListeners);
-      note.setCredentials(credentials);
-      for (final Paragraph p : note.getParagraphs()) {
-        p.setNote(note);
-      }
-      return noteProcessor.process(note);
-    });
+    return noteManager.processNote(
+        noteId, reload, note -> initializeAndProcessNote(note, noteProcessor));
+  }
 
+  public <T> T processNoteForScheduledExecution(
+      String noteId, NoteProcessor<T> noteProcessor) throws IOException {
+    return noteManager.processNoteForScheduledExecution(
+        noteId, note -> initializeAndProcessNote(note, noteProcessor));
+  }
+
+  private <T> T processNoteForRevisionRestore(String noteId, NoteProcessor<T> noteProcessor)
+      throws IOException {
+    return noteManager.processNoteForRevisionRestore(
+        noteId, note -> initializeAndProcessNote(note, noteProcessor));
+  }
+
+  private <T> T initializeAndProcessNote(Note note, NoteProcessor<T> noteProcessor)
+      throws IOException {
+    if (note == null) {
+      return noteProcessor.process(null);
+    }
+    note.setInterpreterFactory(replFactory);
+    note.setInterpreterSettingManager(interpreterSettingManager);
+    note.setParagraphJobListener(paragraphJobListener);
+    note.setNoteEventListeners(noteEventListeners);
+    note.setCredentials(credentials);
+    for (Paragraph paragraph : note.getParagraphs()) {
+      paragraph.setNote(note);
+    }
+    return noteProcessor.process(note);
   }
 
   public String getNoteIdByPath(String notePath) throws IOException {
@@ -629,14 +648,29 @@ public class Notebook {
 
   public Note setNoteRevision(String noteId, String notePath, String revisionId, AuthenticationInfo subject)
       throws IOException {
-    if (((NotebookRepoSync) notebookRepo).isRevisionSupportedInDefaultRepo()) {
-      Note note = ((NotebookRepoWithVersionControl) notebookRepo)
-              .setNoteRevision(noteId, notePath, revisionId, subject);
-      noteManager.saveNote(note);
-      return note;
-    } else {
-      return null;
+    if (!((NotebookRepoSync) notebookRepo).isRevisionSupportedInDefaultRepo()) {
+      throw new IOException("Notebook repository does not support revisions");
     }
+    return processNoteForRevisionRestore(noteId, currentNote -> {
+      if (currentNote == null) {
+        throw new IOException("Note " + noteId + " not found");
+      }
+      if (!StringUtils.equals(notePath, currentNote.getPath())) {
+        throw new IOException("Note " + noteId + " changed while restoring its revision");
+      }
+      Note revisionNote = ((NotebookRepoWithVersionControl) notebookRepo)
+          .get(noteId, notePath, revisionId, subject);
+      if (revisionNote == null) {
+        throw new IOException("Revision " + revisionId + " of note " + noteId + " not found");
+      }
+      removeCronConfig(revisionNote.getConfig());
+      noteManager.saveNote(revisionNote, subject);
+      return revisionNote;
+    });
+  }
+
+  private static void removeCronConfig(Map<String, Object> config) {
+    CRON_CONFIG_KEYS.forEach(config::remove);
   }
 
   public Note getNoteByRevision(String noteId, String notePath,

@@ -42,9 +42,15 @@ public class CronJob implements org.quartz.Job {
     Notebook notebook = (Notebook) jobDataMap.get("notebook");
 
     try {
-      notebook.processNote(noteId, note -> {
+      notebook.processNoteForScheduledExecution(noteId, note -> {
         if (note == null) {
           LOGGER.warn("Failed to run CronJob of note: {} because there's no such note", noteId);
+          context.setResult(RESULT_FAILED);
+          return null;
+        }
+        Object cron = note.getConfig().get("cron");
+        if (!(cron instanceof String) || StringUtils.isBlank((String) cron)) {
+          LOGGER.warn("Skip CronJob of note: {} because it is no longer scheduled", noteId);
           context.setResult(RESULT_FAILED);
           return null;
         }
