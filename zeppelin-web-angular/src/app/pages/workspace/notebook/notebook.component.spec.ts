@@ -101,7 +101,8 @@ afterEach(() => {
 
 describe('NotebookComponent', () => {
   it('ignores repeated removals and leaves focus alone when another paragraph is removed', () => {
-    const { component } = createComponent();
+    const { component, ngZService } = createComponent();
+    const removeBindings = vi.spyOn(ngZService, 'removeParagraphBindings');
     const paragraphs = ['A', 'B', 'C'].map(id => ({ id, config: {} }));
     const focusEditor = vi.fn();
     component.note = { id: 'note-b', config: {}, paragraphs } as NonNullable<typeof component.note>;
@@ -115,10 +116,12 @@ describe('NotebookComponent', () => {
     component.removeParagraph({ id: 'A' });
 
     expect(component.note.paragraphs.map(p => p.id)).toEqual(['B', 'C']);
+    expect(removeBindings).toHaveBeenCalledExactlyOnceWith('A');
     expect(focusEditor).not.toHaveBeenCalled();
   });
 
   it.each([
+    ['A', 'B'],
     ['B', 'C'],
     ['C', 'B']
   ])('moves focus from removed paragraph %s to %s', (removed, next) => {
