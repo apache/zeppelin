@@ -564,25 +564,36 @@ public class Notebook {
 
   public void removeFolder(String folderPath, AuthenticationInfo subject) throws IOException {
     LOGGER.info("Remove folder {}", folderPath);
-    // Notes must be loaded and their remove listeners fired before the folder (and its
-    // underlying repo storage) is deleted, otherwise the note content is no longer
-    // available to run the same per-note cleanup as removeNote(String, AuthenticationInfo).
+    // Load the notes before deleting the folder so their content remains available for
+    // per-note cleanup. Mark them removed to block saves during deletion, but keep their
+    // authorization records and restore the removal state if repository deletion fails.
     List<NoteInfo> noteInfos = noteManager.getNoteInfoRecursively(folderPath);
+    List<Note> notes = new ArrayList<>();
     for (NoteInfo noteInfo : noteInfos) {
       processNote(noteInfo.getId(),
         note -> {
           if (note != null) {
             note.setRemoved(true);
-            authorizationService.removeNoteAuth(note.getId());
-            fireNoteRemoveEvent(note, subject);
-            if (zConf.isEventBusEnabled()) {
-              eventBus.post(new NoteRemovedEvent(note, subject));
-            }
+            notes.add(note);
           }
           return null;
         });
     }
-    noteManager.removeFolder(folderPath, subject);
+    try {
+      noteManager.removeFolder(folderPath, subject);
+    } catch (IOException e) {
+      for (Note note : notes) {
+        note.setRemoved(false);
+      }
+      throw e;
+    }
+    for (Note note : notes) {
+      authorizationService.removeNoteAuth(note.getId());
+      fireNoteRemoveEvent(note, subject);
+      if (zConf.isEventBusEnabled()) {
+        eventBus.post(new NoteRemovedEvent(note, subject));
+      }
+    }
   }
 
   public void emptyTrash(AuthenticationInfo subject) throws IOException {
