@@ -212,6 +212,13 @@ public class SessionManagerService {
 
   private void updateSessionState(Session session) {
     SessionInfo sessionInfo = session.info;
+    if (session.interpreterGroupClosed
+        || SessionState.STOPPED.name().equals(sessionInfo.getState())) {
+      // STOPPED is terminal until every cleanup phase succeeds. In particular, a failed group
+      // close or backing-note removal must not let a later status refresh revive the session.
+      sessionInfo.setState(SessionState.STOPPED.name());
+      return;
+    }
     if (!session.interpreterGroupResolved) {
       try {
         ManagedInterpreterGroup executedGroup = findExecutedInterpreterGroup(session);

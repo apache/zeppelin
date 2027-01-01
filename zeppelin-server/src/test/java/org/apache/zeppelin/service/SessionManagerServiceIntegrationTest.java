@@ -27,11 +27,14 @@ import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
 import org.apache.zeppelin.notebook.AuthorizationService;
 import org.apache.zeppelin.notebook.Note;
+import org.apache.zeppelin.notebook.NoteManager;
 import org.apache.zeppelin.notebook.Notebook;
 import org.apache.zeppelin.notebook.Paragraph;
+import org.apache.zeppelin.notebook.repo.InMemoryNotebookRepo;
 import org.apache.zeppelin.notebook.scheduler.SchedulerService;
 import org.apache.zeppelin.scheduler.ExecutorFactory;
 import org.apache.zeppelin.user.AuthenticationInfo;
+import org.apache.zeppelin.user.Credentials;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -39,6 +42,7 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -54,6 +58,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -121,6 +126,56 @@ class SessionManagerServiceIntegrationTest extends AbstractInterpreterTest {
     assertNull(sessionManager.getSessionInfo(session.getSessionId(), owner));
     verify(sessionProcess).stop();
     verify(ordinaryProcess, never()).stop();
+  }
+
+  @Test
+  void expiredSessionRetriesBackingNoteRemovalAfterRepositoryFailure() throws Exception {
+    String ownerName = "owner";
+    AuthenticationInfo owner = new AuthenticationInfo(ownerName);
+    FailOnceRemoveNotebookRepo repo = new FailOnceRemoveNotebookRepo();
+    NoteManager retryNoteManager = new NoteManager(repo, zConf);
+    AuthorizationService retryAuthorizationService =
+        new AuthorizationService(retryNoteManager, zConf, storage);
+    Notebook retryNotebook = new Notebook(zConf, retryAuthorizationService, repo,
+        retryNoteManager, interpreterFactory, interpreterSettingManager,
+        new Credentials(zConf, storage), eventBus);
+    interpreterSettingManager.setNotebook(retryNotebook);
+
+    zConf.setProperty(
+        ZeppelinConfiguration.ConfVars.ZEPPELIN_SESSION_CHECK_INTERVAL.getVarName(), "3600000");
+    SessionManagerService sessionManager =
+        new SessionManagerService(retryNotebook, interpreterSettingManager, zConf);
+    SessionInfo session = sessionManager.createSession("test", owner);
+    Note sessionNote = retryNotebook.processNote(session.getNoteId(), note -> note);
+    ExecutionContext sessionContext = sessionNote.getExecutionContext();
+    sessionContext.setUser(ownerName);
+    sessionContext.setInterpreterGroupId(session.getSessionId());
+    InterpreterSetting interpreterSetting = interpreterSettingManager.getByName("test");
+    Interpreter sessionInterpreter = interpreterSetting.getDefaultInterpreter(sessionContext);
+    ManagedInterpreterGroup sessionGroup =
+        (ManagedInterpreterGroup) sessionInterpreter.getInterpreterGroup();
+    RemoteInterpreterProcess sessionProcess = mock(RemoteInterpreterProcess.class);
+    when(sessionProcess.isRunning()).thenReturn(true, false);
+    setRemoteInterpreterProcess(sessionGroup, sessionProcess);
+    Paragraph sessionParagraph = sessionNote.addNewParagraph(owner);
+    sessionParagraph.setInterpreter(sessionInterpreter);
+
+    assertEquals("RUNNING",
+        sessionManager.getSessionInfo(session.getSessionId(), owner).getState());
+
+    sessionManager.checkSessions();
+
+    assertEquals(1, repo.removeAttempts.get());
+    assertTrue(retryNotebook.containsNoteById(session.getNoteId()));
+    assertEquals("STOPPED",
+        sessionManager.getSessionInfo(session.getSessionId(), owner).getState());
+
+    sessionManager.checkSessions();
+
+    assertEquals(2, repo.removeAttempts.get());
+    assertFalse(retryNotebook.containsNoteById(session.getNoteId()));
+    assertNull(sessionManager.getSessionInfo(session.getSessionId(), owner));
+    verify(sessionProcess, times(1)).stop();
   }
 
   @Test
@@ -489,5 +544,20 @@ class SessionManagerServiceIntegrationTest extends AbstractInterpreterTest {
     Field field = ManagedInterpreterGroup.class.getDeclaredField("remoteInterpreterProcess");
     field.setAccessible(true);
     field.set(group, process);
+  }
+
+  private static class FailOnceRemoveNotebookRepo extends InMemoryNotebookRepo {
+    private final AtomicBoolean failNextRemove = new AtomicBoolean(true);
+    private final AtomicInteger removeAttempts = new AtomicInteger();
+
+    @Override
+    public void remove(String noteId, String notePath, AuthenticationInfo subject)
+        throws IOException {
+      removeAttempts.incrementAndGet();
+      if (failNextRemove.compareAndSet(true, false)) {
+        throw new IOException("Injected remove failure");
+      }
+      super.remove(noteId, notePath, subject);
+    }
   }
 }

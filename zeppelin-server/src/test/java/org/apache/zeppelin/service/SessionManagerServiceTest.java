@@ -196,7 +196,11 @@ class SessionManagerServiceTest {
     assertThrows(IOException.class, () -> service.stopSession(sessionId, owner));
     verify(notebook, never()).clearRetainedSessionInterpreterGroup(
         session.getNoteId(), sessionId);
-    assertSessionEquals(session, service.getSessionInfo(sessionId, owner));
+    SessionInfo cleanupPending = service.getSessionInfo(sessionId, owner);
+    assertNotNull(cleanupPending);
+    assertEquals(session.getSessionId(), cleanupPending.getSessionId());
+    assertEquals(session.getNoteId(), cleanupPending.getNoteId());
+    assertEquals(SessionManagerService.SessionState.STOPPED.name(), cleanupPending.getState());
     assertFalse(service.stopSession(sessionId, otherUser));
     assertTrue(service.stopSession(sessionId, owner));
     verify(notebook).clearRetainedSessionInterpreterGroup(session.getNoteId(), sessionId);
