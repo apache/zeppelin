@@ -542,6 +542,7 @@ class NotebookServiceTest {
     doReturn(revisionNote).when(notebookSpy).setNoteRevision(
         eq(noteId), eq("/revision/note"), eq("revision-id"), any(AuthenticationInfo.class));
     SchedulerService schedulerService = mock(SchedulerService.class);
+    when(schedulerService.refreshCron(noteId)).thenReturn(true);
     NotebookService service =
         new NotebookService(notebookSpy, authorizationService, zConf, schedulerService);
 
@@ -550,6 +551,28 @@ class NotebookServiceTest {
 
     verify(schedulerService).refreshCron(noteId);
     verify(callback).onSuccess(revisionNote, context);
+  }
+
+  @Test
+  void testSetNoteRevisionReportsCronRefreshFailure() throws IOException {
+    String noteId = notebookService.createNote(
+        "/revision/scheduler_failure", "test", true, context, callback);
+    Notebook notebookSpy = spy(notebook);
+    Note revisionNote = new Note();
+    doReturn(revisionNote).when(notebookSpy).setNoteRevision(
+        eq(noteId), eq("/revision/scheduler_failure"), eq("revision-id"),
+        any(AuthenticationInfo.class));
+    SchedulerService schedulerService = mock(SchedulerService.class);
+    when(schedulerService.refreshCron(noteId)).thenReturn(false);
+    NotebookService service =
+        new NotebookService(notebookSpy, authorizationService, zConf, schedulerService);
+
+    reset(callback);
+    service.setNoteRevision(noteId, "revision-id", context, callback);
+
+    verify(schedulerService).refreshCron(noteId);
+    verify(callback).onFailure(any(IOException.class), eq(context));
+    verify(callback, never()).onSuccess(any(), eq(context));
   }
 
   @Test

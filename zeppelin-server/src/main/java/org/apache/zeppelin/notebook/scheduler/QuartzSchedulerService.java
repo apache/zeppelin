@@ -48,9 +48,14 @@ public class QuartzSchedulerService implements SchedulerService {
   @Inject
   public QuartzSchedulerService(ZeppelinConfiguration zConf, Notebook notebook)
       throws SchedulerException {
+    this(zConf, notebook, new StdSchedulerFactory().getScheduler());
+  }
+
+  QuartzSchedulerService(ZeppelinConfiguration zConf, Notebook notebook, Scheduler scheduler)
+      throws SchedulerException {
     this.zConf = zConf;
     this.notebook = notebook;
-    this.scheduler = getScheduler();
+    this.scheduler = scheduler;
     this.scheduler.getListenerManager().addJobListener(new MetricCronJobListener());
     this.scheduler.getListenerManager().addTriggerListener(new ZeppelinCronJobTriggerListerner());
     this.scheduler.start();
@@ -58,38 +63,35 @@ public class QuartzSchedulerService implements SchedulerService {
     notebook.addInitConsumer(this::refreshCron);
   }
 
-
-  private Scheduler getScheduler() throws SchedulerException {
-    return new StdSchedulerFactory().getScheduler();
-  }
-
   @Override
   public boolean refreshCron(String noteId) {
-    removeCron(noteId);
+    if (!removeCron(noteId)) {
+      return false;
+    }
     try {
       return notebook.processNote(noteId,
         note -> {
           if (note == null) {
             LOGGER.warn("Skip refresh cron of note: {} because there's no such note", noteId);
-            return false;
+            return true;
           }
           if (note.isTrash()) {
             LOGGER.warn("Skip refresh cron of note: {} because it is in trash", noteId);
-            return false;
+            return true;
           }
           Map<String, Object> config = note.getConfig();
           if (config == null) {
             LOGGER.warn("Skip refresh cron of note: {} because its config is empty.", noteId);
-            return false;
+            return true;
           }
           if (!note.isCronSupported(zConf)) {
             LOGGER.warn("Skip refresh cron of note {} because its cron is not enabled.", noteId);
-            return false;
+            return true;
           }
           String cronExpr = (String) note.getConfig().get("cron");
           if (StringUtils.isBlank(cronExpr)) {
             LOGGER.warn("Skip refresh cron of note: {} because its cron expression is empty.", noteId);
-            return false;
+            return true;
           }
           JobDataMap jobDataMap = new JobDataMap();
           jobDataMap.put("notebook", notebook);
@@ -141,11 +143,13 @@ public class QuartzSchedulerService implements SchedulerService {
     }
   }
 
-  private void removeCron(String id) {
+  private boolean removeCron(String id) {
     try {
       scheduler.deleteJob(new JobKey(id, "note"));
+      return true;
     } catch (SchedulerException e) {
-      LOGGER.error("Can't remove quertz {}", id, e);
+      LOGGER.error("Can't remove Quartz job {}", id, e);
+      return false;
     }
   }
 }

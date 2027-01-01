@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
@@ -61,6 +62,8 @@ public class NoteManager {
   public static final String TRASH_FOLDER = "~Trash";
   private NotebookRepo notebookRepo;
   private NoteCache noteCache;
+  private final Map<String, NoteScheduleLock> noteScheduleLocks =
+      new ConcurrentHashMap<>();
   private final ZeppelinConfiguration zConf;
 
   /**
@@ -375,6 +378,61 @@ public class NoteManager {
     String notePath = tree.notesInfo.get(noteId);
     NoteNode noteNode = getNoteNode(tree, notePath);
     return noteNode.loadAndProcessNote(reload, noteProcessor);
+  }
+
+  /**
+   * Process a scheduled execution under the read side of the stable per-note schedule lock.
+   */
+  public <T> T processNoteForScheduledExecution(
+      String noteId, NoteProcessor<T> noteProcessor) throws IOException {
+    return processNoteWithScheduleLock(noteId, false, noteProcessor);
+  }
+
+  /**
+   * Replace a note revision under the write side of the stable per-note schedule lock.
+   */
+  public <T> T processNoteForRevisionRestore(String noteId, NoteProcessor<T> noteProcessor)
+      throws IOException {
+    return processNoteWithScheduleLock(noteId, true, noteProcessor);
+  }
+
+  private <T> T processNoteWithScheduleLock(
+      String noteId, boolean exclusive, NoteProcessor<T> noteProcessor) throws IOException {
+    if (noteId == null) {
+      return noteProcessor.process(null);
+    }
+    NoteScheduleLock scheduleLock = retainNoteScheduleLock(noteId);
+    Lock lock = exclusive ? scheduleLock.lock.writeLock() : scheduleLock.lock.readLock();
+    lock.lock();
+    try {
+      return processNote(noteId, false, noteProcessor);
+    } finally {
+      lock.unlock();
+      releaseNoteScheduleLock(noteId, scheduleLock);
+    }
+  }
+
+  private NoteScheduleLock retainNoteScheduleLock(String noteId) {
+    return noteScheduleLocks.compute(noteId, (ignored, current) -> {
+      NoteScheduleLock retained = current == null ? new NoteScheduleLock() : current;
+      retained.users++;
+      return retained;
+    });
+  }
+
+  private void releaseNoteScheduleLock(String noteId, NoteScheduleLock scheduleLock) {
+    noteScheduleLocks.computeIfPresent(noteId, (ignored, current) -> {
+      if (current != scheduleLock) {
+        return current;
+      }
+      current.users--;
+      return current.users == 0 ? null : current;
+    });
+  }
+
+  private static final class NoteScheduleLock {
+    private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock(true);
+    private int users;
   }
 
   /**
@@ -695,27 +753,34 @@ public class NoteManager {
      */
     public <T> T loadAndProcessNote(boolean reload, NoteProcessor<T> noteProcessor)
         throws IOException {
-      // load note
       Note note;
       synchronized (this) {
         note = noteCache.getNote(noteInfo.getId());
         if (note == null || reload) {
-          note = notebookRepo.get(noteInfo.getId(), noteInfo.getPath(), AuthenticationInfo.ANONYMOUS);
-          if (parent.toString().equals("/")) {
-            note.setPath("/" + note.getName());
-          } else {
-            note.setPath(parent.toString() + "/" + note.getName());
+          note = notebookRepo.get(
+              noteInfo.getId(), noteInfo.getPath(), AuthenticationInfo.ANONYMOUS);
+          if (note != null) {
+            if (parent.toString().equals("/")) {
+              note.setPath("/" + note.getName());
+            } else {
+              note.setPath(parent.toString() + "/" + note.getName());
+            }
+            note.setCronSupported(zConf);
+            noteCache.putNote(note);
           }
-          note.setCronSupported(zConf);
-          noteCache.putNote(note);
         }
       }
+
+      if (note == null) {
+        return noteProcessor.process(null);
+      }
+
+      Lock noteLock = note.getLock().readLock();
+      noteLock.lock();
       try {
-        note.getLock().readLock().lock();
-        // process note
         return noteProcessor.process(note);
       } finally {
-        note.getLock().readLock().unlock();
+        noteLock.unlock();
       }
     }
 

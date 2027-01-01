@@ -82,6 +82,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -1167,6 +1168,11 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
     when(notebookRepo.isRevisionSupportedInDefaultRepo()).thenReturn(true);
     when(notebookRepo.get("note-id", "/note", "revision-id", subject))
         .thenReturn(revisionNote);
+    Note currentNote = new Note();
+    currentNote.setId("note-id");
+    currentNote.setPath("/note");
+    when(noteManager.processNoteForRevisionRestore(eq("note-id"), any())).thenAnswer(invocation ->
+        invocation.getArgument(1, Notebook.NoteProcessor.class).process(currentNote));
     Notebook revisionNotebook = new Notebook(zConf, authorizationService, notebookRepo,
         noteManager, interpreterFactory, interpreterSettingManager, credentials, null);
 
@@ -1192,6 +1198,11 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
     when(notebookRepo.isRevisionSupportedInDefaultRepo()).thenReturn(true);
     when(notebookRepo.get("note-id", "/note", "missing-revision", subject))
         .thenReturn(null);
+    Note currentNote = new Note();
+    currentNote.setId("note-id");
+    currentNote.setPath("/note");
+    when(noteManager.processNoteForRevisionRestore(eq("note-id"), any())).thenAnswer(invocation ->
+        invocation.getArgument(1, Notebook.NoteProcessor.class).process(currentNote));
     Notebook revisionNotebook = new Notebook(zConf, authorizationService, notebookRepo,
         noteManager, interpreterFactory, interpreterSettingManager, credentials, null);
 

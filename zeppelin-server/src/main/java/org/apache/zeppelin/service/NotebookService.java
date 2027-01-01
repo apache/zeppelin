@@ -1137,7 +1137,9 @@ public class NotebookService {
         try {
           Note resultNote = notebook.setNoteRevision(noteId, note.getPath(), revisionId,
               context.getAutheInfo());
-          schedulerService.refreshCron(noteId);
+          if (!schedulerService.refreshCron(noteId)) {
+            throw new IOException("Failed to reconcile the cron schedule for note " + noteId);
+          }
           callback.onSuccess(resultNote, context);
         } catch (Exception e) {
           callback.onFailure(new IOException("Fail to set given note revision", e), context);
