@@ -116,6 +116,7 @@ describe('NotebookComponent', () => {
     component.removeParagraph({ id: 'A' });
 
     expect(component.note.paragraphs.map(p => p.id)).toEqual(['B', 'C']);
+    expect(component.selectId).toBe('C');
     expect(removeBindings).toHaveBeenCalledExactlyOnceWith('A');
     expect(focusEditor).not.toHaveBeenCalled();
   });
