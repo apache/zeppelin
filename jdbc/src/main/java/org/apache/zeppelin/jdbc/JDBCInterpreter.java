@@ -56,6 +56,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
@@ -585,7 +586,7 @@ public class JDBCInterpreter extends KerberosInterpreter {
     validateConnectionUrl(connectionUrl);
 
     String authType = getProperty("zeppelin.jdbc.auth.type", "SIMPLE")
-            .trim().toUpperCase();
+            .trim().toUpperCase(Locale.ROOT);
     switch (authType) {
       case "SIMPLE":
         connection = getConnectionFromPool(connectionUrl, user, properties);
