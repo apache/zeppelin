@@ -757,6 +757,15 @@ public class KerberosRealm extends AuthorizingRealm {
           } catch (Exception ex) {
             throw new org.apache.shiro.authc.AuthenticationException(ex);
           }
+          if (signer == null) {
+            throw new org.apache.shiro.authc.AuthenticationException(
+                "Cannot verify token signature: realm not initialized");
+          }
+          try {
+            tokenStr = signer.verifyAndExtract(tokenStr);
+          } catch (SignerException ex) {
+            throw new org.apache.shiro.authc.AuthenticationException(ex);
+          }
           break;
         }
       }
