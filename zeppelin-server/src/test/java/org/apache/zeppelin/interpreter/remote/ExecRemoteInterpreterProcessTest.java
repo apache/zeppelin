@@ -128,6 +128,30 @@ class ExecRemoteInterpreterProcessTest {
     assertTrue(launchFailure.getCause() instanceof IOException, launchFailure.toString());
   }
 
+  @Test
+  @Timeout(60)
+  void registrationAfterTheLaunchTimesOutWithACompletedLauncherDoesNotMakeTheProcessRunning()
+      throws Exception {
+    // The launcher process exits with 0 (yarn-cluster mode), and the interpreter in the app does
+    // not register before the connect timeout.
+    Path pidFile = tempDir.resolve("pid");
+    Path runner = tempDir.resolve("interpreter.sh");
+    Files.write(runner,
+        ("#!/bin/sh\necho $$ > " + pidFile + "\n").getBytes(StandardCharsets.UTF_8));
+    runner.toFile().setExecutable(true);
+    HashMap<String, String> env = new HashMap<>();
+    env.put("ZEPPELIN_SPARK_YARN_CLUSTER", "true");
+    ExecRemoteInterpreterProcess process = createProcess(runner, 3000, env);
+
+    assertThrows(IOException.class, () -> process.start("anonymous"));
+    assertExits(readPid(pidFile));
+
+    // A registration that arrives after start() has already failed.
+    process.processStarted(12345, "127.0.0.1");
+
+    assertFalse(process.isRunning());
+  }
+
   private static CompletableFuture<Void> startAsync(ExecRemoteInterpreterProcess process) {
     return CompletableFuture.runAsync(() -> {
       try {

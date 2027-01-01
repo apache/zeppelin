@@ -248,8 +248,15 @@ public class ExecRemoteInterpreterProcess extends RemoteInterpreterManagedProces
         }
       }
       this.stopCatchLaunchOutput();
-      if (state == State.LAUNCHED) {
-        onTimeout();
+      synchronized (this) {
+        if (state == State.LAUNCHED) {
+          onTimeout();
+        } else if (state != State.RUNNING) {
+          // start() fails from here on. The launcher process can be COMPLETED (yarn-cluster mode)
+          // while the interpreter is still on its way, so its late registration must not make
+          // the failed launch RUNNING.
+          launchAbandoned = true;
+        }
       }
     }
 
