@@ -28,12 +28,15 @@ import org.apache.zeppelin.interpreter.InterpreterSetting;
 import org.apache.zeppelin.interpreter.InterpreterSettingManager;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.notebook.repo.NotebookRepo;
+import org.apache.zeppelin.scheduler.Job.Status;
 import org.apache.zeppelin.scheduler.Scheduler;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.apache.zeppelin.user.Credentials;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
@@ -42,12 +45,16 @@ import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.only;
 import static org.mockito.Mockito.times;
@@ -114,6 +121,82 @@ class NoteTest {
     verify(interpreterFactory, times(1)).getInterpreter(eq("spark"), any());
 
     assertEquals( pText, pCaptor.getValue().getText(), "Paragraph text");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void runAllWaitsForThePreviousParagraph(boolean blocking) throws Exception {
+    Note note = new Note("test", "test", interpreterFactory, interpreterSettingManager,
+        paragraphJobListener, credentials, noteEventListener, zConf, noteParser);
+    Paragraph first = note.addNewParagraph(anonymous);
+    first.setText("%spark first");
+    Paragraph second = note.addNewParagraph(anonymous);
+    second.setText("%spark second");
+    when(interpreterFactory.getInterpreter(eq("spark"), any())).thenReturn(interpreter);
+    when(interpreter.getInterpreterGroup()).thenReturn(interpreterGroup);
+    when(interpreterGroup.getInterpreterSetting()).thenReturn(interpreterSetting);
+    when(interpreter.getScheduler()).thenReturn(scheduler);
+    LinkedBlockingQueue<Paragraph> submissions = new LinkedBlockingQueue<>();
+    doAnswer(call -> {
+      Paragraph paragraph = call.getArgument(0);
+      paragraph.setStatus(Status.RUNNING);
+      submissions.add(paragraph);
+      return null;
+    }).when(scheduler).submit(any());
+
+    var request = CompletableFuture.runAsync(() -> {
+      try {
+        note.runAll(anonymous, blocking, false, null);
+      } catch (Exception e) {
+        throw new IllegalStateException(e);
+      }
+    });
+    try {
+      assertEquals(first, submissions.poll(5, TimeUnit.SECONDS));
+      if (!blocking) {
+        request.get(5, TimeUnit.SECONDS);
+      }
+      assertNull(submissions.poll(300, TimeUnit.MILLISECONDS),
+          "Run All submitted another paragraph while the first was running");
+      first.setStatus(Status.FINISHED);
+      assertEquals(second, submissions.poll(5, TimeUnit.SECONDS));
+    } finally {
+      first.setStatus(Status.FINISHED);
+      second.setStatus(Status.FINISHED);
+    }
+    request.get(5, TimeUnit.SECONDS);
+  }
+
+  @Test
+  void runAllSkipsMissingInterpreterButStopsAtExecutionFailure() throws Exception {
+    Note note = new Note("test", "test", interpreterFactory, interpreterSettingManager,
+        paragraphJobListener, credentials, noteEventListener, zConf, noteParser);
+    Paragraph missing = note.addNewParagraph(anonymous);
+    missing.setText("%missing a");
+    Paragraph failing = note.addNewParagraph(anonymous);
+    failing.setText("%spark b");
+    Paragraph next = note.addNewParagraph(anonymous);
+    next.setText("%spark c");
+
+    when(interpreterFactory.getInterpreter(eq("missing"), any()))
+        .thenThrow(new InterpreterNotFoundException());
+    when(interpreterFactory.getInterpreter(eq("spark"), any())).thenReturn(interpreter);
+    when(interpreter.getInterpreterGroup()).thenReturn(interpreterGroup);
+    when(interpreterGroup.getInterpreterSetting()).thenReturn(interpreterSetting);
+    when(interpreter.getScheduler()).thenReturn(scheduler);
+    doAnswer(invocation -> {
+      Paragraph paragraph = invocation.getArgument(0);
+      paragraph.setStatus(Status.ERROR);
+      return null;
+    }).when(scheduler).submit(any());
+
+    note.runAll(anonymous, true, false, null);
+
+    assertEquals(Status.ERROR, missing.getStatus());
+    assertEquals("Interpreter missing not found", missing.getReturn().message().get(0).getData());
+    verify(scheduler, only()).submit(failing);
+    assertEquals(Status.ERROR, failing.getStatus());
+    assertEquals(Status.READY, next.getStatus());
   }
 
   @Test

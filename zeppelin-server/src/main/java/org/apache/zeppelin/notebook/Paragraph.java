@@ -330,21 +330,46 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
   }
 
   /**
-   * Return true only when paragraph run successfully with state of FINISHED.
-   * @param blocking
-   * @return
+   * Executes this paragraph using the requested interpreter group.
+   *
+   * @param interpreterGroupId explicit group ID, or {@code null} for the note's binding
+   * @param blocking whether to wait for the paragraph to finish
+   * @return {@code true} for a skipped paragraph, a successful non-blocking submission,
+   *     or a blocking execution that reached {@code FINISHED}
    */
   public boolean execute(String interpreterGroupId, boolean blocking) {
     try {
       this.interpreterGroupId = interpreterGroupId;
       this.interpreter = getBindedInterpreter();
+    } catch (InterpreterNotFoundException e) {
+      setInterpreterNotFound(e);
+      return false;
+    } catch (Throwable e) {
+      setUnexpectedException(e);
+      return false;
+    }
+    return executeBound(blocking);
+  }
+
+  /**
+   * Propagates a missing binding so Run All can skip this paragraph. An execution failure
+   * returns {@code false} so Run All stops before submitting the next paragraph.
+   */
+  boolean executeAndWait(ParagraphJobListener listener) throws InterpreterNotFoundException {
+    interpreterGroupId = null;
+    interpreter = getBindedInterpreter();
+    setListener(listener);
+    return executeBound(true);
+  }
+
+  private boolean executeBound(boolean blocking) {
+    try {
       InterpreterSetting interpreterSetting = ((ManagedInterpreterGroup)
               interpreter.getInterpreterGroup()).getInterpreterSetting();
       Map<String, Object> config
               = interpreterSetting.getConfig(interpreter.getClassName());
       mergeConfig(config);
 
-      // clear output
       setResult(null);
       cleanOutputBuffer();
       cleanRuntimeInfos();
@@ -379,9 +404,6 @@ public class Paragraph extends JobWithProgressPoller<InterpreterResult> implemen
       } else {
         return true;
       }
-    } catch (InterpreterNotFoundException e) {
-      setInterpreterNotFound(e);
-      return false;
     } catch (Throwable e) {
       setUnexpectedException(e);
       return false;
