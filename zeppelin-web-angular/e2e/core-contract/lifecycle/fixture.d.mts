@@ -72,9 +72,7 @@ type AuthCaptureEnvironment = Omit<ServerCaptureEnvironment, 'directories' | 'se
 export interface LifecycleMetadata extends FixtureMetadata {
   source?: { repository: string; commit: string; serverCommit: string };
   environment?:
-    | ServerCaptureEnvironment
-    | AuthCaptureEnvironment
-    | (CaptureEnvironment & { revisionSupported: boolean });
+    ServerCaptureEnvironment | AuthCaptureEnvironment | (CaptureEnvironment & { revisionSupported: boolean });
   collaboration?: { independentBrowserContexts: true; distinctAuthenticatedUsers: boolean | null };
   routeTransition?: {
     boundary: 'browser-message';
