@@ -31,7 +31,9 @@ export class NoteCreateComponent extends MessageListenersManager implements OnIn
   noteName?: string;
   defaultInterpreter?: string;
   listOfInterpreter: InterpreterItem[] = [];
-  private awaitingCloneNameRefresh = false;
+  private noteNameEdited = false;
+  private awaitingNoteList = false;
+  private pendingCreate = false;
 
   @MessageListener(OP.INTERPRETER_SETTINGS)
   getInterpreterSettings(data: MessageReceiveDataTypeMap[OP.INTERPRETER_SETTINGS]) {
@@ -42,10 +44,18 @@ export class NoteCreateComponent extends MessageListenersManager implements OnIn
 
   @MessageListener(OP.NOTES_INFO)
   getNotes(data: MessageReceiveDataTypeMap[OP.NOTES_INFO]) {
-    if (this.cloneNote && this.awaitingCloneNameRefresh) {
-      this.awaitingCloneNameRefresh = false;
-      this.noteName = this.cloneNoteName(this.cloneNote.path, data.notes);
-      this.cdr.markForCheck();
+    this.noteListService.setNotes(data.notes);
+    this.awaitingNoteList = false;
+    if (!this.noteNameEdited) {
+      this.noteName = this.cloneNote
+        ? this.cloneNoteName(this.cloneNote.path, data.notes)
+        : this.newNoteName(this.path);
+    }
+    const pendingCreate = this.pendingCreate;
+    this.pendingCreate = false;
+    this.cdr.markForCheck();
+    if (pendingCreate) {
+      this.submitNote();
     }
   }
 
@@ -54,18 +64,21 @@ export class NoteCreateComponent extends MessageListenersManager implements OnIn
     this.nzModalRef.destroy();
   }
 
-  newNoteName(path: string) {
+  newNoteName(path?: string) {
+    const normalizedPath = (path ?? '').replace(/\/+$/, '');
+    const folder = normalizedPath.replace(/^\/+/, '');
+    const folderPrefix = folder ? `/${folder}/` : '/';
     let newCount = 1;
     this.noteListService.notes.flatList.forEach(note => {
-      const noteName = note.path;
-      if (noteName.match(/^\/Untitled Note [0-9]*$/)) {
-        const lastCount = +noteName.slice(15);
-        if (newCount <= lastCount) {
-          newCount = lastCount + 1;
-        }
+      if (!note.path.startsWith(folderPrefix)) {
+        return;
+      }
+      const match = note.path.slice(folderPrefix.length).match(/^Untitled Note (\d+)$/);
+      if (match) {
+        newCount = Math.max(newCount, Number(match[1]) + 1);
       }
     });
-    return `${path ? `${path}/` : ''}Untitled Note ${newCount}`;
+    return `${normalizedPath ? `${normalizedPath}/` : ''}Untitled Note ${newCount}`;
   }
 
   cloneNoteName(path: string, notes: NotesInfoItem[]) {
@@ -88,19 +101,20 @@ export class NoteCreateComponent extends MessageListenersManager implements OnIn
 
   setNoteName(name: string) {
     this.noteName = name;
-    this.awaitingCloneNameRefresh = false;
+    this.noteNameEdited = true;
+    this.pendingCreate = false;
   }
 
   createNote() {
     if (this.noteName === undefined) {
       return;
     }
-    if (this.cloneNote) {
-      this.awaitingCloneNameRefresh = false;
-      this.messageService.cloneNote(this.cloneNote.id, this.noteName);
-    } else {
-      this.messageService.newNote(this.noteName, this.defaultInterpreter);
+    if (this.awaitingNoteList && !this.noteNameEdited) {
+      this.pendingCreate = true;
+      return;
     }
+    this.pendingCreate = false;
+    this.submitNote();
   }
 
   constructor(
@@ -118,11 +132,22 @@ export class NoteCreateComponent extends MessageListenersManager implements OnIn
   ngOnInit() {
     if (this.cloneNote) {
       this.noteName = this.cloneNoteName(this.cloneNote.path, this.noteListService.notes.flatList);
-      this.awaitingCloneNameRefresh = true;
-      this.messageService.listNodes();
     } else {
       this.messageService.getInterpreterSettings();
-      this.noteName = this.newNoteName(this.path!);
+      this.noteName = this.newNoteName(this.path);
+    }
+    this.awaitingNoteList = this.noteListService.notes.flatList.length === 0;
+    this.messageService.listNodes();
+  }
+
+  private submitNote() {
+    if (this.noteName === undefined) {
+      return;
+    }
+    if (this.cloneNote) {
+      this.messageService.cloneNote(this.cloneNote.id, this.noteName);
+    } else {
+      this.messageService.newNote(this.noteName, this.defaultInterpreter);
     }
   }
 }
