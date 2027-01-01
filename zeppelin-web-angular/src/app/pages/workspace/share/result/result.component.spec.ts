@@ -255,6 +255,55 @@ describe('built-in visualizations without external bundles', () => {
 });
 
 describe('terminal authorization relay', () => {
+  it('does not relay a proof when a read-only viewer is denied authorization', () => {
+    const challenge = 'A'.repeat(43);
+    const origin = 'http://terminal.test';
+    const destination = document.createElement('iframe');
+    document.body.appendChild(destination);
+    const frame = destination.contentWindow!;
+    const postMessage = vi.spyOn(frame, 'postMessage');
+    Object.defineProperty(destination, 'src', {
+      value: `${origin}/#noteId=note&paragraphId=paragraph&challenge=${challenge}`
+    });
+    const nativeElement = { querySelectorAll: () => [destination], contains: () => true };
+    const deniedProof$ = new Subject<string>();
+    const createTerminalAuthorizationProof = vi.fn(() => deniedProof$);
+    const result = new NotebookParagraphResultComponent(
+      {} as Injector,
+      { nativeElement } as unknown as ElementRef<HTMLElement>,
+      { createTerminalAuthorizationProof } as unknown as NotebookService,
+      {} as ViewContainerRef,
+      {} as ChangeDetectorRef,
+      {} as RuntimeCompilerService,
+      {} as DomSanitizer,
+      {} as NgZService
+    );
+    result.noteId = 'note';
+    result.id = 'paragraph';
+    vi.spyOn(result, 'renderDefaultDisplay').mockImplementation(() => {});
+    result.ngAfterViewInit();
+    try {
+      window.dispatchEvent(new MessageEvent('message', {
+        data: {
+          type: 'ZEPPELIN_TERMINAL_AUTH_REQUEST',
+          noteId: 'note',
+          paragraphId: 'paragraph',
+          challenge
+        },
+        origin,
+        source: frame
+      }));
+      expect(createTerminalAuthorizationProof).toHaveBeenCalledWith('note', 'paragraph', challenge);
+
+      deniedProof$.error(new Error('Forbidden'));
+
+      expect(postMessage).not.toHaveBeenCalled();
+    } finally {
+      result.ngOnDestroy();
+      destination.remove();
+    }
+  });
+
   it('checks the frame origin and discards a response after the frame is detached', () => {
     const challenge = 'A'.repeat(43);
     const origin = 'http://terminal.test';

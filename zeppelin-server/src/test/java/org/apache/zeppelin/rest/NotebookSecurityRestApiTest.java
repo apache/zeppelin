@@ -18,9 +18,11 @@ package org.apache.zeppelin.rest;
 
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -30,6 +32,7 @@ import java.util.Map;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.util.EntityUtils;
 import org.apache.zeppelin.MiniZeppelinServer;
+import org.apache.zeppelin.interpreter.InterpreterResult;
 import org.apache.zeppelin.notebook.Notebook;
 import org.apache.zeppelin.notebook.Paragraph;
 import org.apache.zeppelin.user.AuthenticationInfo;
@@ -154,10 +157,19 @@ public class NotebookSecurityRestApiTest extends AbstractTestRestApi {
     String paragraphId = createParagraphForUser(
         noteId, "admin", "password1", "terminal", "%sh.terminal");
     String executionProofKey = SessionProof.generateKey();
+    String expectedTerminalProof = SessionProof.createTerminalProof(
+        executionProofKey, TERMINAL_CHALLENGE, noteId, paragraphId);
     notebook.processNote(noteId, note -> {
       AuthenticationInfo executionAuth = new AuthenticationInfo("user2");
       executionAuth.setExecutionProofKey(executionProofKey);
-      setTerminalExecutionAuth(note.getParagraph(paragraphId), executionAuth);
+      Paragraph paragraph = note.getParagraph(paragraphId);
+      setTerminalExecutionAuth(paragraph, executionAuth);
+      paragraph.setResult(new InterpreterResult(
+          InterpreterResult.Code.SUCCESS,
+          InterpreterResult.Type.ANGULAR,
+          "<iframe src=\"http://terminal.test/#noteId=" + noteId
+              + "&paragraphId=" + paragraphId
+              + "&challenge=" + TERMINAL_CHALLENGE + "\"></iframe>"));
       return null;
     });
     String endpoint = "/notebook/" + noteId + "/paragraph/" + paragraphId +
@@ -169,6 +181,19 @@ public class NotebookSecurityRestApiTest extends AbstractTestRestApi {
              httpPut("/notebook/" + noteId + "/permissions",
                  permissions, "admin", "password1")) {
       assertThat("set note permissions", put, isAllowed());
+    }
+
+    try (CloseableHttpResponse sharedResult =
+             httpGet("/notebook/" + noteId, "user1", "password2")) {
+      assertThat("reader can view the shared terminal result", sharedResult, isAllowed());
+      String serializedNote = EntityUtils.toString(
+          sharedResult.getEntity(), StandardCharsets.UTF_8);
+      assertTrue(serializedNote.contains(TERMINAL_CHALLENGE),
+          "the terminal challenge is visible in the shared result");
+      assertFalse(serializedNote.contains(executionProofKey),
+          "the execution proof key must not be serialized with a readable note");
+      assertFalse(serializedNote.contains(expectedTerminalProof),
+          "the terminal proof must not be serialized with a readable note");
     }
 
     String request = "{\"challenge\":\"" + TERMINAL_CHALLENGE + "\"}";
@@ -193,10 +218,7 @@ public class NotebookSecurityRestApiTest extends AbstractTestRestApi {
       Map<String, Object> response = gson.fromJson(
           EntityUtils.toString(runnerResponse.getEntity(), StandardCharsets.UTF_8),
           new TypeToken<Map<String, Object>>() {}.getType());
-      assertEquals(
-          SessionProof.createTerminalProof(
-              executionProofKey, TERMINAL_CHALLENGE, noteId, paragraphId),
-          response.get("body"));
+      assertEquals(expectedTerminalProof, response.get("body"));
       assertNotEquals(
           SessionProof.createTerminalProof(
               user2Ticket, TERMINAL_CHALLENGE, noteId, paragraphId),
