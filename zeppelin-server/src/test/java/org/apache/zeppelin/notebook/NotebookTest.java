@@ -77,6 +77,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
@@ -88,6 +89,7 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
   private Notebook notebook;
   private NoteManager noteManager;
   private NotebookRepo notebookRepo;
+  private FailingFolderRemoveNotebookRepo failingFolderRemoveNotebookRepo;
   private AuthorizationService authorizationService;
   private Credentials credentials;
   private AuthenticationInfo anonymous = AuthenticationInfo.ANONYMOUS;
@@ -101,7 +103,8 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
     zConf.setProperty(ConfVars.ZEPPELIN_NOTEBOOK_PUBLIC.getVarName(), "true");
     zConf.setProperty(ConfVars.ZEPPELIN_NOTEBOOK_CRON_ENABLE.getVarName(), "true");
 
-    notebookRepo = new VFSNotebookRepo();
+    failingFolderRemoveNotebookRepo = new FailingFolderRemoveNotebookRepo();
+    notebookRepo = failingFolderRemoveNotebookRepo;
     notebookRepo.init(zConf, noteParser);
     noteManager = new NoteManager(notebookRepo, zConf);
 
@@ -193,6 +196,23 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
     @Override
     public NoteParser getNoteParser() {
       return null;
+    }
+  }
+
+  private static final class FailingFolderRemoveNotebookRepo extends VFSNotebookRepo {
+    private boolean failNextFolderRemove;
+
+    void failNextFolderRemove() {
+      this.failNextFolderRemove = true;
+    }
+
+    @Override
+    public void remove(String folderPath, AuthenticationInfo subject) throws IOException {
+      if (failNextFolderRemove) {
+        failNextFolderRemove = false;
+        throw new IOException("Injected folder removal failure");
+      }
+      super.remove(folderPath, subject);
     }
   }
 
@@ -376,6 +396,24 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
     notebook.reloadAllNotes(anonymous);
     notesInfo = notebook.getNotesInfo();
     assertEquals(2, notesInfo.size());
+  }
+
+  @Test
+  void testReloadInitializesAuthorizationForNewRepositoryNote() throws IOException {
+    Note repositoryNote = new Note();
+    repositoryNote.setPath("/externally-added-note");
+    repositoryNote.setNoteParser(noteParser);
+    notebookRepo.save(repositoryNote, anonymous);
+    Set<String> userAndRoles = new HashSet<>(Arrays.asList("reader"));
+
+    assertFalse(authorizationService.isReader(repositoryNote.getId(), userAndRoles));
+
+    notebook.reloadAllNotes(anonymous);
+
+    assertTrue(authorizationService.isReader(repositoryNote.getId(), userAndRoles));
+    assertTrue(notebook.getNotesInfo(
+        noteId -> authorizationService.isReader(noteId, userAndRoles)).stream()
+        .anyMatch(noteInfo -> repositoryNote.getId().equals(noteInfo.getId())));
   }
 
   @Test
@@ -1751,6 +1789,47 @@ class NotebookTest extends AbstractInterpreterTest implements ParagraphJobListen
     notebook.removeFolder("/folder1", anonymous);
 
     assertEquals(2, onNoteRemove.get());
+  }
+
+  @Test
+  void testFailedFolderRemovalPreservesPrivateAuthorizationAfterReload() throws IOException {
+    AuthenticationInfo owner = new AuthenticationInfo("folder-owner");
+    Set<String> ownerOnly = new HashSet<>(Arrays.asList(owner.getUser()));
+    Set<String> nonReader = new HashSet<>(Arrays.asList("folder-non-reader"));
+    String noteId = notebook.createNote("/private-folder/note", owner);
+    try {
+      authorizationService.setOwners(noteId, ownerOnly);
+      authorizationService.setReaders(noteId, ownerOnly);
+      authorizationService.setWriters(noteId, ownerOnly);
+      authorizationService.setRunners(noteId, ownerOnly);
+      assertFalse(authorizationService.isReader(noteId, nonReader));
+
+      failingFolderRemoveNotebookRepo.failNextFolderRemove();
+      assertThrows(IOException.class,
+          () -> notebook.removeFolder("/private-folder", owner));
+
+      assertTrue(notebook.containsNoteById(noteId));
+      notebook.processNote(noteId, note -> {
+        assertFalse(note.isRemoved());
+        return null;
+      });
+      assertTrue(authorizationService.isReader(noteId, ownerOnly));
+      assertFalse(authorizationService.isReader(noteId, nonReader));
+
+      notebook.reloadAllNotes(owner);
+
+      assertTrue(notebook.containsNoteById(noteId));
+      assertTrue(authorizationService.isReader(noteId, ownerOnly));
+      assertFalse(authorizationService.isReader(noteId, nonReader));
+      AtomicInteger protectedRead = new AtomicInteger();
+      assertFalse(authorizationService.runIfReadPermission(
+          nonReader, noteId, protectedRead::incrementAndGet));
+      assertEquals(0, protectedRead.get());
+    } finally {
+      if (notebook.containsNoteById(noteId)) {
+        notebook.removeFolder("/private-folder", owner);
+      }
+    }
   }
 
   @Test
