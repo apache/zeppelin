@@ -33,6 +33,22 @@ describe('parseTableData', () => {
     expect(parseTableData('name\tcity\nalice\tSeoul\n').rows).toEqual([['alice', 'Seoul']]);
   });
 
+  it('preserves empty edge cells and spaces when reading CRLF rows', () => {
+    expect(parseTableData('\tcity\tcode\r\n1\tTokyo \t\r\n')).toEqual({
+      columnNames: ['', 'city', 'code'],
+      rows: [['1', 'Tokyo ', '']]
+    });
+  });
+
+  it('preserves spaces at the end of the last cell', () => {
+    expect(parseTableData('label\npadded  \n').rows).toEqual([['padded  ']]);
+  });
+
+  it('distinguishes an empty input from a final row with one empty cell', () => {
+    expect(parseTableData('')).toEqual({ columnNames: [], rows: [] });
+    expect(parseTableData('city\n\n')).toEqual({ columnNames: ['city'], rows: [['']] });
+  });
+
   it('keeps an empty cell between two tabs', () => {
     expect(parseTableData('a\tb\tc\n1\t\t3').rows).toEqual([['1', '', '3']]);
   });
