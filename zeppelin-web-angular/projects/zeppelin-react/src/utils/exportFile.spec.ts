@@ -58,6 +58,23 @@ describe('exportFile', () => {
     expect(new TextDecoder().decode(bytes.subarray(3))).toBe('id,name\n1,alice\n2,bob');
   });
 
+  it('quotes CSV headers and cells with commas, double quotes or line breaks', async () => {
+    await exportFile(
+      {
+        columnNames: ['last, first', 'note'],
+        rows: [
+          ['Doe, Jane', 'a "quote"'],
+          ['a\rb', 'c\nd']
+        ]
+      },
+      'csv'
+    );
+
+    expect(new TextDecoder().decode(await savedBytes())).toBe(
+      '"last, first",note\n"Doe, Jane","a ""quote"""\n"a\rb","c\nd"'
+    );
+  });
+
   it('does not export an empty table', async () => {
     await exportFile({ columnNames: ['name'], rows: [] }, 'csv');
 
