@@ -15,13 +15,11 @@ import {
   ChangeDetectorRef,
   Component,
   ElementRef,
-  Inject,
   Input,
   OnDestroy,
   OnInit,
   inject
 } from '@angular/core';
-import { NodeItem, TRASH_FOLDER_ID_TOKEN } from '@zeppelin/interfaces';
 
 import { NzTreeNode, NzTreeNodeOptions } from 'ng-zorro-antd/tree';
 
@@ -112,9 +110,7 @@ export class NodeListComponent extends MessageListenersManager implements OnInit
   getNotes(data: MessageReceiveDataTypeMap[OP.NOTES_INFO]) {
     this.watchFocusedAction();
     this.noteListService.setNotes(data.notes);
-    this.nodes = this.noteListService.notes.root.children
-      .sort((v1, v2) => this.noteComparator(v1, v2))
-      .map(item => ({ ...item, key: item.id }));
+    this.nodes = this.noteListService.notes.root.children.map(item => ({ ...item, key: item.id }));
     this.cdr.markForCheck();
   }
 
@@ -143,37 +139,8 @@ export class NodeListComponent extends MessageListenersManager implements OnInit
     this.focusObserver.observe(host, { childList: true, subtree: true });
   }
 
-  getNoteName(note: NodeItem) {
-    if (note.title === undefined || note.title.trim() === '') {
-      return `Note ${note.id}`;
-    } else {
-      return note.title;
-    }
-  }
-
-  noteComparator(v1: NodeItem, v2: NodeItem) {
-    const note1 = v1;
-    const note2 = v2;
-    if (note1.id === this.TRASH_FOLDER_ID) {
-      return 1;
-    }
-    if (note2.id === this.TRASH_FOLDER_ID) {
-      return -1;
-    }
-    if (note1.children === undefined && note2.children !== undefined) {
-      return 1;
-    }
-    if (note1.children !== undefined && note2.children === undefined) {
-      return -1;
-    }
-    const noteName1 = this.getNoteName(note1);
-    const noteName2 = this.getNoteName(note2);
-    return noteName1.localeCompare(noteName2);
-  }
-
   constructor(
     public messageService: MessageService,
-    @Inject(TRASH_FOLDER_ID_TOKEN) public TRASH_FOLDER_ID: string,
     private noteListService: NoteListService,
     private noteActionService: NoteActionService,
     private cdr: ChangeDetectorRef

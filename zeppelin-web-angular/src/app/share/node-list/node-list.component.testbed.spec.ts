@@ -71,6 +71,28 @@ describe('NodeListComponent keyboard actions', () => {
     return { fixture, renameFolder };
   };
 
+  it('lists folders before notes at every depth, alphabetizes each group and keeps trash last', async () => {
+    const { fixture } = await mount();
+    const paths = [
+      '/~Trash/Deleted',
+      '/Apple',
+      '/Zoo/Blue',
+      '/Zoo/Zebra/Book',
+      '/Zoo/Apple',
+      '/Zoo/Yak/Apple',
+      '/Zoo/Yak/Zebra/Book',
+      '/Zoo/Yak/Blue',
+      '/Beta/Book'
+    ];
+    fixture.componentInstance.getNotes({ notes: paths.map((path, i) => ({ id: String(i), path })) });
+
+    const root = fixture.componentInstance.nodes;
+    expect(root.map(n => n.title)).toEqual(['Beta', 'Zoo', 'Apple', '~Trash']);
+    const zoo = root[1].children!;
+    expect(zoo.map(n => n.title)).toEqual(['Yak', 'Zebra', 'Apple', 'Blue']);
+    expect(zoo[0].children?.map(n => n.title)).toEqual(['Zebra', 'Apple', 'Blue']);
+  });
+
   it('exposes named buttons for notes, folders and trash and routes activation to the selected item', async () => {
     const { fixture, renameFolder } = await mount();
     const actions = (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLButtonElement>('.operation button');
