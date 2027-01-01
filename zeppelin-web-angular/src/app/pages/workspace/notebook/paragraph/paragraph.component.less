@@ -26,6 +26,17 @@
     padding: 32px 12px 12px 12px;
     position: relative;
 
+    .paragraph-error {
+      .plainTextOutput();
+
+      pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-height: 24em;
+        overflow: auto;
+      }
+    }
+
     &.focused {
       box-shadow: 0 0 5px rgba(0, 0, 0, 0.46);
     }

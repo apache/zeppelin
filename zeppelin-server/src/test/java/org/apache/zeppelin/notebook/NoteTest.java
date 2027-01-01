@@ -28,6 +28,7 @@ import org.apache.zeppelin.interpreter.InterpreterSetting;
 import org.apache.zeppelin.interpreter.InterpreterSettingManager;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.notebook.repo.NotebookRepo;
+import org.apache.zeppelin.scheduler.Job;
 import org.apache.zeppelin.scheduler.Scheduler;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.apache.zeppelin.user.Credentials;
@@ -166,6 +167,40 @@ class NoteTest {
   }
 
   @Test
+  void clearParagraphOutputRemovesOnlyTheSelectedErrorAndKeepsStatus() {
+    Note note = new Note("test", "", interpreterFactory, interpreterSettingManager,
+        paragraphJobListener, credentials, noteEventListener, zConf, noteParser);
+    Paragraph first = note.addNewParagraph(anonymous);
+    first.setStatus(Job.Status.ERROR);
+    first.setErrorMessage("first failure");
+    Paragraph second = note.addNewParagraph(anonymous);
+    second.setErrorMessage("second failure");
+
+    note.clearParagraphOutput(first.getId());
+
+    assertNull(first.getErrorMessage());
+    assertEquals(Job.Status.ERROR, first.getStatus());
+    assertEquals("second failure", second.getErrorMessage());
+  }
+
+  @Test
+  void clearPersonalizedOutputKeepsOtherUsersErrors() {
+    Note note = new Note("test", "", interpreterFactory, interpreterSettingManager,
+        paragraphJobListener, credentials, noteEventListener, zConf, noteParser);
+    note.setPersonalizedMode(true);
+    Paragraph base = note.addNewParagraph(new AuthenticationInfo("user1"));
+    Paragraph first = base.getUserParagraph("user1");
+    Paragraph second = base.getUserParagraph("user2");
+    first.setErrorMessage("first failure");
+    second.setErrorMessage("second failure");
+
+    note.clearPersonalizedParagraphOutput(base.getId(), "user1");
+
+    assertNull(first.getErrorMessage());
+    assertEquals("second failure", second.getErrorMessage());
+  }
+
+  @Test
   void clearAllParagraphOutputTest() throws InterpreterNotFoundException {
 
     Note note = new Note("test", "", interpreterFactory, interpreterSettingManager,
@@ -177,7 +212,15 @@ class NoteTest {
     Paragraph p2 = note.addNewParagraph(AuthenticationInfo.ANONYMOUS);
     p2.setReturn(result, new Throwable());
 
+    p1.setErrorMessage("first failure");
+    p2.setStatus(Job.Status.ERROR);
+    p2.setErrorMessage("second failure");
+
     note.clearAllParagraphOutput();
+
+    assertNull(p1.getErrorMessage());
+    assertNull(p2.getErrorMessage());
+    assertEquals(Job.Status.ERROR, p2.getStatus());
 
     assertNull(p1.getReturn());
     assertNull(p2.getReturn());
