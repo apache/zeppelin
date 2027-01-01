@@ -38,7 +38,7 @@ If you work with Apache Zeppelin and find a need for an additional REST API, ple
     <col width="200">
     <tr>
       <td>Description</td>
-      <td markdown="span">This ```GET``` method returns all key/value pairs of the credential information on the server.</td>
+      <td markdown="span">This ```GET``` method lists the current user's credentials. The password of the reserved [AI Assistant entry](../../setup/operation/configuration.html#ai-assistant-api-keys) is always an empty string in the response.</td>
     </tr>
     <tr>
       <td>URL</td>
@@ -85,7 +85,7 @@ If you work with Apache Zeppelin and find a need for an additional REST API, ple
     <col width="200">
     <tr>
       <td>Description</td>
-      <td markdown="span">This ```PUT``` method creates the credential information with new properties.</td>
+      <td markdown="span">This ```PUT``` method creates or updates a credential. The `zeppelin.assistant` entity requires an authenticated user and returns HTTP 403 for anonymous requests.</td>
     </tr>
     <tr>
       <td>URL</td>
@@ -97,7 +97,7 @@ If you work with Apache Zeppelin and find a need for an additional REST API, ple
     </tr>
     <tr>
       <td>Fail code</td>
-      <td> 500 </td>
+      <td>400, 403, 500</td>
     </tr>
     <tr>
       <td>Sample JSON input</td>

@@ -263,6 +263,8 @@ public class ZeppelinServer implements AutoCloseable {
         zConf.isAssistantEnabled(),
         zConf.getAssistantEndpoint(),
         zConf.getAssistantApiKey(),
+        zConf.usePersonalAssistantKeys(),
+        sharedServiceLocator.getService(Credentials.class),
         zConf.getAssistantModel(),
         zConf.getAssistantDir(),
         notebook,

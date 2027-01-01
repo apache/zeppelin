@@ -20,7 +20,18 @@ package org.apache.zeppelin.service.assistant;
 import java.util.List;
 import java.util.function.Consumer;
 
-public interface ChatModel {
+import org.apache.zeppelin.user.AuthenticationInfo;
+
+public interface ChatModel extends AutoCloseable {
+
+  interface Factory {
+    /** Open a model for one message, including all of its tool calls. */
+    ChatModel open(AuthenticationInfo user);
+  }
+
+  @Override
+  default void close() {
+  }
 
   void stream(
       String systemPrompt,

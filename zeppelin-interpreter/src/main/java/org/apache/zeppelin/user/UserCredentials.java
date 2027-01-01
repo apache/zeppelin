@@ -42,6 +42,14 @@ public class UserCredentials {
     return userCredentials.containsKey(entity);
   }
 
+  /** Return a snapshot that excludes the specified server-side credential. */
+  public UserCredentials copyWithout(String entity) {
+    UserCredentials copy = new UserCredentials();
+    copy.userCredentials.putAll(userCredentials);
+    copy.removeUsernamePassword(entity);
+    return copy;
+  }
+
   @Override
   public String toString() {
     return "UserCredentials{" +

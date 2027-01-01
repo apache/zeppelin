@@ -22,6 +22,8 @@ import com.google.gson.reflect.TypeToken;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.util.Map;
@@ -82,6 +84,28 @@ class CredentialsRestApiTest {
     Map<String, UserCredentials> credentialMap =
         (Map<String, UserCredentials>) body.get("userCredentials");
     return credentialMap;
+  }
+
+  @Test
+  void assistantKeyRequiresAuthenticationAndIsWriteOnly() throws IOException {
+    String request = "{\"entity\":\"zeppelin.assistant\",\"username\":\"api\","
+        + "\"password\":\"test-key\"}";
+    assertEquals(403, credentialRestApi.putCredentials(request).getStatus());
+
+    var auth = mock(AuthenticationService.class);
+    when(auth.isAuthenticated()).thenReturn(true);
+    when(auth.getPrincipal()).thenReturn("alice");
+    credentialRestApi = new CredentialRestApi(credentials, auth);
+    assertEquals(200, credentialRestApi.putCredentials(request).getStatus());
+    var visible = gson.toJsonTree(testGetUserCredentials()).getAsJsonObject()
+        .getAsJsonObject(Credentials.ASSISTANT_ENTITY);
+    assertEquals("api", visible.get("username").getAsString());
+    assertEquals("", visible.get("password").getAsString());
+    assertEquals("test-key", credentials.getAssistantKey("alice").getPassword());
+    assertNull(credentials.getUserCredentials("alice")
+        .getUsernamePassword(Credentials.ASSISTANT_ENTITY));
+    assertEquals(200, credentialRestApi.removeCredentials().getStatus());
+    assertNull(credentials.getAssistantKey("alice"));
   }
 
   @Test

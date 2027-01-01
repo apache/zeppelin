@@ -30,6 +30,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ZeppelinConfigurationTest {
 
   @Test
+  void personalAssistantKeysAreOptIn() {
+    ZeppelinConfiguration config = ZeppelinConfiguration.load("zeppelin-test-site.xml");
+    assertFalse(config.usePersonalAssistantKeys());
+    config.setProperty("zeppelin.assistant.personal.keys", "true");
+    assertTrue(config.usePersonalAssistantKeys());
+  }
+
+  @Test
   void getAllowedOrigins2Test() throws MalformedURLException {
 
     ZeppelinConfiguration zConf = ZeppelinConfiguration.load("test-zeppelin-site2.xml");

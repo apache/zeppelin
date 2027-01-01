@@ -34,6 +34,7 @@ const HTTP_MESSAGES: Record<number, string> = {
 const RUN_ERROR_MESSAGES: Record<number, string> = {
   ...HTTP_MESSAGES,
   400: 'The assistant could not accept this message. Edit it and try again.',
+  428: 'Add a zeppelin.assistant entry under Credential with your API key as the password, then try again.',
   429: 'The assistant is busy. Try again shortly.',
   // Also returned when the user lost read access to the note, so it does not name the owner.
   403: 'You do not have permission to send messages to this conversation.'

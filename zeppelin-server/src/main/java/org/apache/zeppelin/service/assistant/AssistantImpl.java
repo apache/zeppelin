@@ -62,7 +62,7 @@ public class AssistantImpl implements Assistant {
   private final Set<String> busyConversations = ConcurrentHashMap.newKeySet();
 
   private final Notebook notebook;
-  private final ChatModel modelClient;
+  private final ChatModel.Factory models;
   private final ConversationRepository conversationRepository;
   private final AuthorizationService authorizationService;
   private final ToolExecutor toolExecutor;
@@ -75,10 +75,22 @@ public class AssistantImpl implements Assistant {
       ConversationRepository conversationRepository,
       ExecutorService assistantExecutor
   ) {
+    this(notebook, user -> modelClient::stream, notebookService, authorizationService,
+        conversationRepository, assistantExecutor);
+  }
+
+  AssistantImpl(
+      Notebook notebook,
+      ChatModel.Factory models,
+      NotebookService notebookService,
+      AuthorizationService authorizationService,
+      ConversationRepository conversationRepository,
+      ExecutorService assistantExecutor
+  ) {
     this.assistantExecutor = assistantExecutor;
     this.authorizationService = authorizationService;
     this.notebook = notebook;
-    this.modelClient = modelClient;
+    this.models = models;
     this.conversationRepository = conversationRepository;
     this.toolExecutor = new ToolExecutor(
         List.of(
@@ -245,24 +257,26 @@ public class AssistantImpl implements Assistant {
       var conversation = getConversation(noteId, conversationId, userAndRoles);
       if (!conversation.isOwner(authInfo.getUser())) throw new ForbiddenException();
 
-      notebook.processNote(noteId, note -> {
-        if (note == null) throw new NoteNotFoundException(noteId);
-        conversationRepository.update(
-            conversation, c -> c.addMessage(Message.user(Message.id(), userContent))
-        );
-        return null;
-      });
-
-      sink.onEvent(
-          AssistantEventType.RUN_STARTED,
-          new AssistantEventPayload.RunStarted(runId, Instant.now().toString())
-      );
-
       Map<String, Integer> tokens = new HashMap<>();
       tokens.put("input", 0);
       tokens.put("output", 0);
 
-      runLoop(noteId, conversation, authInfo, userAndRoles, sink, tokens);
+      try (ChatModel model = models.open(authInfo)) {
+        notebook.processNote(noteId, note -> {
+          if (note == null) throw new NoteNotFoundException(noteId);
+          conversationRepository.update(
+              conversation, c -> c.addMessage(Message.user(Message.id(), userContent))
+          );
+          return null;
+        });
+
+        sink.onEvent(
+            AssistantEventType.RUN_STARTED,
+            new AssistantEventPayload.RunStarted(runId, Instant.now().toString())
+        );
+
+        runLoop(model, noteId, conversation, authInfo, userAndRoles, sink, tokens);
+      }
 
       sink.onEvent(
           AssistantEventType.RUN_COMPLETED,
@@ -272,7 +286,10 @@ public class AssistantImpl implements Assistant {
           )
       );
     } catch (Exception e) {
-      LOGGER.error("Error during Assistant run", e);
+      if (!(e instanceof ClientErrorException)) {
+        // Provider errors can include the rejected API key.
+        LOGGER.error("Error during Assistant run {} ({})", runId, e.getClass().getName());
+      }
       sink.onEvent(
           AssistantEventType.RUN_FAILED,
           new AssistantEventPayload.RunFailed(runId, AssistantEventPayload.Error.of(e))
@@ -283,6 +300,7 @@ public class AssistantImpl implements Assistant {
   }
 
   private void runLoop(
+      ChatModel modelClient,
       String noteId,
       Conversation conversation,
       AuthenticationInfo authInfo,

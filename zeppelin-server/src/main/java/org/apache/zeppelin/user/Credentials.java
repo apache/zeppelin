@@ -21,6 +21,7 @@ package org.apache.zeppelin.user;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import jakarta.inject.Inject;
 
@@ -38,8 +39,13 @@ import com.google.gson.GsonBuilder;
  */
 public class Credentials {
 
+  /** Reserved for the server-side Assistant. Never forward this entry to interpreters. */
+  public static final String ASSISTANT_ENTITY = "zeppelin.assistant";
+
   private static final Logger LOGGER = LoggerFactory.getLogger(Credentials.class);
 
+  // Keep API keys out of both credentials.json and the credentials passed to interpreters.
+  private final transient Map<String, UsernamePassword> assistantKeys = new ConcurrentHashMap<>();
   private final ConfigStorage storage;
   private Map<String, UserCredentials> credentialsMap;
   private Gson gson;
@@ -91,6 +97,14 @@ public class Credentials {
     gson = null;
   }
 
+  public void putAssistantKey(String user, UsernamePassword key) {
+    assistantKeys.put(user, key);
+  }
+
+  public UsernamePassword getAssistantKey(String user) {
+    return assistantKeys.get(user);
+  }
+
   public UserCredentials getUserCredentials(String username) throws IOException {
     UserCredentials uc = credentialsMap.get(username);
     if (uc == null) {
@@ -108,11 +122,17 @@ public class Credentials {
   public UserCredentials removeUserCredentials(String username) throws IOException {
     loadCredentials();
     UserCredentials uc = credentialsMap.remove(username);
+    if (assistantKeys.remove(username) != null && uc == null) {
+      return new UserCredentials();
+    }
     saveCredentials();
     return uc;
   }
 
   public boolean removeCredentialEntity(String username, String entity) throws IOException {
+    if (ASSISTANT_ENTITY.equals(entity)) {
+      return assistantKeys.remove(username) != null;
+    }
     loadCredentials();
     UserCredentials uc = credentialsMap.get(username);
     if (uc == null || !uc.existUsernamePassword(entity)) {

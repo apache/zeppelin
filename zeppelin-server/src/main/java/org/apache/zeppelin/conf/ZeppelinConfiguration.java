@@ -872,6 +872,10 @@ public class ZeppelinConfiguration {
     return getBoolean(ConfVars.ZEPPELIN_ASSISTANT_ENABLE);
   }
 
+  public boolean usePersonalAssistantKeys() {
+    return getBoolean(ConfVars.ZEPPELIN_ASSISTANT_PERSONAL_KEYS);
+  }
+
   public String getAssistantApiKey() {
     return getString(ConfVars.ZEPPELIN_ASSISTANT_OPENAI_API_KEY);
   }
@@ -1193,6 +1197,7 @@ public class ZeppelinConfiguration {
     ZEPPELIN_NOTE_CACHE_THRESHOLD("zeppelin.note.cache.threshold", 50),
     ZEPPELIN_NOTE_FILE_EXCLUDE_FIELDS("zeppelin.note.file.exclude.fields", ""),
     ZEPPELIN_ASSISTANT_ENABLE("zeppelin.assistant.enable", false),
+    ZEPPELIN_ASSISTANT_PERSONAL_KEYS("zeppelin.assistant.personal.keys", false),
     ZEPPELIN_ASSISTANT_DIR("zeppelin.assistant.dir", "assistant"),
     ZEPPELIN_ASSISTANT_OPENAI_API_KEY("zeppelin.assistant.openai.api.key", ""),
     ZEPPELIN_ASSISTANT_OPENAI_ENDPOINT(

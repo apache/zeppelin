@@ -849,6 +849,12 @@
 </property>
 
 <property>
+  <name>zeppelin.assistant.personal.keys</name>
+  <value>false</value>
+  <description>Require each signed-in user to supply a zeppelin.assistant credential.
+    The server API key is ignored in this mode.</description>
+</property>
+<property>
   <name>zeppelin.assistant.openai.api.key</name>
   <value></value>
 </property>
