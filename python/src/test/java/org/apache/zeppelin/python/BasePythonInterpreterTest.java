@@ -404,6 +404,34 @@ public abstract class BasePythonInterpreterTest extends ConcurrentTestCase {
     assertEquals("%text world\n", context.out.getCurrentOutput().toString());
   }
 
+  @Test
+  public void testShowPreservesFloatFormatting() throws InterpreterException, IOException {
+    InterpreterContext context = getInterpreterContext();
+    InterpreterResult result = interpreter.interpret(
+        "import pandas as pd\n" +
+        "df = pd.DataFrame({'a': pd.Series([0.1], dtype='float16'), " +
+        "'b': pd.Series([0.1], dtype='float32')})\n" +
+        "z.show(df)", context);
+
+    assertEquals(InterpreterResult.Code.SUCCESS, result.code(), result.toString());
+    assertEquals("a\tb\n0.1\t0.1\n", context.out.toInterpreterResultMessage().get(0).getData());
+  }
+
+  @Test
+  public void testShowPreservesLargeIntegersWithFloatColumn() throws InterpreterException, IOException {
+    InterpreterContext context = getInterpreterContext();
+    InterpreterResult result = interpreter.interpret(
+        "import pandas as pd\n" +
+        "df = pd.DataFrame({'id': [9007199254740993], 'amount': [0.5]})\n" +
+        "z.show(df)", context);
+
+    assertEquals(InterpreterResult.Code.SUCCESS, result.code(), result.toString());
+    List<InterpreterResultMessage> messages = context.out.toInterpreterResultMessage();
+    assertEquals(1, messages.size());
+    assertEquals(InterpreterResult.Type.TABLE, messages.get(0).getType());
+    assertEquals("id\tamount\n9007199254740993\t0.5\n", messages.get(0).getData());
+  }
+
   @Disabled("Flaky test, need to investigate why it fails")
   public void testRedefinitionZeppelinContext() throws InterpreterException {
     String redefinitionCode = "z = 1\n";

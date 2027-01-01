@@ -208,9 +208,12 @@ class PyZeppelinContext(object):
         header_buf.write("\n")
 
         body_buf = StringIO("")
-        rows = df.head(self.max_result).values if exceed_limit else df.values
-        rowNumber = len(rows)
-        index = df.index.values
+        visible = df.head(self.max_result) if exceed_limit else df
+        # Keep each column's scalar dtype to avoid rounding large integers
+        # or widening float16 and float32 values before formatting.
+        rows = zip(*(column.array for _, column in visible.items()))
+        rowNumber = len(visible)
+        index = visible.index.values
         for idx, row in zip(index, rows):
             if show_index:
                 body_buf.write("%html <strong>{}</strong>".format(idx))
