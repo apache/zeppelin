@@ -94,10 +94,12 @@ public class SparkSqlInterpreter extends AbstractInterpreter {
     sc.setLocalProperty("spark.scheduler.pool", context.getLocalProperties().get("pool"));
     sc.setJobGroup(Utils.buildJobGroupId(context), Utils.buildJobDesc(context), false);
     String curSql = null;
+    int statementNumber = 0;
     ClassLoader originalClassLoader = Thread.currentThread().getContextClassLoader();
     try {
       Thread.currentThread().setContextClassLoader(sparkInterpreter.getScalaShellClassLoader());
       for (String sql : sqls) {
+        statementNumber++;
         curSql = sql;
         String result = sparkInterpreter.getZeppelinContext()
                 .showData(sqlContext.sql(sql), maxResult);
@@ -113,7 +115,7 @@ public class SparkSqlInterpreter extends AbstractInterpreter {
           return new InterpreterResult(Code.ERROR);
         } else {
           LOGGER.error("Error happens in sql: {}", curSql, e);
-          context.out.write("\nError happens in sql: " + curSql + "\n");
+          context.out.write("\nError in SQL statement " + statementNumber + "\n");
           if (Boolean.parseBoolean(getProperty("zeppelin.spark.sql.stacktrace", "false"))) {
             if (e.getCause() != null) {
               context.out.write(ExceptionUtils.getStackTrace(e.getCause()));

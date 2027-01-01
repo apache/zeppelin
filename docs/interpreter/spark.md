@@ -436,6 +436,9 @@ But sql statements in different paragraphs can run concurrently by the following
 
 This pool feature is also available for all versions of scala Spark, PySpark.
 
+When a Spark SQL paragraph fails, Zeppelin stops at the failed statement. If Zeppelin adds an error header, it identifies the statement by its position, starting at 1.
+Spark's diagnostic may include the SQL text and a marker pointing to the error. Set `zeppelin.spark.sql.stacktrace` to `false` to hide the stack trace.
+
 ## Dependency Management
 
 For Spark interpreter, it is not recommended to use Zeppelin's [Dependency Management](../usage/interpreter/dependency_management.html) for managing
