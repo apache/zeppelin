@@ -63,9 +63,18 @@ interface ServerCaptureEnvironment extends CaptureEnvironment {
   serverPidFile: string;
 }
 
+// Auth captures omit both local paths before writing the fixture.
+type AuthCaptureEnvironment = Omit<ServerCaptureEnvironment, 'directories' | 'serverPidFile'> & {
+  directories?: never;
+  serverPidFile?: never;
+};
+
 export interface LifecycleMetadata extends FixtureMetadata {
   source?: { repository: string; commit: string; serverCommit: string };
-  environment?: ServerCaptureEnvironment | (CaptureEnvironment & { revisionSupported: boolean });
+  environment?:
+    | ServerCaptureEnvironment
+    | AuthCaptureEnvironment
+    | (CaptureEnvironment & { revisionSupported: boolean });
   collaboration?: { independentBrowserContexts: true; distinctAuthenticatedUsers: boolean | null };
   routeTransition?: {
     boundary: 'browser-message';
