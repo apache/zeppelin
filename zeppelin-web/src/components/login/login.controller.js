@@ -15,7 +15,7 @@
 angular.module('zeppelinWebApp').controller('LoginCtrl', LoginCtrl);
 
 function LoginCtrl($scope, $rootScope, $http, $httpParamSerializer, baseUrlSrv, $location, $timeout,
-                   websocketEvents) {
+                   websocketEvents, $window) {
   'ngInject';
 
   $scope.SigningIn = false;
@@ -32,23 +32,16 @@ function LoginCtrl($scope, $rootScope, $http, $httpParamSerializer, baseUrlSrv, 
         'userName': $scope.loginParams.userName,
         'password': $scope.loginParams.password,
       }),
-    }).then(function successCallback(response) {
-      $rootScope.ticket = response.data.body;
-      angular.element('#loginModal').modal('toggle');
-      websocketEvents.reconnect();
-      $rootScope.$broadcast('loginSuccess', true);
-      $rootScope.userName = $scope.loginParams.userName;
-      $scope.SigningIn = false;
-
-      // redirect to the page from where the user originally was
-      if ($location.search() && $location.search()['ref']) {
-        $timeout(function() {
-          let redirectLocation = $location.search()['ref'];
-          $location.$$search = {};
-          $location.path(redirectLocation);
-          $scope.$apply();
-        }, 100);
+    }).then(function successCallback() {
+      // angular-websocket does not expose the native socket identity to its callbacks. Reloading
+      // is the only way to prove that no callback or queued frame from the anonymous/old-session
+      // socket can race post-login requests. Do not publish the response ticket into this old
+      // page: the bootstrap ticket request after reload creates and binds the new socket.
+      const redirectLocation = $location.search() && $location.search()['ref'];
+      if (redirectLocation) {
+        $window.location.hash = '#' + redirectLocation;
       }
+      $window.location.reload();
     }, function errorCallback(errorResponse) {
       $scope.loginParams.errorText = 'The username and password that you entered don\'t match.';
       $scope.SigningIn = false;

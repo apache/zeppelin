@@ -13,7 +13,7 @@
 import { registerLocaleData } from '@angular/common';
 import { HTTP_INTERCEPTORS, provideHttpClient, withInterceptorsFromDi } from '@angular/common/http';
 import en from '@angular/common/locales/en';
-import { NgModule } from '@angular/core';
+import { Injector, NgModule } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { BrowserModule } from '@angular/platform-browser';
 import { Router, RouterModule } from '@angular/router';
@@ -67,7 +67,7 @@ registerLocaleData(en);
     {
       provide: MESSAGE_INTERCEPTOR,
       useClass: AppMessageInterceptor,
-      deps: [Router, NzNotificationService, TicketService, NzModalService]
+      deps: [Router, NzNotificationService, TicketService, NzModalService, Injector]
     },
     {
       provide: TRASH_FOLDER_ID_TOKEN,

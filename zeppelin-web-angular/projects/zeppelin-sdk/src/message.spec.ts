@@ -11,8 +11,10 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Subject } from 'rxjs';
+import type { WebSocketSubject, WebSocketSubjectConfig } from 'rxjs/webSocket';
 
-import type { MessageReceiveDataTypeMap } from './interfaces/message-data-type-map.interface';
+import type { MessageDataTypeMap, MessageReceiveDataTypeMap } from './interfaces/message-data-type-map.interface';
 import { OP } from './interfaces/message-operator.interface';
 import type { WebSocketMessage } from './interfaces/websocket-message.interface';
 import { Message } from './message';
@@ -21,6 +23,7 @@ const asReceivedMessage = (message: unknown): WebSocketMessage<MessageReceiveDat
   message as WebSocketMessage<MessageReceiveDataTypeMap>;
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -190,5 +193,78 @@ describe('Message.send', () => {
 
     expect(next.mock.calls.map(([sent]) => sent.msgId)).toEqual([noteMsgId, revisionMsgId]);
     expect(noteMsgId).not.toBe(revisionMsgId);
+  });
+});
+
+describe('Message connection lifecycle', () => {
+  type SocketMessage = WebSocketMessage<MessageDataTypeMap>;
+
+  class TestMessage extends Message {
+    readonly sockets: Array<{
+      socket: WebSocketSubject<SocketMessage>;
+      config: WebSocketSubjectConfig<SocketMessage>;
+      complete: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    protected override createWebSocket(config: WebSocketSubjectConfig<SocketMessage>): WebSocketSubject<SocketMessage> {
+      const subject = new Subject<SocketMessage>();
+      const completeSubject = subject.complete.bind(subject);
+      const complete = vi.fn(() => completeSubject());
+      const socket = subject as unknown as WebSocketSubject<SocketMessage>;
+      socket.complete = complete;
+      this.sockets.push({ socket, config, complete });
+      return socket;
+    }
+  }
+
+  const ticket = (value: string) => ({ principal: 'alice', ticket: value, roles: '["reader"]' });
+
+  it('ignores a delayed abnormal close from the socket replaced by a new ticket', () => {
+    const message = new TestMessage();
+
+    message.bootstrap(ticket('old-ticket'), 'ws://localhost/ws');
+    const first = message.sockets[0];
+    first.config.openObserver?.next({} as Event);
+
+    message.bootstrap(ticket('new-ticket'), 'ws://localhost/ws');
+    const second = message.sockets[1];
+    second.config.openObserver?.next({} as Event);
+    first.config.closeObserver?.next({ code: 1005 } as CloseEvent);
+
+    expect(first.complete).toHaveBeenCalledOnce();
+    expect(message.sockets).toHaveLength(2);
+    expect(message.getWsInstance()).toBe(second.socket);
+    expect(message.connectedStatus).toBe(true);
+    message.destroy();
+  });
+
+  it('actually retires the current socket and ignores its later close event', () => {
+    const message = new TestMessage();
+
+    message.bootstrap(ticket('expired-ticket'), 'ws://localhost/ws');
+    const socket = message.sockets[0];
+    message.close();
+    socket.config.closeObserver?.next({ code: 1005 } as CloseEvent);
+
+    expect(socket.complete).toHaveBeenCalledOnce();
+    expect(message.getWsInstance()).toBeNull();
+    expect(message.sockets).toHaveLength(1);
+    expect(message.connectedStatus).toBe(false);
+  });
+
+  it('cancels an expired socket reconnect when the session lifecycle closes it', () => {
+    vi.useFakeTimers();
+    const message = new TestMessage();
+
+    message.bootstrap(ticket('expired-ticket'), 'ws://localhost/ws');
+    const socket = message.sockets[0];
+    socket.config.closeObserver?.next({ code: 1006 } as CloseEvent);
+
+    message.close();
+    vi.advanceTimersByTime(4000);
+
+    expect(socket.complete).toHaveBeenCalledOnce();
+    expect(message.sockets).toHaveLength(1);
+    expect(message.getWsInstance()).toBeNull();
   });
 });

@@ -35,6 +35,7 @@ import org.apache.zeppelin.notebook.Paragraph;
 import org.apache.zeppelin.notebook.AuthorizationService;
 import org.apache.zeppelin.common.Message;
 import org.apache.zeppelin.notebook.socket.WatcherMessage;
+import org.apache.zeppelin.ticket.TicketContainer;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.apache.zeppelin.util.WatcherSecurityKey;
 import org.slf4j.Logger;
@@ -42,6 +43,7 @@ import org.slf4j.LoggerFactory;
 
 import jakarta.inject.Inject;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
@@ -54,6 +56,8 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Manager class for managing websocket connections
@@ -102,20 +106,35 @@ public class ConnectionManager {
 
   public void addNoteConnection(String noteId, NotebookSocket socket) {
     LOGGER.debug("Add connection {} to note: {}", socket, noteId);
-    synchronized (noteSocketMap) {
-      // make sure a socket relates only an single note.
-      removeConnectionFromAllNote(socket);
-      Set<NotebookSocket> sockets = noteSocketMap.computeIfAbsent(noteId, k -> new HashSet<>());
-      sockets.add(socket);
-      checkCollaborativeStatus(noteId, sockets);
+    Map<String, Message> collaborativeUpdates = new HashMap<>();
+    synchronized (socket) {
+      synchronized (noteSocketMap) {
+        addNoteConnectionLocked(noteId, socket, collaborativeUpdates);
+      }
+    }
+    broadcastCollaborativeUpdates(collaborativeUpdates);
+  }
+
+  private void addNoteConnectionLocked(String noteId, NotebookSocket socket,
+      Map<String, Message> collaborativeUpdates) {
+    // make sure a socket relates only an single note.
+    removeConnectionFromAllNoteLocked(socket, collaborativeUpdates);
+    Set<NotebookSocket> sockets = noteSocketMap.computeIfAbsent(noteId, k -> new HashSet<>());
+    sockets.add(socket);
+    Message update = createCollaborativeStatusMessage(noteId, sockets);
+    if (update != null) {
+      collaborativeUpdates.put(noteId, update);
     }
   }
 
   public void removeNoteConnection(String noteId) {
+    Set<NotebookSocket> sockets;
     synchronized (noteSocketMap) {
-      Set<NotebookSocket> sockets = noteSocketMap.remove(noteId);
-      if (sockets != null) {
-        for (NotebookSocket socket : sockets) {
+      sockets = noteSocketMap.remove(noteId);
+    }
+    if (sockets != null) {
+      for (NotebookSocket socket : sockets) {
+        synchronized (socket) {
           socket.invalidateNoteSubscription();
         }
       }
@@ -124,35 +143,55 @@ public class ConnectionManager {
 
   public void removeNoteConnection(String noteId, NotebookSocket socket) {
     LOGGER.debug("Remove connection {} from note: {}", socket, noteId);
-    synchronized (noteSocketMap) {
-      Set<NotebookSocket> sockets = noteSocketMap.getOrDefault(noteId, Collections.emptySet());
-      removeNoteConnection(noteId, sockets, socket);
-      // Remove empty socket collection from map
-      if (sockets.isEmpty()) {
-        noteSocketMap.remove(noteId);
+    Message collaborativeUpdate;
+    synchronized (socket) {
+      synchronized (noteSocketMap) {
+        Set<NotebookSocket> sockets = noteSocketMap.getOrDefault(noteId, Collections.emptySet());
+        collaborativeUpdate = removeNoteConnectionLocked(noteId, sockets, socket);
+        // Remove empty socket collection from map
+        if (sockets.isEmpty()) {
+          noteSocketMap.remove(noteId);
+        }
       }
+    }
+    if (collaborativeUpdate != null) {
+      broadcast(noteId, collaborativeUpdate);
     }
   }
 
-  private void removeNoteConnection(String noteId, Set<NotebookSocket> sockets,
+  private Message removeNoteConnectionLocked(String noteId, Set<NotebookSocket> sockets,
     NotebookSocket socket) {
-    if (sockets.remove(socket)) {
-      socket.invalidateNoteSubscription();
+    if (!sockets.remove(socket)) {
+      return null;
     }
-    checkCollaborativeStatus(noteId, sockets);
+    socket.invalidateNoteSubscription();
+    return createCollaborativeStatusMessage(noteId, sockets);
   }
 
   public void removeConnectionFromAllNote(NotebookSocket socket) {
     LOGGER.debug("Remove connection {} from all notes", socket);
-    synchronized (noteSocketMap) {
-      Iterator<Entry<String, Set<NotebookSocket>>> iterator = noteSocketMap.entrySet().iterator();
-      while (iterator.hasNext()) {
-        Entry<String, Set<NotebookSocket>> noteSocketMapEntry = iterator.next();
-        removeNoteConnection(noteSocketMapEntry.getKey(), noteSocketMapEntry.getValue(), socket);
-        // Remove empty socket collection from map
-        if (noteSocketMapEntry.getValue().isEmpty()) {
-          iterator.remove();
-        }
+    Map<String, Message> collaborativeUpdates = new HashMap<>();
+    synchronized (socket) {
+      synchronized (noteSocketMap) {
+        removeConnectionFromAllNoteLocked(socket, collaborativeUpdates);
+      }
+    }
+    broadcastCollaborativeUpdates(collaborativeUpdates);
+  }
+
+  private void removeConnectionFromAllNoteLocked(NotebookSocket socket,
+      Map<String, Message> collaborativeUpdates) {
+    Iterator<Entry<String, Set<NotebookSocket>>> iterator = noteSocketMap.entrySet().iterator();
+    while (iterator.hasNext()) {
+      Entry<String, Set<NotebookSocket>> noteSocketMapEntry = iterator.next();
+      Message update = removeNoteConnectionLocked(
+          noteSocketMapEntry.getKey(), noteSocketMapEntry.getValue(), socket);
+      if (update != null) {
+        collaborativeUpdates.put(noteSocketMapEntry.getKey(), update);
+      }
+      // Remove empty socket collection from map
+      if (noteSocketMapEntry.getValue().isEmpty()) {
+        iterator.remove();
       }
     }
   }
@@ -206,9 +245,10 @@ public class ConnectionManager {
     return associatedNoteId;
   }
 
-  private void checkCollaborativeStatus(String noteId, Set<NotebookSocket> socketList) {
+  private Message createCollaborativeStatusMessage(
+      String noteId, Set<NotebookSocket> socketList) {
     if (!zConf.isZeppelinNotebookCollaborativeModeEnable()) {
-      return;
+      return null;
     }
     boolean collaborativeStatusNew = socketList.size() > 1;
     if (collaborativeStatusNew) {
@@ -226,7 +266,13 @@ public class ConnectionManager {
       }
       message.put("users", userList);
     }
-    broadcast(noteId, message);
+    return message;
+  }
+
+  private void broadcastCollaborativeUpdates(Map<String, Message> updates) {
+    for (Entry<String, Message> update : updates.entrySet()) {
+      broadcast(update.getKey(), update.getValue());
+    }
   }
 
 
@@ -248,20 +294,21 @@ public class ConnectionManager {
   }
 
   public void broadcast(String noteId, Message m) {
-    Map<NotebookSocket, Long> subscriptionsToBroadcast;
+    Set<NotebookSocket> sockets;
     synchronized (noteSocketMap) {
-      broadcastToWatchers(noteId, StringUtils.EMPTY, m);
-      Set<NotebookSocket> sockets = noteSocketMap.get(noteId);
-      if (sockets == null || sockets.isEmpty()) {
-        return;
-      }
-      subscriptionsToBroadcast = snapshotNoteSubscriptions(sockets);
+      Set<NotebookSocket> currentSockets = noteSocketMap.get(noteId);
+      sockets = currentSockets == null ? null : new HashSet<>(currentSockets);
     }
+    broadcastToWatchers(noteId, StringUtils.EMPTY, m);
+    if (sockets == null || sockets.isEmpty()) {
+      return;
+    }
+    Map<NotebookSocket, Long> subscriptionsToBroadcast = snapshotNoteSubscriptions(sockets);
     LOGGER.debug("SEND >> {}", m);
     String serializedMsg = serializeMessage(m);
     for (Entry<NotebookSocket, Long> subscription : subscriptionsToBroadcast.entrySet()) {
       try {
-        sendIfNoteSubscriptionCurrent(subscription, serializedMsg);
+        sendIfNoteSubscriptionCurrent(noteId, subscription, serializedMsg);
       } catch (IOException | RuntimeException e) {
         LOGGER.error("socket error", e);
       }
@@ -289,15 +336,16 @@ public class ConnectionManager {
   }
 
   public void broadcastExcept(String noteId, Message m, NotebookSocket exclude) {
-    Map<NotebookSocket, Long> subscriptionsToBroadcast;
+    Set<NotebookSocket> sockets;
     synchronized (noteSocketMap) {
-      broadcastToWatchers(noteId, StringUtils.EMPTY, m);
       Set<NotebookSocket> socketSet = noteSocketMap.get(noteId);
-      if (socketSet == null || socketSet.isEmpty()) {
-        return;
-      }
-      subscriptionsToBroadcast = snapshotNoteSubscriptions(socketSet);
+      sockets = socketSet == null ? null : new HashSet<>(socketSet);
     }
+    broadcastToWatchers(noteId, StringUtils.EMPTY, m);
+    if (sockets == null || sockets.isEmpty()) {
+      return;
+    }
+    Map<NotebookSocket, Long> subscriptionsToBroadcast = snapshotNoteSubscriptions(sockets);
 
     LOGGER.debug("SEND >> {}", m);
     String serializedMsg = serializeMessage(m);
@@ -307,7 +355,7 @@ public class ConnectionManager {
         continue;
       }
       try {
-        sendIfNoteSubscriptionCurrent(subscription, serializedMsg);
+        sendIfNoteSubscriptionCurrent(noteId, subscription, serializedMsg);
       } catch (IOException | RuntimeException e) {
         LOGGER.error("socket error", e);
       }
@@ -328,12 +376,19 @@ public class ConnectionManager {
       if (sockets == null || !sockets.contains(socket)) {
         return null;
       }
-      return socket.getNoteSubscriptionGeneration();
     }
+    return socket.getNoteSubscriptionGeneration();
   }
 
   void unicastIfNoteSubscriptionCurrent(
       String noteId, NotebookSocket socket, long subscriptionGeneration, Message message) {
+    unicastIfNoteSubscriptionCurrent(
+        noteId, socket, subscriptionGeneration, null, message);
+  }
+
+  void unicastIfNoteSubscriptionCurrent(
+      String noteId, NotebookSocket socket, long subscriptionGeneration,
+      TicketContainer.Entry expectedTicket, Message message) {
     synchronized (noteSocketMap) {
       Set<NotebookSocket> sockets = noteSocketMap.get(noteId);
       if (sockets == null || !sockets.contains(socket)) {
@@ -343,25 +398,253 @@ public class ConnectionManager {
 
     try {
       sendIfNoteSubscriptionCurrent(
-          socket, subscriptionGeneration, serializeMessage(message));
+          noteId, socket, subscriptionGeneration, expectedTicket, serializeMessage(message));
     } catch (IOException | RuntimeException e) {
       LOGGER.error("socket error", e);
     }
   }
 
-  private void sendIfNoteSubscriptionCurrent(
-      Entry<NotebookSocket, Long> subscription, String serializedMsg) throws IOException {
-    sendIfNoteSubscriptionCurrent(
-        subscription.getKey(), subscription.getValue(), serializedMsg);
+  private boolean sendIfNoteSubscriptionCurrent(
+      String noteId, Entry<NotebookSocket, Long> subscription, String serializedMsg)
+      throws IOException {
+    return sendIfNoteSubscriptionCurrent(
+        noteId, subscription.getKey(), subscription.getValue(), serializedMsg);
   }
 
-  private void sendIfNoteSubscriptionCurrent(
-      NotebookSocket socket, long subscriptionGeneration, String serializedMsg)
+  private boolean sendIfNoteSubscriptionCurrent(
+      String noteId, NotebookSocket socket, long subscriptionGeneration, String serializedMsg)
       throws IOException {
+    return sendIfNoteSubscriptionCurrent(
+        noteId, socket, subscriptionGeneration, null, serializedMsg);
+  }
+
+  private boolean sendIfNoteSubscriptionCurrent(
+      String noteId, NotebookSocket socket, long subscriptionGeneration,
+      TicketContainer.Entry expectedTicket, String serializedMsg)
+      throws IOException {
+    TicketContainer.Entry expected;
     synchronized (socket) {
-      if (socket.getNoteSubscriptionGeneration() == subscriptionGeneration) {
-        socket.send(serializedMsg);
+      if (socket.getNoteSubscriptionGeneration() != subscriptionGeneration) {
+        return false;
       }
+      TicketContainer.Entry boundTicket = socket.getAuthenticatedTicket();
+      expected = expectedTicket == null ? boundTicket : expectedTicket;
+      if (boundTicket != expected) {
+        return false;
+      }
+      if (expected == null) {
+        return false;
+      }
+    }
+
+    AtomicBoolean reader = new AtomicBoolean();
+    AtomicBoolean sent = new AtomicBoolean();
+    AtomicReference<IOException> failure = new AtomicReference<>();
+    PermissionActionWithTicket enqueue = () -> socket.runIfBoundTo(expected, () -> {
+      synchronized (socket) {
+        if (socket.getNoteSubscriptionGeneration() != subscriptionGeneration
+            || socket.getAuthenticatedTicket() != expected) {
+          return;
+        }
+        try {
+          sent.set(socket.sendIfBoundTo(expected, serializedMsg));
+        } catch (IOException e) {
+          failure.set(e);
+        }
+      }
+    }) && sent.get();
+
+    boolean delivered;
+    if (NotebookServer.JobManagerServiceType.JOB_MANAGER_PAGE.getKey().equals(noteId)) {
+      reader.set(true);
+      delivered = enqueue.run();
+    } else {
+      delivered = authorizationService.runIfReader(userAndRoles(expected), noteId, () -> {
+        reader.set(true);
+        return enqueue.run();
+      });
+    }
+    if (failure.get() != null) {
+      throw failure.get();
+    }
+    // Never acquire noteSocketMap while holding the per-note ACL barrier or socket monitor.
+    if (!reader.get()
+        && !NotebookServer.JobManagerServiceType.JOB_MANAGER_PAGE.getKey().equals(noteId)) {
+      purgeUnauthorizedNoteConnections(noteId);
+    } else if (reader.get() && !delivered) {
+      removeNoteConnectionIfCurrent(noteId, socket, expected, subscriptionGeneration);
+    }
+    return delivered;
+  }
+
+  @FunctionalInterface
+  private interface PermissionActionWithTicket {
+    boolean run();
+  }
+
+  boolean subscribeAndSendIfReader(String noteId, NotebookSocket socket,
+      TicketContainer.Entry expected, String serializedMessage) throws IOException {
+    if (expected == null) {
+      return false;
+    }
+    AtomicBoolean subscribed = new AtomicBoolean();
+    AtomicBoolean sent = new AtomicBoolean();
+    AtomicReference<IOException> failure = new AtomicReference<>();
+    Map<String, Message> collaborativeUpdates = new HashMap<>();
+    boolean admitted = authorizationService.runIfReader(userAndRoles(expected), noteId, () -> {
+      Map<NotebookSocket, TicketContainer.Entry> denied =
+          unauthorizedNoteConnections(noteId);
+      return socket.runIfBoundTo(expected, () -> {
+          removeUnauthorizedConnectionsLocked(noteId, denied, collaborativeUpdates);
+          synchronized (socket) {
+            synchronized (noteSocketMap) {
+              addNoteConnectionLocked(noteId, socket, collaborativeUpdates);
+            }
+          }
+          subscribed.set(true);
+          try {
+            sent.set(socket.sendIfBoundTo(expected, serializedMessage));
+          } catch (IOException e) {
+            failure.set(e);
+          }
+        }) && sent.get();
+    });
+    if (subscribed.get() && !admitted) {
+      // Unbind can race the action after its initial identity check. Roll back the mapping only
+      // after the ACL barrier and ticket use have both been released.
+      removeNoteConnection(noteId, socket);
+      collaborativeUpdates.clear();
+    } else {
+      broadcastCollaborativeUpdates(collaborativeUpdates);
+    }
+    if (failure.get() != null) {
+      throw failure.get();
+    }
+    return admitted;
+  }
+
+  boolean removeConnectionFromAllNoteIfBoundTo(
+      NotebookSocket socket, TicketContainer.Entry expected) {
+    if (expected == null) {
+      return false;
+    }
+    Map<String, Message> collaborativeUpdates = new HashMap<>();
+    boolean removedWhileCurrent = socket.runIfBoundTo(expected, () -> {
+      synchronized (socket) {
+        synchronized (noteSocketMap) {
+          removeConnectionFromAllNoteLocked(socket, collaborativeUpdates);
+        }
+      }
+    });
+    broadcastCollaborativeUpdates(collaborativeUpdates);
+    return removedWhileCurrent;
+  }
+
+  private Set<String> userAndRoles(TicketContainer.Entry ticket) {
+    Set<String> userAndRoles = new HashSet<>(ticket.getRoles());
+    userAndRoles.add(ticket.getPrincipal());
+    return userAndRoles;
+  }
+
+  private void removeNoteConnectionIfCurrent(String noteId, NotebookSocket socket,
+      TicketContainer.Entry expected, long subscriptionGeneration) {
+    Map<String, Message> collaborativeUpdates = new HashMap<>();
+    synchronized (socket) {
+      if (socket.getAuthenticatedTicket() != expected
+          || socket.getNoteSubscriptionGeneration() != subscriptionGeneration) {
+        return;
+      }
+      synchronized (noteSocketMap) {
+        Set<NotebookSocket> sockets = noteSocketMap.get(noteId);
+        if (sockets == null || !sockets.contains(socket)) {
+          return;
+        }
+        Message update = removeNoteConnectionLocked(noteId, sockets, socket);
+        if (update != null) {
+          collaborativeUpdates.put(noteId, update);
+        }
+        if (sockets.isEmpty()) {
+          noteSocketMap.remove(noteId);
+        }
+      }
+    }
+    broadcastCollaborativeUpdates(collaborativeUpdates);
+  }
+
+  private Map<NotebookSocket, TicketContainer.Entry> unauthorizedNoteConnections(
+      String noteId) {
+    Set<NotebookSocket> candidates;
+    synchronized (noteSocketMap) {
+      Set<NotebookSocket> sockets = noteSocketMap.get(noteId);
+      candidates = sockets == null ? Collections.emptySet() : new HashSet<>(sockets);
+    }
+    Map<NotebookSocket, TicketContainer.Entry> denied = new HashMap<>();
+    for (NotebookSocket candidate : candidates) {
+      TicketContainer.Entry ticket = candidate.getAuthenticatedTicket();
+      if (ticket == null
+          || !authorizationService.hasReadPermission(userAndRoles(ticket), noteId)) {
+        denied.put(candidate, ticket);
+      }
+    }
+    return denied;
+  }
+
+  private void removeUnauthorizedConnectionsLocked(String noteId,
+      Map<NotebookSocket, TicketContainer.Entry> denied,
+      Map<String, Message> collaborativeUpdates) {
+    for (Entry<NotebookSocket, TicketContainer.Entry> denial : denied.entrySet()) {
+      NotebookSocket deniedSocket = denial.getKey();
+      synchronized (deniedSocket) {
+        if (deniedSocket.getAuthenticatedTicket() != denial.getValue()) {
+          continue;
+        }
+        synchronized (noteSocketMap) {
+          Set<NotebookSocket> sockets = noteSocketMap.get(noteId);
+          if (sockets == null) {
+            continue;
+          }
+          Message update = removeNoteConnectionLocked(noteId, sockets, deniedSocket);
+          if (update != null) {
+            collaborativeUpdates.put(noteId, update);
+          }
+          if (sockets.isEmpty()) {
+            noteSocketMap.remove(noteId);
+          }
+        }
+      }
+    }
+  }
+
+  private void purgeUnauthorizedNoteConnections(String noteId) {
+    long permissionGeneration = authorizationService.getPermissionGeneration();
+    Set<NotebookSocket> candidates;
+    synchronized (noteSocketMap) {
+      Set<NotebookSocket> sockets = noteSocketMap.get(noteId);
+      if (sockets == null || sockets.isEmpty()) {
+        return;
+      }
+      candidates = new HashSet<>(sockets);
+    }
+
+    Map<NotebookSocket, TicketContainer.Entry> denied = new HashMap<>();
+    for (NotebookSocket candidate : candidates) {
+      TicketContainer.Entry ticket = candidate.getAuthenticatedTicket();
+      if (ticket == null
+          || !authorizationService.runIfReader(
+              userAndRoles(ticket), noteId, () -> true)) {
+        denied.put(candidate, ticket);
+      }
+    }
+
+    Map<String, Message> collaborativeUpdates = new HashMap<>();
+    boolean purged = authorizationService.runIfPermissionGeneration(
+        permissionGeneration, () -> {
+          removeUnauthorizedConnectionsLocked(noteId, denied, collaborativeUpdates);
+          return true;
+        });
+    // Only the final, fully purged membership is published.
+    if (purged) {
+      broadcastCollaborativeUpdates(collaborativeUpdates);
     }
   }
 
@@ -422,7 +705,7 @@ public class ConnectionManager {
       return;
     }
 
-    Map<NotebookSocket, Long> subscriptions = new HashMap<>();
+    Set<NotebookSocket> subscribedConnections = new HashSet<>();
     synchronized (noteSocketMap) {
       Set<NotebookSocket> noteConnections = noteSocketMap.get(noteId);
       if (noteConnections == null || noteConnections.isEmpty()) {
@@ -430,15 +713,17 @@ public class ConnectionManager {
       }
       for (NotebookSocket connection : connections) {
         if (noteConnections.contains(connection)) {
-          subscriptions.put(connection, connection.getNoteSubscriptionGeneration());
+          subscribedConnections.add(connection);
         }
       }
     }
+    Map<NotebookSocket, Long> subscriptions =
+        snapshotNoteSubscriptions(subscribedConnections);
 
     String serializedMsg = serializeMessage(m);
     for (Entry<NotebookSocket, Long> subscription : subscriptions.entrySet()) {
       try {
-        sendIfNoteSubscriptionCurrent(subscription, serializedMsg);
+        sendIfNoteSubscriptionCurrent(noteId, subscription, serializedMsg);
       } catch (IOException | RuntimeException e) {
         LOGGER.error("socket error", e);
       }
@@ -477,67 +762,72 @@ public class ConnectionManager {
   }
 
   interface UserTicketIterator {
-    void handleUser(
-        String user, Set<String> userAndRoles,
-        Map<NotebookSocket, Long> ticketGenerations);
+    void handleUser(String user, NotebookSocket connection,
+        TicketContainer.Entry ticket, Set<String> userAndRoles);
   }
 
-  void forAllUsersWithTicketGenerations(UserTicketIterator iterator) {
+  void forAllUsersWithTickets(UserTicketIterator iterator) {
     for (String user : userSocketMap.keySet()) {
-      Map<NotebookSocket, Long> ticketGenerations = new HashMap<>();
       Queue<NotebookSocket> connections = userSocketMap.get(user);
       if (connections == null) {
         continue;
       }
       for (NotebookSocket connection : connections) {
-        ticketGenerations.put(connection, connection.getTicketGeneration());
+        TicketContainer.Entry ticket = connection.getAuthenticatedTicket();
+        if (ticket != null) {
+          iterator.handleUser(user, connection, ticket, userAndRoles(ticket));
+        }
       }
-      Set<String> userAndRoles = new HashSet<>(authorizationService.getRoles(user));
-      userAndRoles.add(user);
-      iterator.handleUser(user, userAndRoles, ticketGenerations);
     }
   }
 
-  void multicastToUser(
-      String user, Map<NotebookSocket, Long> ticketGenerations, Message message) {
+  void unicastIfTicketCurrent(
+      String user, NotebookSocket connection, TicketContainer.Entry ticket, Message message) {
+    if (unicastSerializedIfTicketCurrent(
+        user, connection, ticket, serializeMessage(message))) {
+      broadcastToWatchers(StringUtils.EMPTY, user, message);
+    }
+  }
+
+  boolean unicastSerializedIfTicketCurrent(
+      String user, NotebookSocket connection, TicketContainer.Entry ticket,
+      String serializedMessage) {
     Queue<NotebookSocket> connections = userSocketMap.get(user);
-    if (connections == null) {
-      return;
+    if (connections == null || !connections.contains(connection)) {
+      return false;
     }
 
-    String serializedMsg = serializeMessage(message);
-    for (Entry<NotebookSocket, Long> ticketGeneration : ticketGenerations.entrySet()) {
-      NotebookSocket connection = ticketGeneration.getKey();
-      if (!connections.contains(connection)) {
-        continue;
-      }
-      try {
-        synchronized (connection) {
-          if (connection.getTicketGeneration() == ticketGeneration.getValue()) {
-            connection.send(serializedMsg);
-          }
-        }
-      } catch (IOException | RuntimeException e) {
-        LOGGER.error("socket error", e);
-      }
-      broadcastToWatchers(StringUtils.EMPTY, user, message);
+    try {
+      return connection.sendIfBoundTo(ticket, serializedMessage);
+    } catch (IOException | RuntimeException e) {
+      LOGGER.error("socket error", e);
+      return false;
     }
   }
 
   public void broadcastNoteListExcept(List<NoteInfo> notesInfo,
                                       AuthenticationInfo subject) {
-    Set<String> userAndRoles;
-    for (String user : userSocketMap.keySet()) {
+    forAllUsersWithTickets((user, connection, ticket, userAndRoles) -> {
       if (subject.getUser().equals(user)) {
-        continue;
+        return;
       }
-      //reloaded already above; parameter - false
-      userAndRoles = authorizationService.getRoles(user);
-      userAndRoles.add(user);
-      // TODO(zjffdu) is it ok for comment the following line ?
-      // notesInfo = generateNotesInfo(false, new AuthenticationInfo(user), userAndRoles);
-      multicastToUser(user, new Message(Message.OP.NOTES_INFO).put("notes", notesInfo));
-    }
+      for (int attempt = 0; attempt < 2; attempt++) {
+        long permissionGeneration = authorizationService.getPermissionGeneration();
+        List<NoteInfo> visibleNotes = new ArrayList<>();
+        for (NoteInfo noteInfo : notesInfo) {
+          if (authorizationService.isReaderForDelivery(noteInfo.getId(), userAndRoles)) {
+            visibleNotes.add(noteInfo);
+          }
+        }
+        String serializedMessage = serializeMessage(
+            new Message(Message.OP.NOTES_INFO).put("notes", visibleNotes));
+        if (authorizationService.runIfPermissionGeneration(permissionGeneration, () ->
+            unicastSerializedIfTicketCurrent(
+                user, connection, ticket, serializedMessage))) {
+          return;
+        }
+      }
+    });
   }
 
   public void broadcastNote(Note note) {

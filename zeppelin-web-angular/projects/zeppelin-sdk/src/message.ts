@@ -10,9 +10,9 @@
  * limitations under the License.
  */
 
-import { interval, Observable, Subject, Subscription } from 'rxjs';
-import { delay, filter, map, mergeMap, retryWhen, take } from 'rxjs/operators';
-import { webSocket, WebSocketSubject } from 'rxjs/webSocket';
+import { interval, Observable, Subject, Subscription, timer } from 'rxjs';
+import { filter, map } from 'rxjs/operators';
+import { webSocket, WebSocketSubject, WebSocketSubjectConfig } from 'rxjs/webSocket';
 
 import { Ticket } from './interfaces/message-common.interface';
 import {
@@ -41,6 +41,8 @@ export class Message {
   public connectedStatus$ = new Subject<boolean>();
   private ws: WebSocketSubject<WebSocketMessage<MessageDataTypeMap>> | null = null;
   private wsSubscription: Subscription | null = null;
+  private reconnectSubscription: Subscription | null = null;
+  private connectionGeneration = 0;
   private open$ = new Subject<Event>();
   private close$ = new Subject<CloseEvent>();
   private sent$ = new Subject<WebSocketMessage<MessageSendDataTypeMap>>();
@@ -52,25 +54,6 @@ export class Message {
   // TODO: Clean up this variable with `msgId` in server-side. See ZEPPELIN-6419, ZEPPELIN-4985
   private lastMsgIdSeqSent = 0;
   private readonly normalCloseCode = 1000;
-
-  constructor() {
-    this.open$.subscribe(() => {
-      this.connectedStatus = true;
-      this.connectedStatus$.next(this.connectedStatus);
-      this.pingIntervalSubscription.unsubscribe();
-      this.pingIntervalSubscription = interval(1000 * 10).subscribe(() => this.ping());
-    });
-    this.close$.subscribe(event => {
-      this.connectedStatus = false;
-      this.connectedStatus$.next(this.connectedStatus);
-      this.pingIntervalSubscription.unsubscribe();
-
-      if (event.code !== this.normalCloseCode) {
-        console.log('WebSocket closed unexpectedly. Reconnecting...');
-        this.connect();
-      }
-    });
-  }
 
   bootstrap(ticket: Ticket, wsUrl: string) {
     this.setTicket(ticket);
@@ -99,33 +82,89 @@ export class Message {
       throw new Error('WebSocket URL is not set. Please call setWsUrl() before connect()');
     }
 
-    // Unsubscribe from existing subscription first
-    if (this.wsSubscription) {
-      this.wsSubscription.unsubscribe();
-      this.wsSubscription = null;
-    }
+    const generation = ++this.connectionGeneration;
+    this.cancelReconnect();
+    this.retireCurrentSocket();
 
-    // Then close existing WebSocket
-    if (this.ws) {
-      this.ws.complete();
-      this.ws = null;
-    }
-
-    this.ws = webSocket<WebSocketMessage<MessageDataTypeMap>>({
+    const socket = this.createWebSocket({
       url: this.wsUrl,
-      openObserver: this.open$,
-      closeObserver: this.close$
+      openObserver: {
+        next: event => this.handleOpen(generation, event)
+      },
+      closeObserver: {
+        next: event => this.handleClose(generation, event)
+      }
     });
-
-    this.wsSubscription = this.ws
-      .pipe(
-        // reconnect
-        retryWhen(errors => errors.pipe(mergeMap(() => this.close$.pipe(take(1), delay(4000)))))
-      )
-      .subscribe(e => {
+    this.ws = socket;
+    this.wsSubscription = socket.subscribe({
+      next: e => {
         console.log('Receive:', e.op);
         this.received$.next(this.interceptReceived(e as WebSocketMessage<MessageReceiveDataTypeMap>));
+      },
+      // WebSocketSubject reports the CloseEvent through closeObserver. Keep the subscription
+      // error handled so reconnection remains generation-aware in handleClose().
+      error: () => undefined
+    });
+  }
+
+  protected createWebSocket(
+    config: WebSocketSubjectConfig<WebSocketMessage<MessageDataTypeMap>>
+  ): WebSocketSubject<WebSocketMessage<MessageDataTypeMap>> {
+    return webSocket<WebSocketMessage<MessageDataTypeMap>>(config);
+  }
+
+  private handleOpen(generation: number, event: Event): void {
+    if (generation !== this.connectionGeneration) {
+      return;
+    }
+    this.connectedStatus = true;
+    this.connectedStatus$.next(this.connectedStatus);
+    this.pingIntervalSubscription.unsubscribe();
+    this.pingIntervalSubscription = interval(1000 * 10).subscribe(() => this.ping());
+    this.open$.next(event);
+  }
+
+  private handleClose(generation: number, event: CloseEvent): void {
+    if (generation !== this.connectionGeneration) {
+      return;
+    }
+    this.connectedStatus = false;
+    this.connectedStatus$.next(this.connectedStatus);
+    this.pingIntervalSubscription.unsubscribe();
+    this.close$.next(event);
+
+    if (event.code !== this.normalCloseCode) {
+      console.log('WebSocket closed unexpectedly. Reconnecting...');
+      this.cancelReconnect();
+      this.reconnectSubscription = timer(4000).subscribe(() => {
+        if (generation === this.connectionGeneration) {
+          this.connect();
+        }
       });
+    }
+  }
+
+  private retireCurrentSocket(): void {
+    const socket = this.ws;
+    const subscription = this.wsSubscription;
+    this.ws = null;
+    this.wsSubscription = null;
+
+    // Complete before unsubscribing. Unsubscribing first makes RxJS close the native socket
+    // without code 1000 and the resulting delayed 1005 close can look like a failure.
+    if (socket) {
+      socket.complete();
+    }
+    if (subscription) {
+      subscription.unsubscribe();
+    }
+  }
+
+  private cancelReconnect(): void {
+    if (this.reconnectSubscription) {
+      this.reconnectSubscription.unsubscribe();
+      this.reconnectSubscription = null;
+    }
   }
 
   ping() {
@@ -133,6 +172,12 @@ export class Message {
   }
 
   close() {
+    ++this.connectionGeneration;
+    this.cancelReconnect();
+    this.retireCurrentSocket();
+    this.connectedStatus = false;
+    this.connectedStatus$.next(this.connectedStatus);
+    this.pingIntervalSubscription.unsubscribe();
     this.close$.next(new CloseEvent('close', { code: this.normalCloseCode }));
   }
 
@@ -187,14 +232,11 @@ export class Message {
   }
 
   destroy(): void {
-    if (this.wsSubscription) {
-      this.wsSubscription.unsubscribe();
-      this.wsSubscription = null;
-    }
-    if (this.ws) {
-      this.ws.complete();
-      this.ws = null;
-    }
+    ++this.connectionGeneration;
+    this.cancelReconnect();
+    this.retireCurrentSocket();
+    this.connectedStatus = false;
+    this.pingIntervalSubscription.unsubscribe();
   }
 
   getHomeNote(): void {

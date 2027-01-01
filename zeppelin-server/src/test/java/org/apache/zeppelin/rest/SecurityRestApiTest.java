@@ -23,6 +23,9 @@ import org.apache.http.NameValuePair;
 import org.apache.http.client.entity.UrlEncodedFormEntity;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpPost;
+import org.apache.http.impl.client.BasicCookieStore;
+import org.apache.http.impl.client.CloseableHttpClient;
+import org.apache.http.impl.client.HttpClients;
 import org.apache.http.message.BasicNameValuePair;
 import org.apache.http.util.EntityUtils;
 import org.apache.log4j.AppenderSkeleton;
@@ -46,6 +49,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SecurityRestApiTest extends AbstractTestRestApi {
@@ -125,6 +129,26 @@ class SecurityRestApiTest extends AbstractTestRestApi {
   }
 
   @Test
+  void reloginRevokesThePreviousSessionTicketAndKeepsTheResponseTicketValid()
+      throws IOException {
+    try (CloseableHttpClient client = HttpClients.custom()
+        .setDefaultCookieStore(new BasicCookieStore())
+        .build()) {
+      Map<String, String> first = postLogin(client, "user1", "password2");
+      assertThat(TicketContainer.instance.authenticate(
+          first.get("principal"), first.get("ticket")), CoreMatchers.notNullValue());
+
+      Map<String, String> second = postLogin(client, "user2", "password3");
+
+      assertThat(TicketContainer.instance.authenticate(
+          first.get("principal"), first.get("ticket")), CoreMatchers.nullValue());
+      assertThat(second.get("principal"), CoreMatchers.equalTo("user2"));
+      assertThat(TicketContainer.instance.authenticate(
+          second.get("principal"), second.get("ticket")), CoreMatchers.notNullValue());
+    }
+  }
+
+  @Test
   void testSecurityTicketIsNotLogged() throws IOException {
     String principal = "user2";
     TestAppender appender = new TestAppender();
@@ -152,6 +176,38 @@ class SecurityRestApiTest extends AbstractTestRestApi {
       logger.setLevel(previousLevel);
       logger.setAdditivity(previousAdditivity);
       appender.close();
+    }
+  }
+
+  @Test
+  void reloginWithTheSameAccountReplacesItsPreviousSessionTicket() throws IOException {
+    try (CloseableHttpClient client = HttpClients.custom()
+        .setDefaultCookieStore(new BasicCookieStore())
+        .build()) {
+      Map<String, String> first = postLogin(client, "user1", "password2");
+      Map<String, String> second = postLogin(client, "user1", "password2");
+
+      assertNotEquals(first.get("ticket"), second.get("ticket"));
+      assertThat(TicketContainer.instance.authenticate(
+          first.get("principal"), first.get("ticket")), CoreMatchers.nullValue());
+      assertThat(TicketContainer.instance.authenticate(
+          second.get("principal"), second.get("ticket")), CoreMatchers.notNullValue());
+    }
+  }
+
+  private Map<String, String> postLogin(
+      CloseableHttpClient client, String userName, String password) throws IOException {
+    HttpPost login = new HttpPost(getUrlToTest(zConf) + "/login");
+    login.addHeader("Origin", getUrlToTest(zConf));
+    List<NameValuePair> parameters = new ArrayList<>();
+    parameters.add(new BasicNameValuePair("password", password));
+    parameters.add(new BasicNameValuePair("userName", userName));
+    login.setEntity(new UrlEncodedFormEntity(parameters, StandardCharsets.UTF_8));
+    try (CloseableHttpResponse post = client.execute(login)) {
+      Map<String, Object> response = gson.fromJson(
+          EntityUtils.toString(post.getEntity(), StandardCharsets.UTF_8),
+          new TypeToken<Map<String, Object>>(){}.getType());
+      return (Map<String, String>) response.get("body");
     }
   }
 

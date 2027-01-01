@@ -19,6 +19,7 @@ package org.apache.zeppelin.socket;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -26,6 +27,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -33,15 +35,18 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import jakarta.websocket.CloseReason;
 import jakarta.websocket.RemoteEndpoint;
 import jakarta.websocket.SendHandler;
+import jakarta.websocket.SendResult;
 import jakarta.websocket.Session;
 
 import org.apache.zeppelin.ticket.TicketContainer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 class NotebookSocketTest {
   private final Session broadcastSession = mock(Session.class);
@@ -80,6 +85,98 @@ class NotebookSocketTest {
     socket.send("update");
 
     verify(broadcastRemote).sendText(eq("update"), any(SendHandler.class));
+  }
+
+  @Test
+  void dropsOrdinarySendBeforeAnyTicketIsBound() throws Exception {
+    NotebookSocket unbound =
+        new NotebookSocket(broadcastSession, Collections.emptyMap(), tickets);
+
+    unbound.send("pre-bind update");
+
+    verify(broadcastRemote, never()).sendText(any(), any(SendHandler.class));
+  }
+
+  @Test
+  void sendsAfterAnonymousTicketIsExplicitlyBound() throws Exception {
+    NotebookSocket anonymous =
+        new NotebookSocket(broadcastSession, Collections.emptyMap(), tickets);
+    anonymous.bindTicket(TicketContainer.ANONYMOUS_ENTRY);
+    doAnswer(invocation -> {
+      ((Runnable) invocation.getArgument(2)).run();
+      return true;
+    }).when(tickets).runIfValid(eq("anonymous"), eq("anonymous"), any(Runnable.class));
+
+    anonymous.send("public update");
+
+    verify(broadcastRemote).sendText(eq("public update"), any(SendHandler.class));
+  }
+
+  @Test
+  void exactBoundSendDropsIfBindingChangesBeforeEnqueue() throws Exception {
+    TicketContainer.Entry replacement = mock(TicketContainer.Entry.class);
+    doAnswer(invocation -> {
+      socket.bindTicket(replacement);
+      ((Runnable) invocation.getArgument(2)).run();
+      return true;
+    }).when(tickets).runIfValid(eq("alice"), eq("ticket"), any(Runnable.class));
+
+    assertFalse(socket.sendIfBoundTo(ticket, "stale update"));
+
+    assertSame(replacement, socket.getAuthenticatedTicket());
+    verify(broadcastRemote, never()).sendText(any(), any(SendHandler.class));
+  }
+
+  @Test
+  void sessionLogoutControlBypassesBindingExactlyOnce() throws Exception {
+    NotebookSocket unbound =
+        new NotebookSocket(broadcastSession, Collections.emptyMap(), tickets);
+
+    assertTrue(unbound.sendSessionLogoutOnce("logout"));
+    assertFalse(unbound.sendSessionLogoutOnce("duplicate"));
+
+    verify(broadcastRemote, times(1)).sendText(any(), any(SendHandler.class));
+  }
+
+  @Test
+  void sessionLogoutClosesNormallyAfterTheOneControlFrameCompletes() throws Exception {
+    AtomicReference<SendHandler> completion = new AtomicReference<>();
+    doAnswer(invocation -> {
+      completion.set(invocation.getArgument(1));
+      return null;
+    }).when(broadcastRemote).sendText(eq("logout"), any(SendHandler.class));
+
+    assertTrue(socket.sendSessionLogoutAndCloseOnce("logout", "expired"));
+    assertFalse(socket.sendSessionLogoutAndCloseOnce("duplicate", "expired"));
+    verify(broadcastSession, never()).close(any(CloseReason.class));
+
+    completion.get().onResult(new SendResult());
+
+    ArgumentCaptor<CloseReason> closeReason = ArgumentCaptor.forClass(CloseReason.class);
+    verify(broadcastSession, times(1)).close(closeReason.capture());
+    assertEquals(CloseReason.CloseCodes.NORMAL_CLOSURE,
+        closeReason.getValue().getCloseCode());
+    assertEquals("expired", closeReason.getValue().getReasonPhrase());
+    verify(broadcastRemote, times(1)).sendText(any(), any(SendHandler.class));
+  }
+
+  @Test
+  void unbindDropsCapturedCallbackButStillAllowsLogoutControl() throws Exception {
+    long ticketGeneration = socket.getTicketGeneration();
+    long noteGeneration = socket.getNoteSubscriptionGeneration();
+    doAnswer(invocation -> {
+      ((Runnable) invocation.getArgument(2)).run();
+      return true;
+    }).when(tickets).runIfValid(eq("alice"), eq("ticket"), any(Runnable.class));
+
+    socket.unbindTicket();
+
+    assertEquals(ticketGeneration + 1, socket.getTicketGeneration());
+    assertEquals(noteGeneration + 1, socket.getNoteSubscriptionGeneration());
+    assertFalse(socket.sendIfBoundTo(ticket, "stale callback"));
+    assertTrue(socket.sendSessionLogoutOnce("logout"));
+    verify(broadcastRemote, never()).sendText(eq("stale callback"), any(SendHandler.class));
+    verify(broadcastRemote).sendText(eq("logout"), any(SendHandler.class));
   }
 
   @Test

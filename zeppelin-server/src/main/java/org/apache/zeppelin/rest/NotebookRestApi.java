@@ -301,10 +301,7 @@ public class NotebookRestApi extends AbstractRestApi {
           }
         }
 
-        authorizationService.setReaders(noteId, readers);
-        authorizationService.setRunners(noteId, runners);
-        authorizationService.setWriters(noteId, writers);
-        authorizationService.setOwners(noteId, owners);
+        authorizationService.updatePermissions(noteId, readers, runners, writers, owners);
         LOGGER.debug("After set permissions {} {} {} {}", authorizationService.getOwners(noteId),
                 authorizationService.getReaders(noteId), authorizationService.getRunners(noteId),
                 authorizationService.getWriters(noteId));
@@ -543,6 +540,7 @@ public class NotebookRestApi extends AbstractRestApi {
             new RestServiceCallback<String>() {
               @Override
               public void onSuccess(String message, ServiceContext context) {
+                notebookServer.removeNoteConnections(noteId);
                 notebookServer.broadcastNoteList(context.getAutheInfo(), context.getUserAndRoles());
               }
             });

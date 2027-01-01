@@ -182,7 +182,7 @@ public class LoginRestApi extends AbstractRestApi {
   private JsonResponse<Map<String, String>> proceedToLogin(Subject currentUser, AuthenticationToken token) {
     JsonResponse<Map<String, String>> response = null;
     try {
-      logoutCurrentUser();
+      logoutCurrentUser(currentUser);
       currentUser.getSession(true);
       currentUser.login(token);
 
@@ -285,7 +285,10 @@ public class LoginRestApi extends AbstractRestApi {
   }
 
   private void logoutCurrentUser() {
-    Subject currentUser = SecurityUtils.getSubject();
+    logoutCurrentUser(SecurityUtils.getSubject());
+  }
+
+  private void logoutCurrentUser(Subject currentUser) {
     TicketContainer.instance.revoke(currentUser);
     currentUser.logout();
   }

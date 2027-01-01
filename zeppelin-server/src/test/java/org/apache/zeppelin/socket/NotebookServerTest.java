@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEFAULTS;
@@ -81,6 +82,7 @@ import org.apache.zeppelin.scheduler.Job.Status;
 import org.apache.zeppelin.service.JobManagerService;
 import org.apache.zeppelin.service.NotebookService;
 import org.apache.zeppelin.service.ServiceContext;
+import org.apache.zeppelin.ticket.TicketContainer;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -1512,9 +1514,53 @@ class NotebookServerTest extends AbstractTestRestApi {
     return notebookServer.deserializeMessage(onlySentPayload(socket, op));
   }
 
+  @Test
+  void websocketFixtureKeepsOneExactAcceptedTicketAfterMockitoReset() throws Exception {
+    NotebookSocket socket = createWebSocket();
+    TicketContainer.Entry accepted = socket.getAuthenticatedTicket();
+    TicketContainer.Entry stale = mock(TicketContainer.Entry.class);
+
+    reset(socket);
+
+    assertSame(accepted, socket.getAuthenticatedTicket());
+    assertTrue(socket.acceptsTicket(stale));
+    assertFalse(socket.sendIfBoundTo(stale, "stale"));
+    assertTrue(socket.sendIfBoundTo(accepted, "current"));
+    verify(socket, never()).send("stale");
+    verify(socket).send("current");
+
+    boolean[] actionRan = {false};
+    assertFalse(socket.runIfBoundTo(stale, () -> actionRan[0] = true));
+    assertFalse(actionRan[0]);
+    assertTrue(socket.runIfBoundTo(accepted, () -> actionRan[0] = true));
+    assertTrue(actionRan[0]);
+  }
+
   private NotebookSocket createWebSocket() {
+    TicketContainer.Entry acceptedTicket = mock(TicketContainer.Entry.class);
+    when(acceptedTicket.getPrincipal()).thenReturn("fixture-user");
+    when(acceptedTicket.getTicket()).thenReturn("fixture-ticket");
+    when(acceptedTicket.getRoles()).thenReturn(Collections.emptySet());
     return mock(NotebookSocket.class, invocation -> {
-      if ("acceptsTicket".equals(invocation.getMethod().getName())) {
+      String methodName = invocation.getMethod().getName();
+      if ("acceptsTicket".equals(methodName)) {
+        return true;
+      }
+      if ("getAuthenticatedTicket".equals(methodName)) {
+        return acceptedTicket;
+      }
+      if ("sendIfBoundTo".equals(methodName)) {
+        if (invocation.getArgument(0) != acceptedTicket) {
+          return false;
+        }
+        ((NotebookSocket) invocation.getMock()).send((String) invocation.getArgument(1));
+        return true;
+      }
+      if ("runIfBoundTo".equals(methodName)) {
+        if (invocation.getArgument(0) != acceptedTicket) {
+          return false;
+        }
+        ((Runnable) invocation.getArgument(1)).run();
         return true;
       }
       return RETURNS_DEFAULTS.answer(invocation);

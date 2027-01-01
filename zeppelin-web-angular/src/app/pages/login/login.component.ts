@@ -13,7 +13,7 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnInit } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 
-import { TicketService } from '@zeppelin/services';
+import { MessageService, TicketService } from '@zeppelin/services';
 
 @Component({
   selector: 'zeppelin-login',
@@ -30,6 +30,9 @@ export class LoginComponent implements OnInit {
 
   login() {
     this.loading = true;
+    // A login mutates the Shiro session. Retire any socket bound to the previous session before
+    // sending credentials so a delayed SESSION_LOGOUT cannot race the replacement bootstrap.
+    this.messageService.close();
     this.ticketService.login(this.userName ?? '', this.password ?? '').subscribe(
       () => {
         this.loading = false;
@@ -47,7 +50,8 @@ export class LoginComponent implements OnInit {
     private ticketService: TicketService,
     private cdr: ChangeDetectorRef,
     private router: Router,
-    private route: ActivatedRoute
+    private route: ActivatedRoute,
+    private messageService: MessageService
   ) {
     route.queryParams.subscribe(params => {
       this.returnUrl = params.returnUrl;

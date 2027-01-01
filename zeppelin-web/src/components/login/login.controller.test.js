@@ -23,6 +23,8 @@ describe('Controller: LoginCtrl', function() {
   let timeout;
   let httpBackend;
   let websocketEvents;
+  let location;
+  let windowMock;
 
   beforeEach(function() {
     websocketEvents = {reconnect: jasmine.createSpy('reconnect')};
@@ -34,6 +36,18 @@ describe('Controller: LoginCtrl', function() {
   beforeEach(inject(function($controller, $rootScope, $compile, $timeout, $httpBackend) {
     timeout = $timeout;
     httpBackend = $httpBackend;
+    location = {
+      search: jasmine.createSpy('search').and.returnValue({}),
+      path: function() {
+        return {search: angular.noop};
+      },
+    };
+    windowMock = {
+      location: {
+        hash: '#/',
+        reload: jasmine.createSpy('reload'),
+      },
+    };
     rootScope = $rootScope;
     scope = rootScope.$new();
     rootScope.userName = 'admin';
@@ -52,12 +66,8 @@ describe('Controller: LoginCtrl', function() {
       baseUrlSrv: {getRestApiBase: function() {
         return '/api';
       }},
-      $location: {
-        search: angular.noop,
-        path: function() {
-          return {search: angular.noop};
-        },
-      },
+      $location: location,
+      $window: windowMock,
     });
     scope.$digest();
   }));
@@ -86,14 +96,12 @@ describe('Controller: LoginCtrl', function() {
     timeout.flush(500);
   });
 
-  it('reconnects before post-login requests are broadcast', function() {
-    let order = [];
-    websocketEvents.reconnect.and.callFake(function() {
-      order.push('reconnect');
-    });
-    rootScope.$on('loginSuccess', function() {
-      order.push('loginSuccess');
-    });
+  it('reloads onto the post-login route without reusing the old WebSocket', function() {
+    let loginSuccess = jasmine.createSpy('loginSuccess');
+    rootScope.$on('loginSuccess', loginSuccess);
+    rootScope.ticket = {principal: 'anonymous', ticket: 'anonymous', roles: '[]'};
+    const oldTicket = rootScope.ticket;
+    location.search.and.returnValue({ref: '/notebook/private-note'});
     httpBackend.expectPOST('/api/login').respond(200, {
       body: {principal: 'alice', ticket: 'new-ticket', roles: '[]'},
     });
@@ -103,6 +111,12 @@ describe('Controller: LoginCtrl', function() {
     scope.login();
     httpBackend.flush();
 
-    expect(order).toEqual(['reconnect', 'loginSuccess']);
+    expect(websocketEvents.reconnect).not.toHaveBeenCalled();
+    expect(loginSuccess).not.toHaveBeenCalled();
+    expect(rootScope.ticket).toBe(oldTicket);
+    expect(rootScope.ticket.ticket).toBe('anonymous');
+    expect(scope.SigningIn).toBe(true);
+    expect(windowMock.location.hash).toBe('#/notebook/private-note');
+    expect(windowMock.location.reload).toHaveBeenCalledTimes(1);
   });
 });

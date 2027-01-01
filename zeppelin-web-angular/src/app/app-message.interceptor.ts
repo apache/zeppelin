@@ -10,7 +10,7 @@
  * limitations under the License.
  */
 
-import { Injectable } from '@angular/core';
+import { Injectable, Injector } from '@angular/core';
 import { Router } from '@angular/router';
 
 import { NzModalService } from 'ng-zorro-antd/modal';
@@ -18,7 +18,7 @@ import { NzNotificationService } from 'ng-zorro-antd/notification';
 
 import { MessageInterceptor } from '@zeppelin/interfaces';
 import { MessageReceiveDataTypeMap, OP, WebSocketMessage } from '@zeppelin/sdk';
-import { TicketService } from '@zeppelin/services';
+import { MessageService, TicketService } from '@zeppelin/services';
 
 @Injectable()
 export class AppMessageInterceptor implements MessageInterceptor {
@@ -29,7 +29,8 @@ export class AppMessageInterceptor implements MessageInterceptor {
     private router: Router,
     private nzNotificationService: NzNotificationService,
     private ticketService: TicketService,
-    private nzModalService: NzModalService
+    private nzModalService: NzModalService,
+    private injector: Injector
   ) {}
 
   received(data: WebSocketMessage<MessageReceiveDataTypeMap>): WebSocketMessage<MessageReceiveDataTypeMap> {
@@ -65,6 +66,9 @@ export class AppMessageInterceptor implements MessageInterceptor {
     } else if (data.op === OP.SESSION_LOGOUT && !this.sessionLogoutPromptOpen) {
       const rData = data.data as MessageReceiveDataTypeMap[OP.SESSION_LOGOUT];
       this.sessionLogoutPromptOpen = true;
+      // Retire the expired generation immediately. Waiting for a dialog action lets the
+      // server-side close schedule another connection with the same expired ticket.
+      this.injector.get(MessageService).close();
       this.nzModalService.create({
         nzClosable: false,
         nzMaskClosable: false,
@@ -78,7 +82,10 @@ export class AppMessageInterceptor implements MessageInterceptor {
         },
         nzOnCancel: () => {
           this.sessionLogoutPromptOpen = false;
-          this.router.navigate(['/login']).then();
+          // A still-valid HTTP session would make the login guard refresh the old account and
+          // redirect away from the form. Explicit logout revokes that session/ticket generation;
+          // TicketService clears local state and navigates even when the request itself fails.
+          this.ticketService.logout().subscribe({ error: () => undefined });
         }
       });
     } else if (data.op === OP.ERROR_INFO) {

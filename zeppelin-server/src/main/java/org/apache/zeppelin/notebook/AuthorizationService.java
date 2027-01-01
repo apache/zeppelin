@@ -30,6 +30,9 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Function;
 
 /**
  * This class is responsible for maintain notes authorization info. And provide api for
@@ -38,8 +41,6 @@ import java.util.concurrent.ConcurrentHashMap;
 public class AuthorizationService {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(AuthorizationService.class);
-  private static final Set<String> EMPTY_SET = new HashSet<>();
-
   private final ZeppelinConfiguration zConf;
   private final ConfigStorage configStorage;
 
@@ -48,6 +49,16 @@ public class AuthorizationService {
 
   // cached note permission info. (noteId --> NoteAuth)
   private Map<String, NoteAuth> notesAuth = new ConcurrentHashMap<>();
+
+  private final ReentrantReadWriteLock permissionPublicationLock =
+      new ReentrantReadWriteLock();
+  private final Map<String, Object> notePermissionLocks = new ConcurrentHashMap<>();
+  private final AtomicLong permissionGeneration = new AtomicLong();
+
+  @FunctionalInterface
+  public interface PermissionAction<E extends Exception> {
+    boolean run() throws E;
+  }
 
   @Inject
   public AuthorizationService(NoteManager noteManager, ZeppelinConfiguration zConf,
@@ -86,7 +97,15 @@ public class AuthorizationService {
    */
   public void createNoteAuth(String noteId, AuthenticationInfo subject) {
     NoteAuth noteAuth = new NoteAuth(noteId, subject, zConf);
-    this.notesAuth.put(noteId, noteAuth);
+    permissionPublicationLock.writeLock().lock();
+    try {
+      synchronized (permissionLock(noteId)) {
+        this.notesAuth.put(noteId, noteAuth);
+        permissionGeneration.incrementAndGet();
+      }
+    } finally {
+      permissionPublicationLock.writeLock().unlock();
+    }
   }
 
   /**
@@ -95,11 +114,28 @@ public class AuthorizationService {
    * @throws IOException
    */
   public synchronized void saveNoteAuth() throws IOException {
-    configStorage.save(new NotebookAuthorizationInfoSaving(this.notesAuth));
+    NotebookAuthorizationInfoSaving snapshot;
+    permissionPublicationLock.readLock().lock();
+    try {
+      snapshot = new NotebookAuthorizationInfoSaving(this.notesAuth);
+    } finally {
+      permissionPublicationLock.readLock().unlock();
+    }
+    // ConfigStorage may block. Keep persistence outside the ACL publication barrier.
+    configStorage.save(snapshot);
   }
 
   public void removeNoteAuth(String noteId) {
-    this.notesAuth.remove(noteId);
+    permissionPublicationLock.writeLock().lock();
+    try {
+      synchronized (permissionLock(noteId)) {
+        if (this.notesAuth.remove(noteId) != null) {
+          permissionGeneration.incrementAndGet();
+        }
+      }
+    } finally {
+      permissionPublicationLock.writeLock().unlock();
+    }
   }
 
   // skip empty user and remove the white space around user name.
@@ -138,39 +174,37 @@ public class AuthorizationService {
   }
 
   public void setOwners(String noteId, Set<String> entities, boolean broadcast) throws IOException {
-    entities = normalizeUsers(entities);
-    NoteAuth noteAuth = notesAuth.get(noteId);
-    if (noteAuth == null) {
-      throw new IOException("No noteAuth found for noteId: " + noteId);
-    }
-    noteAuth.setOwners(entities);
+    Set<String> normalized = normalizeUsers(entities);
+    mutatePermission(noteId, noteAuth -> noteAuth.setOwners(normalized));
   }
 
   public void setReaders(String noteId, Set<String> entities, boolean broadcast) throws IOException {
-    entities = normalizeUsers(entities);
-    NoteAuth noteAuth = notesAuth.get(noteId);
-    if (noteAuth == null) {
-      throw new IOException("No noteAuth found for noteId: " + noteId);
-    }
-    noteAuth.setReaders(entities);
+    Set<String> normalized = normalizeUsers(entities);
+    mutatePermission(noteId, noteAuth -> noteAuth.setReaders(normalized));
   }
 
   public void setRunners(String noteId, Set<String> entities, boolean broadcast) throws IOException {
-    entities = normalizeUsers(entities);
-    NoteAuth noteAuth = notesAuth.get(noteId);
-    if (noteAuth == null) {
-      throw new IOException("No noteAuth found for noteId: " + noteId);
-    }
-    noteAuth.setRunners(entities);
+    Set<String> normalized = normalizeUsers(entities);
+    mutatePermission(noteId, noteAuth -> noteAuth.setRunners(normalized));
   }
 
   public void setWriters(String noteId, Set<String> entities, boolean broadcast) throws IOException {
-    entities = normalizeUsers(entities);
-    NoteAuth noteAuth = notesAuth.get(noteId);
-    if (noteAuth == null) {
-      throw new IOException("No noteAuth found for noteId: " + noteId);
-    }
-    noteAuth.setWriters(entities);
+    Set<String> normalized = normalizeUsers(entities);
+    mutatePermission(noteId, noteAuth -> noteAuth.setWriters(normalized));
+  }
+
+  public void updatePermissions(String noteId, Set<String> readers, Set<String> runners,
+      Set<String> writers, Set<String> owners) throws IOException {
+    Set<String> normalizedReaders = normalizeUsers(readers);
+    Set<String> normalizedRunners = normalizeUsers(runners);
+    Set<String> normalizedWriters = normalizeUsers(writers);
+    Set<String> normalizedOwners = normalizeUsers(owners);
+    mutatePermission(noteId, noteAuth -> {
+      noteAuth.setReaders(normalizedReaders);
+      noteAuth.setRunners(normalizedRunners);
+      noteAuth.setWriters(normalizedWriters);
+      noteAuth.setOwners(normalizedOwners);
+    });
   }
 
   public void setRoles(String user, Set<String> roles, boolean broadcast) {
@@ -183,51 +217,95 @@ public class AuthorizationService {
   }
 
   public void clearPermission(String noteId, boolean broadcast) throws IOException {
-    NoteAuth noteAuth = notesAuth.get(noteId);
-    if (noteAuth == null) {
-      throw new IOException("No noteAuth found for noteId: " + noteId);
-    }
-    noteAuth.setReaders(new HashSet<>());
-    noteAuth.setRunners(new HashSet<>());
-    noteAuth.setWriters(new HashSet<>());
-    noteAuth.setOwners(new HashSet<>());
+    updatePermissions(noteId, new HashSet<>(), new HashSet<>(), new HashSet<>(),
+        new HashSet<>());
+  }
 
+  public <E extends Exception> boolean runIfReader(Set<String> userAndRoles, String noteId,
+      PermissionAction<E> action) throws E {
+    permissionPublicationLock.readLock().lock();
+    try {
+      synchronized (permissionLock(noteId)) {
+        // A deleted note has no authorization record. Empty permissions normally mean public,
+        // so check existence explicitly to keep a pre-delete delivery snapshot fail closed.
+        return notesAuth.containsKey(noteId)
+            && hasReadPermission(userAndRoles, noteId) && action.run();
+      }
+    } finally {
+      permissionPublicationLock.readLock().unlock();
+    }
+  }
+
+  public long getPermissionGeneration() {
+    return permissionGeneration.get();
+  }
+
+  public <E extends Exception> boolean runIfPermissionGeneration(long expectedGeneration,
+      PermissionAction<E> action) throws E {
+    permissionPublicationLock.readLock().lock();
+    try {
+      return permissionGeneration.get() == expectedGeneration && action.run();
+    } finally {
+      permissionPublicationLock.readLock().unlock();
+    }
+  }
+
+  private void mutatePermission(String noteId, NoteAuthMutation mutation) throws IOException {
+    permissionPublicationLock.writeLock().lock();
+    try {
+      synchronized (permissionLock(noteId)) {
+        NoteAuth noteAuth = notesAuth.get(noteId);
+        if (noteAuth == null) {
+          throw new IOException("No noteAuth found for noteId: " + noteId);
+        }
+        mutation.apply(noteAuth);
+        permissionGeneration.incrementAndGet();
+      }
+    } finally {
+      permissionPublicationLock.writeLock().unlock();
+    }
+  }
+
+  private Object permissionLock(String noteId) {
+    return notePermissionLocks.computeIfAbsent(noteId, ignored -> new Object());
+  }
+
+  @FunctionalInterface
+  private interface NoteAuthMutation {
+    void apply(NoteAuth noteAuth);
   }
 
   public Set<String> getOwners(String noteId) {
-    NoteAuth noteAuth = notesAuth.get(noteId);
-    if (noteAuth == null) {
-      LOGGER.warn("No noteAuth found for noteId: {}", noteId);
-      return EMPTY_SET;
-    }
-    return noteAuth.getOwners();
+    return readPermission(noteId, NoteAuth::getOwners);
   }
 
   public Set<String> getReaders(String noteId) {
-    NoteAuth noteAuth = notesAuth.get(noteId);
-    if (noteAuth == null) {
-      LOGGER.warn("No noteAuth found for noteId: {}", noteId);
-      return EMPTY_SET;
-    }
-    return noteAuth.getReaders();
+    return readPermission(noteId, NoteAuth::getReaders);
   }
 
   public Set<String> getRunners(String noteId) {
-    NoteAuth noteAuth = notesAuth.get(noteId);
-    if (noteAuth == null) {
-      LOGGER.warn("No noteAuth found for noteId: {}", noteId);
-      return EMPTY_SET;
-    }
-    return noteAuth.getRunners();
+    return readPermission(noteId, NoteAuth::getRunners);
   }
 
   public Set<String> getWriters(String noteId) {
-    NoteAuth noteAuth = notesAuth.get(noteId);
-    if (noteAuth == null) {
-      LOGGER.warn("No noteAuth found for noteId: {}", noteId);
-      return EMPTY_SET;
+    return readPermission(noteId, NoteAuth::getWriters);
+  }
+
+  private Set<String> readPermission(String noteId,
+      Function<NoteAuth, Set<String>> permission) {
+    permissionPublicationLock.readLock().lock();
+    try {
+      synchronized (permissionLock(noteId)) {
+        NoteAuth noteAuth = notesAuth.get(noteId);
+        if (noteAuth == null) {
+          LOGGER.warn("No noteAuth found for noteId: {}", noteId);
+          return new HashSet<>();
+        }
+        return new HashSet<>(permission.apply(noteAuth));
+      }
+    } finally {
+      permissionPublicationLock.readLock().unlock();
     }
-    return noteAuth.getWriters();
   }
 
   public Set<String> getRoles(String user) {
@@ -235,28 +313,72 @@ public class AuthorizationService {
   }
 
   public boolean isOwner(String noteId, Set<String> entities) {
-    return isMember(entities, getOwners(noteId)) || isAdmin(entities);
+    permissionPublicationLock.readLock().lock();
+    try {
+      synchronized (permissionLock(noteId)) {
+        return isMember(entities, getOwners(noteId)) || isAdmin(entities);
+      }
+    } finally {
+      permissionPublicationLock.readLock().unlock();
+    }
   }
 
   public boolean isWriter(String noteId, Set<String> entities) {
-    return isMember(entities, getWriters(noteId)) ||
-            isMember(entities, getOwners(noteId)) ||
-            isAdmin(entities);
+    permissionPublicationLock.readLock().lock();
+    try {
+      synchronized (permissionLock(noteId)) {
+        return isMember(entities, getWriters(noteId)) ||
+                isMember(entities, getOwners(noteId)) ||
+                isAdmin(entities);
+      }
+    } finally {
+      permissionPublicationLock.readLock().unlock();
+    }
   }
 
   public boolean isReader(String noteId, Set<String> entities) {
-    return isMember(entities, getReaders(noteId)) ||
-            isMember(entities, getOwners(noteId)) ||
-            isMember(entities, getWriters(noteId)) ||
-            isMember(entities, getRunners(noteId)) ||
-            isAdmin(entities);
+    permissionPublicationLock.readLock().lock();
+    try {
+      synchronized (permissionLock(noteId)) {
+        return isMember(entities, getReaders(noteId)) ||
+                isMember(entities, getOwners(noteId)) ||
+                isMember(entities, getWriters(noteId)) ||
+                isMember(entities, getRunners(noteId)) ||
+                isAdmin(entities);
+      }
+    } finally {
+      permissionPublicationLock.readLock().unlock();
+    }
+  }
+
+  /**
+   * Delivery/list predicate that differs from the legacy empty-ACL semantics by requiring the
+   * authorization record to be published first. This prevents a newly visible note id/path from
+   * being treated as public in the interval before createNoteAuth completes.
+   */
+  public boolean isReaderForDelivery(String noteId, Set<String> entities) {
+    permissionPublicationLock.readLock().lock();
+    try {
+      synchronized (permissionLock(noteId)) {
+        return notesAuth.containsKey(noteId) && isReader(noteId, entities);
+      }
+    } finally {
+      permissionPublicationLock.readLock().unlock();
+    }
   }
 
   public boolean isRunner(String noteId, Set<String> entities) {
-    return isMember(entities, getRunners(noteId)) ||
-            isMember(entities, getWriters(noteId)) ||
-            isMember(entities, getOwners(noteId)) ||
-            isAdmin(entities);
+    permissionPublicationLock.readLock().lock();
+    try {
+      synchronized (permissionLock(noteId)) {
+        return isMember(entities, getRunners(noteId)) ||
+                isMember(entities, getWriters(noteId)) ||
+                isMember(entities, getOwners(noteId)) ||
+                isAdmin(entities);
+      }
+    } finally {
+      permissionPublicationLock.readLock().unlock();
+    }
   }
 
   private boolean isAdmin(Set<String> entities) {

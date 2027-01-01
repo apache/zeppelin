@@ -413,6 +413,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
       return;
     }
     Message receivedMessage = null;
+    TicketContainer.Entry requestTicket = null;
     try {
       receivedMessage = deserializeMessage(msg);
       if (receivedMessage.op != OP.PING) {
@@ -424,27 +425,33 @@ public class NotebookServer implements AngularObjectRegistryListener,
 
       TicketContainer.Entry ticketEntry =
           ticketContainer.authenticate(receivedMessage.principal, receivedMessage.ticket);
+      requestTicket = ticketEntry;
       if (ticketEntry == null || !conn.acceptsTicket(ticketEntry)) {
         LOGGER.debug("{} message: invalid ticket for principal {}",
             receivedMessage.op, receivedMessage.principal);
-        if (receivedMessage.op != OP.PING) {
-          conn.sendSessionLogout(serializeMessage(new Message(OP.SESSION_LOGOUT).put("info",
-              "Your WebSocket session has expired. Refresh the page or sign in again.")));
-        }
+        rejectWebSocketSession(conn,
+            "Your WebSocket session has expired. Refresh the page or sign in again.");
         return;
       }
 
       if (!zConf.isAnonymousAllowed() && ticketEntry == TicketContainer.ANONYMOUS_ENTRY) {
         LOGGER.warn("Anonymous access not allowed.");
+        rejectWebSocketSession(conn, "Anonymous access is not allowed. Sign in to continue.");
         return;
       }
 
-      if (conn.hasDifferentRoles(ticketEntry)) {
+      boolean rolesChanged = conn.hasDifferentRoles(ticketEntry);
+      if (rolesChanged) {
         authorizationService.setRoles(
             ticketEntry.getPrincipal(), ticketEntry.getRoles(), false);
-        reauthorizeNoteSubscription(conn, ticketEntry);
       }
       conn.bindTicket(ticketEntry);
+      if (rolesChanged) {
+        // Publish the replacement Entry before reauthorizing subscriptions. Any callback admitted
+        // for the previous Entry is drained by ticket rotation; any later delivery sees only this
+        // Entry and the subscription removal below.
+        reauthorizeNoteSubscription(conn, ticketEntry);
+      }
       if (Message.isDisabledForRunningNotes(receivedMessage.op)) {
         boolean noteRunning = getNotebook().processNote((String) receivedMessage.get("noteId"),
           note -> note != null && note.isRunning());
@@ -629,7 +636,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
               + "success=false, errorType={}",
           operation, principal, e.getClass().getSimpleName());
       try {
-        conn.send(serializeMessage(new Message(OP.ERROR_INFO)
+        conn.sendIfBoundTo(requestTicket, serializeMessage(new Message(OP.ERROR_INFO)
             .withMsgId(correlatedReadMsgId(receivedMessage))
             .put("info", e.getMessage())));
       } catch (IOException iox) {
@@ -662,10 +669,20 @@ public class NotebookServer implements AngularObjectRegistryListener,
   }
 
   private void removeConnection(NotebookSocket notebookSocket) {
+    // Linearize teardown with sendIfBoundTo before removing the socket from the maps. A callback
+    // that retained this socket after map removal must not be able to use its former ticket.
+    notebookSocket.unbindTicket();
     connectionManager.removeConnection(notebookSocket);
     connectionManager.removeWatcherConnection(notebookSocket);
     connectionManager.removeConnectionFromAllNote(notebookSocket);
     connectionManager.removeUserConnection(notebookSocket.getUser(), notebookSocket);
+  }
+
+  private void rejectWebSocketSession(NotebookSocket conn, String info) {
+    conn.sendSessionLogoutAndCloseOnce(
+        serializeMessage(new Message(OP.SESSION_LOGOUT).put("info", info)), info);
+    sessionIdNotebookSocketMap.remove(conn.getSessionId(), conn);
+    removeConnection(conn);
   }
 
   private boolean sendParagraphStatusToFrontend() {
@@ -717,7 +734,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
             Map<String, Object> response = new HashMap<>();
             response.put("lastResponseUnixTime", System.currentTimeMillis());
             response.put("jobs", notesJobInfo);
-            conn.send(serializeMessage(new Message(OP.LIST_NOTE_JOBS).put("noteJobs", response)));
+            sendToBoundSocket(new Message(OP.LIST_NOTE_JOBS).put("noteJobs", response));
           }
 
           @Override
@@ -725,7 +742,8 @@ public class NotebookServer implements AngularObjectRegistryListener,
             if (ex instanceof JobManagerForbiddenException) {
               LOGGER.info("Job Manager is disabled. Rejecting request from user: {}",
                   context.getAutheInfo().getUser());
-              conn.send(serializeMessage(new Message(OP.JOB_MANAGER_DISABLED).put("errorMessage", ex.getMessage())));
+              sendToBoundSocket(
+                  new Message(OP.JOB_MANAGER_DISABLED).put("errorMessage", ex.getMessage()));
             } else {
               LOGGER.warn(ex.getMessage());
             }
@@ -766,6 +784,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
   public void getInterpreterBindings(NotebookSocket conn,
                                      ServiceContext context,
                                      Message fromMessage) throws IOException {
+    TicketContainer.Entry expectedTicket = conn.getAuthenticatedTicket();
     List<InterpreterSettingsList> settingList = new ArrayList<>();
     String noteId = (String) fromMessage.data.get("noteId");
 
@@ -775,7 +794,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
           if (!authorizationService.isReader(noteId, context.getUserAndRoles())) {
             permissionError(conn, "get interpreter bindings from",
                 context.getAutheInfo().getUser(), context.getUserAndRoles(),
-                authorizationService.getReaders(noteId));
+                authorizationService.getReaders(noteId), expectedTicket);
             return null;
           }
           List<InterpreterSetting> bindedSettings =
@@ -785,7 +804,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
                 setting.getInterpreterInfos(), true));
           }
         }
-        conn.send(serializeMessage(new Message(OP.INTERPRETER_BINDINGS)
+        conn.sendIfBoundTo(expectedTicket, serializeMessage(new Message(OP.INTERPRETER_BINDINGS)
             .put("noteId", noteId)
             .put("interpreterBindings", settingList)));
         return null;
@@ -794,6 +813,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
 
   public void saveInterpreterBindings(NotebookSocket conn, ServiceContext context, Message fromMessage)
       throws IOException {
+    TicketContainer.Entry expectedTicket = conn.getAuthenticatedTicket();
     List<InterpreterSettingsList> settingList = new ArrayList<>();
     String noteId = (String) fromMessage.data.get("noteId");
     // use write lock, because defaultInterpreterGroup is overwritten
@@ -803,7 +823,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
           if (!authorizationService.isWriter(noteId, context.getUserAndRoles())) {
             permissionError(conn, "save interpreter bindings for",
                 context.getAutheInfo().getUser(), context.getUserAndRoles(),
-                authorizationService.getWriters(noteId));
+                authorizationService.getWriters(noteId), expectedTicket);
             return false;
           }
           List<String> settingIdList =
@@ -824,7 +844,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
         return true;
       });
     if (permitted) {
-      conn.send(serializeMessage(
+      conn.sendIfBoundTo(expectedTicket, serializeMessage(
           new Message(OP.INTERPRETER_BINDINGS)
               .put("noteId", noteId)
               .put("interpreterBindings", settingList)));
@@ -887,18 +907,36 @@ public class NotebookServer implements AngularObjectRegistryListener,
   }
 
   public void broadcastNoteListUpdate() {
-    connectionManager.forAllUsersWithTicketGenerations(
-        (user, userAndRoles, ticketGenerations) -> {
-          List<NoteInfo> notesInfo = getNotebook().getNotesInfo(
-              noteId -> authorizationService.isReader(noteId, userAndRoles));
+    connectionManager.forAllUsersWithTickets(
+        (user, connection, ticket, userAndRoles) ->
+            sendCurrentNoteList(user, connection, ticket, userAndRoles));
+  }
 
-          connectionManager.multicastToUser(user, ticketGenerations,
-              new Message(OP.NOTES_INFO).put("notes", notesInfo));
-        });
+  private void sendCurrentNoteList(String user, NotebookSocket connection,
+      TicketContainer.Entry ticket, Set<String> userAndRoles) {
+    // ACL changes while the list is being built invalidate the whole snapshot. Retry once; a
+    // second concurrent change drops this update and the next normal list refresh rebuilds it.
+    for (int attempt = 0; attempt < 2; attempt++) {
+      long permissionGeneration = authorizationService.getPermissionGeneration();
+      List<NoteInfo> notesInfo = getNotebook().getNotesInfo(
+          noteId -> authorizationService.isReaderForDelivery(noteId, userAndRoles));
+      Message message = new Message(OP.NOTES_INFO).put("notes", notesInfo);
+      String serializedMessage = serializeMessage(message);
+      if (authorizationService.runIfPermissionGeneration(permissionGeneration, () -> {
+        return connectionManager.unicastSerializedIfTicketCurrent(
+            user, connection, ticket, serializedMessage);
+      })) {
+        return;
+      }
+    }
   }
 
   public void broadcastNoteList(AuthenticationInfo subject, Set<String> userAndRoles) {
     inlineBroadcastNoteList();
+  }
+
+  public void removeNoteConnections(String noteId) {
+    connectionManager.removeNoteConnection(noteId);
   }
 
   public void listNotesInfo(NotebookSocket conn, ServiceContext context) throws IOException {
@@ -907,7 +945,16 @@ public class NotebookServer implements AngularObjectRegistryListener,
           @Override
           public void onSuccess(List<NoteInfo> notesInfo, ServiceContext context) throws IOException {
             super.onSuccess(notesInfo, context);
-            connectionManager.unicast(new Message(OP.NOTES_INFO).put("notes", notesInfo), conn);
+            // NotebookService may have computed its list while an ACL record was not yet
+            // published. Always rebuild at the final delivery boundary with the current Entry and
+            // the fail-closed list predicate.
+            TicketContainer.Entry currentTicket = conn.getAuthenticatedTicket();
+            if (currentTicket != null) {
+              Set<String> currentUserAndRoles = new HashSet<>(currentTicket.getRoles());
+              currentUserAndRoles.add(currentTicket.getPrincipal());
+              sendCurrentNoteList(currentTicket.getPrincipal(), conn, currentTicket,
+                  currentUserAndRoles);
+            }
           }
         });
   }
@@ -919,10 +966,11 @@ public class NotebookServer implements AngularObjectRegistryListener,
   }
 
   void permissionError(NotebookSocket conn, String op, String userName, Set<String> userAndRoles,
-                       Set<String> allowed) throws IOException {
+                       Set<String> allowed, TicketContainer.Entry expectedTicket)
+      throws IOException {
     LOGGER.info("Cannot {}. Connection readers {}. Allowed readers {}", op, userAndRoles, allowed);
 
-    conn.send(serializeMessage(new Message(OP.AUTH_INFO).put("info",
+    conn.sendIfBoundTo(expectedTicket, serializeMessage(new Message(OP.AUTH_INFO).put("info",
         "Insufficient privileges to " + op
             + " note.\n\n" + "Allowed users or roles: "
             + allowed
@@ -938,8 +986,10 @@ public class NotebookServer implements AngularObjectRegistryListener,
                                                String noteId, Set<String> userAndRoles,
                                                String principal, String op)
       throws IOException {
+    TicketContainer.Entry expectedTicket = conn.getAuthenticatedTicket();
     if (!authorizationService.isWriter(noteId, userAndRoles)) {
-      permissionError(conn, op, principal, userAndRoles, authorizationService.getOwners(noteId));
+      permissionError(conn, op, principal, userAndRoles,
+          authorizationService.getOwners(noteId), expectedTicket);
       return false;
     }
 
@@ -956,12 +1006,15 @@ public class NotebookServer implements AngularObjectRegistryListener,
           @Override
           public void onSuccess(Note note, ServiceContext context)
               throws IOException {
-            connectionManager.addNoteConnection(note.getId(), conn);
-            conn.send(serializeMessage(
-                new Message(OP.NOTE).withMsgId(fromMessage.msgId).put("note", note)));
+            String serializedNote = serializeMessage(
+                new Message(OP.NOTE).withMsgId(fromMessage.msgId).put("note", note));
+            if (!connectionManager.subscribeAndSendIfReader(
+                note.getId(), conn, getExpectedTicket(), serializedNote)) {
+              return;
+            }
             updateAngularObjectRegistry(conn, note);
             sendAllAngularObjects(note, context.getAutheInfo().getUser(),
-                conn);
+                conn, getExpectedTicket());
           }
         }, null);
   }
@@ -976,11 +1029,15 @@ public class NotebookServer implements AngularObjectRegistryListener,
         new WebSocketServiceCallback<Note>(conn, fromMessage.msgId) {
           @Override
           public void onSuccess(Note note, ServiceContext context) throws IOException {
-            connectionManager.addNoteConnection(note.getId(), conn);
-            conn.send(serializeMessage(
-                new Message(OP.NOTE).withMsgId(fromMessage.msgId).put("note", note)));
+            String serializedNote = serializeMessage(
+                new Message(OP.NOTE).withMsgId(fromMessage.msgId).put("note", note));
+            if (!connectionManager.subscribeAndSendIfReader(
+                note.getId(), conn, getExpectedTicket(), serializedNote)) {
+              return;
+            }
             updateAngularObjectRegistry(conn, note);
-            sendAllAngularObjects(note, context.getAutheInfo().getUser(), conn);
+            sendAllAngularObjects(
+                note, context.getAutheInfo().getUser(), conn, getExpectedTicket());
           }
         }, null);
   }
@@ -1021,12 +1078,19 @@ public class NotebookServer implements AngularObjectRegistryListener,
           public void onSuccess(Note note, ServiceContext context) throws IOException {
             super.onSuccess(note, context);
             if (note != null) {
-              connectionManager.addNoteConnection(note.getId(), conn);
-              conn.send(serializeMessage(new Message(OP.NOTE).put("note", note)));
-              sendAllAngularObjects(note, context.getAutheInfo().getUser(), conn);
+              String serializedNote = serializeMessage(
+                  new Message(OP.NOTE).put("note", note));
+              if (!connectionManager.subscribeAndSendIfReader(
+                  note.getId(), conn, getExpectedTicket(), serializedNote)) {
+                return;
+              }
+              sendAllAngularObjects(
+                  note, context.getAutheInfo().getUser(), conn, getExpectedTicket());
             } else {
-              connectionManager.removeConnectionFromAllNote(conn);
-              conn.send(serializeMessage(new Message(OP.NOTE).put("note", null)));
+              if (connectionManager.removeConnectionFromAllNoteIfBoundTo(
+                  conn, getExpectedTicket())) {
+                sendToBoundSocket(new Message(OP.NOTE).put("note", null));
+              }
             }
           }
         });
@@ -1127,16 +1191,20 @@ public class NotebookServer implements AngularObjectRegistryListener,
           @Override
           public void onSuccess(Note note, ServiceContext context) throws IOException {
             super.onSuccess(note, context);
-            connectionManager.addNoteConnection(note.getId(), conn);
-            conn.send(serializeMessage(new Message(OP.NEW_NOTE).put("note", note)));
+            String serializedNote = serializeMessage(
+                new Message(OP.NEW_NOTE).put("note", note));
+            connectionManager.subscribeAndSendIfReader(
+                note.getId(), conn, getExpectedTicket(), serializedNote);
+            // The note mutation is already committed. Even if the initiating socket rotated,
+            // current recipients still need their independently filtered note-list update.
             broadcastNoteList(context.getAutheInfo(), context.getUserAndRoles());
           }
 
           @Override
           public void onFailure(Exception ex, ServiceContext context) throws IOException {
             super.onFailure(ex, context);
-            conn.send(serializeMessage(new Message(OP.ERROR_INFO)
-                .put("info", "Failed to create note.\n" + ExceptionUtils.getMessage(ex))));
+            sendToBoundSocket(new Message(OP.ERROR_INFO)
+                .put("info", "Failed to create note.\n" + ExceptionUtils.getMessage(ex)));
           }
         });
   }
@@ -1323,13 +1391,15 @@ public class NotebookServer implements AngularObjectRegistryListener,
     String content = (String) fromMessage.get("content");
     Long subscriptionGeneration =
         connectionManager.snapshotNoteSubscription(noteId, conn);
-    if (subscriptionGeneration == null) {
+    TicketContainer.Entry expectedTicket = conn.getAuthenticatedTicket();
+    if (subscriptionGeneration == null || expectedTicket == null) {
       LOGGER.debug("Dropping assistant request without an active note subscription: {}", noteId);
       return;
     }
     AssistantEventListener sink = (type, payload) -> {
       connectionManager.unicastIfNoteSubscriptionCurrent(
-          noteId, conn, subscriptionGeneration, new Message(OP.ASSISTANT_EVENT)
+          noteId, conn, subscriptionGeneration, expectedTicket,
+          new Message(OP.ASSISTANT_EVENT)
               .put("conversationId", conversationId)
               .put("type", type.wireName)
               .put("payload", payload));
@@ -1357,9 +1427,12 @@ public class NotebookServer implements AngularObjectRegistryListener,
           @Override
           public void onSuccess(Note newNote, ServiceContext context) throws IOException {
             super.onSuccess(newNote, context);
-            connectionManager.addNoteConnection(newNote.getId(), conn);
-            conn.send(serializeMessage(
-                new Message(OP.NEW_NOTE).put("note", newNote)));
+            String serializedNote = serializeMessage(
+                new Message(OP.NEW_NOTE).put("note", newNote));
+            connectionManager.subscribeAndSendIfReader(
+                newNote.getId(), conn, getExpectedTicket(), serializedNote);
+            // Cloning is committed before this callback; do not suppress other users' refresh
+            // merely because the initiator's exact ticket is no longer current.
             broadcastNoteList(context.getAutheInfo(), context.getUserAndRoles());
           }
         });
@@ -1380,6 +1453,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
   }
 
   protected void convertNote(NotebookSocket conn, Message fromMessage) throws IOException {
+    TicketContainer.Entry expectedTicket = conn.getAuthenticatedTicket();
     String noteId = fromMessage.get("noteId").toString();
     getNotebook().processNote(noteId,
       note -> {
@@ -1389,7 +1463,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
           Message resp = new Message(OP.CONVERTED_NOTE_NBFORMAT)
               .put("nbformat", new JupyterUtil().getNbformat(note.toJson()))
               .put("noteName", fromMessage.get("noteName"));
-          conn.send(serializeMessage(resp));
+          conn.sendIfBoundTo(expectedTicket, serializeMessage(resp));
           return null;
         }
       });
@@ -1412,7 +1486,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
           public void onSuccess(Note note, ServiceContext context) throws IOException {
             super.onSuccess(note, context);
             try {
-              conn.send(serializeMessage(new Message(OP.IMPORT_NOTE).put("note", note)));
+              sendToBoundSocket(new Message(OP.IMPORT_NOTE).put("note", note));
               broadcastNoteList(context.getAutheInfo(), context.getUserAndRoles());
             } catch (NullPointerException e) {
               // TODO(zjffdu) remove this try catch. This is only for test of
@@ -1470,7 +1544,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
             super.onSuccess(completions, context);
             Message resp = new Message(OP.COMPLETION_LIST).put("id", paragraphId);
             resp.put("completions", completions);
-            conn.send(serializeMessage(resp));
+            sendToBoundSocket(resp);
           }
 
           @Override
@@ -1478,7 +1552,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
             super.onFailure(ex, context);
             Message resp = new Message(OP.COMPLETION_LIST).put("id", paragraphId);
             resp.put("completions", new ArrayList<>());
-            conn.send(serializeMessage(resp));
+            sendToBoundSocket(resp);
           }
         });
   }
@@ -1702,11 +1776,18 @@ public class NotebookServer implements AngularObjectRegistryListener,
         gson.fromJson(String.valueOf(fromMessage.data.get("paragraphs")),
             new TypeToken<List<Map<String, Object>>>() {
             }.getType());
+    TicketContainer.Entry expectedTicket = conn.getAuthenticatedTicket();
+    WebSocketServiceCallback<Paragraph> callback = new WebSocketServiceCallback<>(conn);
 
     executorService.submit(() -> {
       try {
-        if (!getNotebookService().runAllParagraphs(noteId, paragraphs, context,
-            new WebSocketServiceCallback<Paragraph>(conn))) {
+        // Do not carry a ticket lease through the executor queue or NotebookService work. This
+        // short check prevents a queued request from starting after this socket has rebound.
+        if (!conn.runIfBoundTo(expectedTicket, () -> { })) {
+          return;
+        }
+        if (!getNotebookService().runAllParagraphs(
+            noteId, paragraphs, context, callback)) {
           // If one paragraph fails, we need to broadcast paragraph states to the client,
           // or paragraphs not run will stay in PENDING state.
           getNotebookService().getNote(noteId, context, new SimpleServiceCallback<>(),
@@ -1779,14 +1860,13 @@ public class NotebookServer implements AngularObjectRegistryListener,
 
               List<Revision> revisions = getNotebook().processNote(noteId,
                 note -> getNotebook().listRevisionHistory(noteId, note.getPath(), context.getAutheInfo()));
-              conn.send(serializeMessage(new Message(OP.LIST_REVISION_HISTORY)
+              sendToBoundSocket(new Message(OP.LIST_REVISION_HISTORY)
                   .put("noteId", noteId)
-                  .put("revisionList", revisions)));
+                  .put("revisionList", revisions));
             } else {
-              conn.send(serializeMessage(
-                  new Message(OP.ERROR_INFO).put("info",
+              sendToBoundSocket(new Message(OP.ERROR_INFO).put("info",
                       "Couldn't checkpoint note revision: possibly no changes found or storage doesn't support versioning. "
-                          + "Please check the logs for more details.")));
+                          + "Please check the logs for more details."));
             }
           }
         });
@@ -1801,9 +1881,9 @@ public class NotebookServer implements AngularObjectRegistryListener,
           @Override
           public void onSuccess(List<Revision> revisions, ServiceContext context) throws IOException {
             super.onSuccess(revisions, context);
-            conn.send(serializeMessage(new Message(OP.LIST_REVISION_HISTORY)
+            sendToBoundSocket(new Message(OP.LIST_REVISION_HISTORY)
                 .put("noteId", noteId)
-                .put("revisionList", revisions)));
+                .put("revisionList", revisions));
           }
         });
   }
@@ -1819,9 +1899,9 @@ public class NotebookServer implements AngularObjectRegistryListener,
           public void onSuccess(Note note, ServiceContext context) throws IOException {
             super.onSuccess(note, context);
             Note reloadedNote = getNotebook().loadNoteFromRepo(noteId, context.getAutheInfo());
-            conn.send(serializeMessage(new Message(OP.SET_NOTE_REVISION)
+            sendToBoundSocket(new Message(OP.SET_NOTE_REVISION)
                 .put("noteId", noteId)
-                .put("status", true)));
+                .put("status", true));
             broadcastNote(reloadedNote);
           }
         });
@@ -1838,12 +1918,11 @@ public class NotebookServer implements AngularObjectRegistryListener,
           @Override
           public void onSuccess(Note note, ServiceContext context) throws IOException {
             super.onSuccess(note, context);
-            conn.send(serializeMessage(
-                new Message(OP.NOTE_REVISION)
+            sendToBoundSocket(new Message(OP.NOTE_REVISION)
                     .withMsgId(fromMessage.msgId)
                     .put("noteId", noteId)
                     .put("revisionId", revisionId)
-                    .put("note", note)));
+                    .put("note", note));
           }
         });
   }
@@ -1859,12 +1938,11 @@ public class NotebookServer implements AngularObjectRegistryListener,
           @Override
           public void onSuccess(Note note, ServiceContext context) throws IOException {
             super.onSuccess(note, context);
-            conn.send(serializeMessage(
-                new Message(OP.NOTE_REVISION_FOR_COMPARE)
+            sendToBoundSocket(new Message(OP.NOTE_REVISION_FOR_COMPARE)
                     .put("noteId", noteId)
                     .put("revisionId", revisionId)
                     .put("position", position)
-                    .put("note", note)));
+                    .put("note", note));
           }
         });
   }
@@ -2218,8 +2296,14 @@ public class NotebookServer implements AngularObjectRegistryListener,
     connectionManager.broadcast(noteId, new Message(OP.NOTE_RUNNING_STATUS).put("status", newStatus));
   }
 
-  private void sendAllAngularObjects(Note note, String user, NotebookSocket conn)
+  private void sendAllAngularObjects(Note note, String user, NotebookSocket conn,
+      TicketContainer.Entry expectedTicket)
       throws IOException {
+    Long subscriptionGeneration =
+        connectionManager.snapshotNoteSubscription(note.getId(), conn);
+    if (subscriptionGeneration == null) {
+      return;
+    }
     List<InterpreterSetting> settings =
         getNotebook().getBindedInterpreterSettings(note.getId());
     if (settings == null || settings.isEmpty()) {
@@ -2234,14 +2318,15 @@ public class NotebookServer implements AngularObjectRegistryListener,
           intpSetting.getInterpreterGroup(user, note.getId()).getAngularObjectRegistry();
       List<AngularObject> objects = registry.getAllWithGlobal(note.getId());
       for (AngularObject object : objects) {
-        conn.send(serializeMessage(
+        connectionManager.unicastIfNoteSubscriptionCurrent(
+            note.getId(), conn, subscriptionGeneration, expectedTicket,
             new Message(OP.ANGULAR_OBJECT_UPDATE).put("angularObject", object)
                 .put("interpreterGroupId",
                     intpSetting.getInterpreterGroup(user,
                             note.getId())
                         .getId())
                 .put("noteId", note.getId())
-                .put("paragraphId", object.getParagraphId())));
+                .put("paragraphId", object.getParagraphId()));
       }
     }
   }
@@ -2339,7 +2424,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
             Message resp = new Message(OP.EDITOR_SETTING);
             resp.put("paragraphId", paragraphId);
             resp.put("editor", settings);
-            conn.send(serializeMessage(resp));
+            sendToBoundSocket(resp);
           }
 
           @Override
@@ -2352,6 +2437,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
   private void getInterpreterSettings(NotebookSocket conn,
                                       ServiceContext context,
                                       Message message) throws IOException {
+    TicketContainer.Entry expectedTicket = conn.getAuthenticatedTicket();
     List<InterpreterSetting> allSettings = getNotebook().getInterpreterSettingManager().get();
     List<InterpreterSetting> result = new ArrayList<>();
     for (InterpreterSetting setting : allSettings) {
@@ -2359,7 +2445,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
         result.add(setting);
       }
     }
-    conn.send(serializeMessage(
+    conn.sendIfBoundTo(expectedTicket, serializeMessage(
         new Message(OP.INTERPRETER_SETTINGS).put("interpreterSettings", result)));
   }
 
@@ -2496,6 +2582,7 @@ public class NotebookServer implements AngularObjectRegistryListener,
   public class WebSocketServiceCallback<T> extends SimpleServiceCallback<T> {
 
     private final NotebookSocket conn;
+    private final TicketContainer.Entry expectedTicket;
     private final String msgId;
 
     WebSocketServiceCallback(NotebookSocket conn) {
@@ -2505,7 +2592,21 @@ public class NotebookServer implements AngularObjectRegistryListener,
     // msgId of the request this callback answers; failures are sent back with it.
     WebSocketServiceCallback(NotebookSocket conn, String msgId) {
       this.conn = conn;
+      this.expectedTicket = conn == null ? null : conn.getAuthenticatedTicket();
       this.msgId = msgId;
+    }
+
+    protected TicketContainer.Entry getExpectedTicket() {
+      return expectedTicket;
+    }
+
+    protected boolean sendToBoundSocket(Message message) throws IOException {
+      return conn != null
+          && conn.sendIfBoundTo(expectedTicket, serializeMessage(message));
+    }
+
+    protected boolean runIfBoundToExpected(Runnable action) {
+      return conn != null && conn.runIfBoundTo(expectedTicket, action);
     }
 
     @Override
@@ -2516,17 +2617,17 @@ public class NotebookServer implements AngularObjectRegistryListener,
         }.getType();
         Map<String, String> jsonObject =
             gson.fromJson(((ForbiddenException) ex).getResponse().getEntity().toString(), type);
-        conn.send(serializeMessage(new Message(OP.AUTH_INFO)
+        sendToBoundSocket(new Message(OP.AUTH_INFO)
             .withMsgId(msgId)
-            .put("info", jsonObject.get("message"))));
+            .put("info", jsonObject.get("message")));
       } else {
         String message = ex.getMessage();
         if (ex.getCause() != null) {
           message += ", cause: " + ex.getCause().getMessage();
         }
-        conn.send(serializeMessage(new Message(OP.ERROR_INFO)
+        sendToBoundSocket(new Message(OP.ERROR_INFO)
             .withMsgId(msgId)
-            .put("info", message)));
+            .put("info", message));
       }
     }
   }

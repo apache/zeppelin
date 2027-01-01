@@ -23,7 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -35,12 +37,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -51,6 +53,7 @@ import jakarta.websocket.Session;
 import org.apache.zeppelin.common.Message;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.notebook.AuthorizationService;
+import org.apache.zeppelin.ticket.TicketContainer;
 import org.apache.zeppelin.util.WatcherSecurityKey;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -331,6 +334,9 @@ class ConnectionManagerTest {
     NotebookSocket first = mock(NotebookSocket.class);
     NotebookSocket second = mock(NotebookSocket.class);
     NotebookSocket third = mock(NotebookSocket.class);
+    bindReadableSocket(first, "first");
+    bindReadableSocket(second, "second");
+    bindReadableSocket(third, "third");
     manager.addNoteConnection("note1", first);
     manager.addNoteConnection("note1", second);
     manager.addNoteConnection("note1", third);
@@ -351,6 +357,9 @@ class ConnectionManagerTest {
     NotebookSocket sender = mock(NotebookSocket.class);
     NotebookSocket first = mock(NotebookSocket.class);
     NotebookSocket second = mock(NotebookSocket.class);
+    bindReadableSocket(sender, "sender");
+    bindReadableSocket(first, "first");
+    bindReadableSocket(second, "second");
     manager.addNoteConnection("note1", sender);
     manager.addNoteConnection("note1", first);
     manager.addNoteConnection("note1", second);
@@ -362,7 +371,7 @@ class ConnectionManagerTest {
 
     assertEquals(1, manager.serializeCount.get());
     assertEquals(payloadSentTo(first), payloadSentTo(second));
-    verify(sender, times(0)).send(anyString());
+    verify(sender, never()).sendIfBoundTo(any(), anyString());
   }
 
   @Test
@@ -373,6 +382,7 @@ class ConnectionManagerTest {
     when(session.getId()).thenReturn("session");
     when(session.getAsyncRemote()).thenReturn(asyncRemote);
     NotebookSocket socket = new NotebookSocket(session, Collections.emptyMap());
+    socket.bindTicket(TicketContainer.ANONYMOUS_ENTRY);
     manager.addNoteConnection("note1", socket);
     Long subscriptionGeneration =
         manager.snapshotNoteSubscription("note1", socket);
@@ -398,26 +408,149 @@ class ConnectionManagerTest {
   }
 
   @Test
-  void userMulticastDropsPayloadPreparedForAnOlderTicket() throws IOException {
+  void deniedFinalReaderCheckPurgesTheSubscriptionWithoutSending() throws Exception {
+    AuthorizationService authorizationService = mock(AuthorizationService.class);
+    when(authorizationService.runIfReader(any(), eq("note1"), any())).thenReturn(false);
+    when(authorizationService.getPermissionGeneration()).thenReturn(1L);
+    doAnswer(invocation ->
+        ((AuthorizationService.PermissionAction<?>) invocation.getArgument(1)).run())
+        .when(authorizationService).runIfPermissionGeneration(eq(1L), any());
+    ConnectionManager manager =
+        new ConnectionManager(authorizationService, ZeppelinConfiguration.load());
+    NotebookSocket socket = mock(NotebookSocket.class);
+    TicketContainer.Entry ticket = bindReadableSocket(socket, "reader");
+    manager.addNoteConnection("note1", socket);
+    clearInvocations(socket);
+
+    manager.broadcast("note1", new Message(Message.OP.NOTE).put("note", "private"));
+
+    assertNull(manager.getAssociatedNoteId(socket));
+    verify(socket, never()).sendIfBoundTo(eq(ticket), anyString());
+  }
+
+  @Test
+  void invalidExactTicketBroadcastPurgesOnlyItsCurrentSubscription() throws Exception {
+    AuthorizationService authorizationService = mock(AuthorizationService.class);
+    doAnswer(invocation ->
+        ((AuthorizationService.PermissionAction<?>) invocation.getArgument(2)).run())
+        .when(authorizationService).runIfReader(any(), eq("note1"), any());
+    ConnectionManager manager =
+        new ConnectionManager(authorizationService, ZeppelinConfiguration.load());
+    NotebookSocket socket = mock(NotebookSocket.class);
+    TicketContainer.Entry expired = mock(TicketContainer.Entry.class);
+    when(expired.getPrincipal()).thenReturn("reader");
+    when(expired.getRoles()).thenReturn(Collections.emptySet());
+    when(socket.getAuthenticatedTicket()).thenReturn(expired);
+    when(socket.runIfBoundTo(eq(expired), any(Runnable.class))).thenReturn(false);
+    manager.addNoteConnection("note1", socket);
+
+    manager.broadcast("note1", new Message(Message.OP.NOTE).put("note", "private"));
+
+    assertNull(manager.getAssociatedNoteId(socket));
+    verify(socket, never()).sendIfBoundTo(eq(expired), anyString());
+  }
+
+  @Test
+  void unbindBetweenSubscriptionAndEnqueueRollsBackTheMapping() throws Exception {
+    AuthorizationService authorizationService = mock(AuthorizationService.class);
+    doAnswer(invocation ->
+        ((AuthorizationService.PermissionAction<?>) invocation.getArgument(2)).run())
+        .when(authorizationService).runIfReader(any(), eq("note1"), any());
+    ConnectionManager manager =
+        new ConnectionManager(authorizationService, ZeppelinConfiguration.load());
+    TicketContainer ticketContainer = mock(TicketContainer.class);
+    TicketContainer.Entry ticket = mock(TicketContainer.Entry.class);
+    when(ticket.getPrincipal()).thenReturn("reader");
+    when(ticket.getTicket()).thenReturn("ticket");
+    when(ticket.getRoles()).thenReturn(Collections.emptySet());
+    Session session = mock(Session.class);
+    RemoteEndpoint.Async asyncRemote = mock(RemoteEndpoint.Async.class);
+    when(session.getId()).thenReturn("unbind-race");
+    when(session.getAsyncRemote()).thenReturn(asyncRemote);
+    NotebookSocket socket = new NotebookSocket(session, Collections.emptyMap(), ticketContainer);
+    socket.bindTicket(ticket);
+    AtomicInteger admissions = new AtomicInteger();
+    doAnswer(invocation -> {
+      if (admissions.incrementAndGet() == 2) {
+        socket.unbindTicket();
+      }
+      ((Runnable) invocation.getArgument(2)).run();
+      return true;
+    }).when(ticketContainer).runIfValid(eq("reader"), eq("ticket"), any(Runnable.class));
+
+    assertFalse(manager.subscribeAndSendIfReader(
+        "note1", socket, ticket, "private payload"));
+
+    assertNull(manager.getAssociatedNoteId(socket));
+    verify(asyncRemote, never()).sendText(anyString(), any(SendHandler.class));
+  }
+
+  @Test
+  void aclAdmissionNeverWaitsForASocketHeldByAnotherAclAdmission() throws Exception {
+    AuthorizationService authorizationService = mock(AuthorizationService.class);
+    Object aclLock = new Object();
+    AtomicInteger aclAdmissions = new AtomicInteger();
+    CountDownLatch firstHasAcl = new CountDownLatch(1);
+    CountDownLatch secondReachedAcl = new CountDownLatch(1);
+    doAnswer(invocation -> {
+      int admission = aclAdmissions.incrementAndGet();
+      if (admission == 2) {
+        secondReachedAcl.countDown();
+      }
+      synchronized (aclLock) {
+        if (admission == 1) {
+          firstHasAcl.countDown();
+          assertTrue(secondReachedAcl.await(5, TimeUnit.SECONDS));
+        }
+        return ((AuthorizationService.PermissionAction<?>) invocation.getArgument(2)).run();
+      }
+    }).when(authorizationService).runIfReader(any(), eq("note1"), any());
+    ZeppelinConfiguration zConf = mock(ZeppelinConfiguration.class);
+    when(zConf.isZeppelinNotebookCollaborativeModeEnable()).thenReturn(false);
+    ConnectionManager manager = new ConnectionManager(authorizationService, zConf);
+    TicketContainer ticketContainer = mock(TicketContainer.class);
+    TicketContainer.Entry ticket = mock(TicketContainer.Entry.class);
+    when(ticket.getPrincipal()).thenReturn("reader");
+    when(ticket.getTicket()).thenReturn("ticket");
+    when(ticket.getRoles()).thenReturn(Collections.emptySet());
+    doAnswer(invocation -> {
+      ((Runnable) invocation.getArgument(2)).run();
+      return true;
+    }).when(ticketContainer).runIfValid(eq("reader"), eq("ticket"), any(Runnable.class));
+    Session session = mock(Session.class);
+    when(session.getId()).thenReturn("lock-order");
+    when(session.getAsyncRemote()).thenReturn(mock(RemoteEndpoint.Async.class));
+    NotebookSocket socket = new NotebookSocket(session, Collections.emptyMap(), ticketContainer);
+    socket.bindTicket(ticket);
+    manager.addNoteConnection("note1", socket);
+
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<Boolean> subscribe = executor.submit(() -> manager.subscribeAndSendIfReader(
+          "note1", socket, ticket, "initial"));
+      assertTrue(firstHasAcl.await(5, TimeUnit.SECONDS));
+      Future<?> broadcast = executor.submit(() ->
+          manager.broadcast("note1", new Message(Message.OP.NOTE).put("note", "update")));
+
+      assertTrue(subscribe.get(5, TimeUnit.SECONDS));
+      broadcast.get(5, TimeUnit.SECONDS);
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void userUnicastCarriesTheExactTicketSnapshot() throws IOException {
     CountingConnectionManager manager = newCountingManager();
     NotebookSocket socket = mock(NotebookSocket.class);
+    TicketContainer.Entry ticket = bindReadableSocket(socket, "testUser");
     manager.addUserConnection("testUser", socket);
-    when(socket.getTicketGeneration()).thenReturn(1L);
-    Map<NotebookSocket, Long> ticketGenerations = Map.of(socket, 1L);
 
-    manager.multicastToUser(
-        "testUser", ticketGenerations,
+    manager.unicastIfTicketCurrent(
+        "testUser", socket, ticket,
         new Message(Message.OP.NOTES_INFO).put("notes", "current"));
 
-    verify(socket).send(anyString());
-    clearInvocations(socket);
-    when(socket.getTicketGeneration()).thenReturn(2L);
-
-    manager.multicastToUser(
-        "testUser", ticketGenerations,
-        new Message(Message.OP.NOTES_INFO).put("notes", "stale"));
-
-    verify(socket, never()).send(anyString());
+    verify(socket).sendIfBoundTo(eq(ticket), anyString());
   }
 
   @Test
@@ -435,21 +568,48 @@ class ConnectionManagerTest {
 
     manager.multicastToUser("testUser", new Message(Message.OP.NOTES_INFO).put("notes", "payload"));
 
-    assertEquals(payloadSentTo(first), payloadSentTo(second));
+    assertEquals(payloadSentByOrdinarySend(first), payloadSentByOrdinarySend(second));
     // one conversion for the two connections, plus one per watcher broadcast as before
     assertEquals(3, manager.serializeCount.get());
     verify(watcher, times(2)).send(anyString());
   }
 
   private static CountingConnectionManager newCountingManager() {
-    return new CountingConnectionManager(mock(AuthorizationService.class),
-        ZeppelinConfiguration.load());
+    AuthorizationService authorizationService = mock(AuthorizationService.class);
+    try {
+      doAnswer(invocation ->
+          ((AuthorizationService.PermissionAction<?>) invocation.getArgument(2)).run())
+          .when(authorizationService).runIfReader(any(), anyString(), any());
+    } catch (Exception e) {
+      throw new AssertionError(e);
+    }
+    return new CountingConnectionManager(authorizationService, ZeppelinConfiguration.load());
   }
 
   private static String payloadSentTo(NotebookSocket socket) throws IOException {
     ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+    verify(socket).sendIfBoundTo(any(), payload.capture());
+    return payload.getValue();
+  }
+
+  private static String payloadSentByOrdinarySend(NotebookSocket socket) throws IOException {
+    ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
     verify(socket).send(payload.capture());
     return payload.getValue();
+  }
+
+  private static TicketContainer.Entry bindReadableSocket(
+      NotebookSocket socket, String principal) throws IOException {
+    TicketContainer.Entry ticket = mock(TicketContainer.Entry.class);
+    when(ticket.getPrincipal()).thenReturn(principal);
+    when(ticket.getRoles()).thenReturn(Collections.emptySet());
+    when(socket.getAuthenticatedTicket()).thenReturn(ticket);
+    when(socket.sendIfBoundTo(eq(ticket), anyString())).thenReturn(true);
+    doAnswer(invocation -> {
+      ((Runnable) invocation.getArgument(1)).run();
+      return true;
+    }).when(socket).runIfBoundTo(eq(ticket), any(Runnable.class));
+    return ticket;
   }
 
   /**

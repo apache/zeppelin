@@ -25,6 +25,7 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import jakarta.websocket.CloseReason;
@@ -50,6 +51,7 @@ public class NotebookSocket {
   private long noteSubscriptionGeneration;
   // Invalidates user-scoped messages prepared for an older bound ticket.
   private long ticketGeneration;
+  private final AtomicBoolean sessionLogoutSent = new AtomicBoolean();
 
   // Liveness tracking (ZEPPELIN-6694). Written from the heartbeat thread (sendPing) and from
   // the websocket container thread (onPong), hence atomic/volatile.
@@ -98,6 +100,18 @@ public class NotebookSocket {
     authenticatedTicket = ticket;
   }
 
+  synchronized TicketContainer.Entry getAuthenticatedTicket() {
+    return authenticatedTicket;
+  }
+
+  synchronized void unbindTicket() {
+    if (authenticatedTicket != null) {
+      authenticatedTicket = null;
+      ticketGeneration++;
+    }
+    noteSubscriptionGeneration++;
+  }
+
   synchronized long getTicketGeneration() {
     return ticketGeneration;
   }
@@ -111,18 +125,80 @@ public class NotebookSocket {
   }
 
   public void send(String serializeMessage) throws IOException {
-    TicketContainer.Entry ticket = authenticatedTicket;
-    // Validate subscriptions again when sending updates to an already connected client.
-    if (ticket == null || ticket == TicketContainer.ANONYMOUS_ENTRY) {
-      sendMessage(serializeMessage);
-      return;
+    sendIfBoundTo(getAuthenticatedTicket(), serializeMessage);
+  }
+
+  boolean sendIfBoundTo(TicketContainer.Entry expected, String serializeMessage)
+      throws IOException {
+    if (expected == null) {
+      return false;
     }
-    ticketContainer.runIfValid(
-        ticket.getPrincipal(), ticket.getTicket(), () -> sendMessage(serializeMessage));
+    boolean[] sent = {false};
+    boolean valid = ticketContainer.runIfValid(
+        expected.getPrincipal(), expected.getTicket(), () -> {
+          synchronized (NotebookSocket.this) {
+            if (authenticatedTicket == expected) {
+              sendMessage(serializeMessage);
+              sent[0] = true;
+            }
+          }
+        });
+    return valid && sent[0];
+  }
+
+  /**
+   * Runs a short in-memory transition while this socket is still bound to {@code expected}.
+   * The ticket use spans the action, but the socket monitor is held only for the identity checks.
+   */
+  boolean runIfBoundTo(TicketContainer.Entry expected, Runnable action) {
+    if (expected == null) {
+      return false;
+    }
+    boolean[] admitted = {false};
+    boolean valid = ticketContainer.runIfValid(
+        expected.getPrincipal(), expected.getTicket(), () -> {
+          synchronized (NotebookSocket.this) {
+            if (authenticatedTicket != expected) {
+              return;
+            }
+          }
+          action.run();
+          synchronized (NotebookSocket.this) {
+            admitted[0] = authenticatedTicket == expected;
+          }
+        });
+    return valid && admitted[0];
   }
 
   void sendSessionLogout(String serializeMessage) throws IOException {
+    sendSessionLogoutOnce(serializeMessage);
+  }
+
+  boolean sendSessionLogoutOnce(String serializeMessage) throws IOException {
+    if (!sessionLogoutSent.compareAndSet(false, true)) {
+      return false;
+    }
     sendMessage(serializeMessage);
+    return true;
+  }
+
+  boolean sendSessionLogoutAndCloseOnce(String serializeMessage, String reason) {
+    if (!sessionLogoutSent.compareAndSet(false, true)) {
+      return false;
+    }
+    try {
+      session.getAsyncRemote().sendText(serializeMessage, result -> {
+        if (result.getException() != null) {
+          LOGGER.debug("Failed to send session logout for {}", session.getId(),
+              result.getException());
+        }
+        close(new CloseReason(CloseReason.CloseCodes.NORMAL_CLOSURE, reason));
+      });
+    } catch (RuntimeException e) {
+      LOGGER.debug("Failed to enqueue session logout for {}", session.getId(), e);
+      close(new CloseReason(CloseReason.CloseCodes.NORMAL_CLOSURE, reason));
+    }
+    return true;
   }
 
   private void sendMessage(String serializeMessage) {
