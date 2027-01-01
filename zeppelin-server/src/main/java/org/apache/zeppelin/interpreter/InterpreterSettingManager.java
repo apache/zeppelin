@@ -18,7 +18,6 @@
 package org.apache.zeppelin.interpreter;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -1030,17 +1029,42 @@ public class InterpreterSettingManager implements NoteEventListener {
 
   // restart in note page
   public void restart(String settingId, ExecutionContext executionContext) throws InterpreterException {
-    InterpreterSetting intpSetting = interpreterSettings.get(settingId);
-    Preconditions.checkNotNull(intpSetting);
-    intpSetting = interpreterSettings.get(settingId);
-    // Check if dependency in specified path is changed
-    // If it did, overwrite old dependency jar with new one
-    if (intpSetting != null) {
-      copyDependenciesFromLocalPath(intpSetting);
-      intpSetting.closeInterpreters(executionContext);
-    } else {
+    InterpreterSetting setting = interpreterSettings.get(settingId);
+    if (setting == null) {
       throw new InterpreterException("Interpreter setting id " + settingId + " not found");
     }
+    restart(setting, executionContext);
+  }
+
+  public void restart(InterpreterSetting setting, ExecutionContext executionContext)
+      throws InterpreterException {
+    synchronized (setting) {
+      restart(setting, setting.getRestartTarget(executionContext));
+    }
+  }
+
+  /**
+   * Restarts the exact group and session selected for a note request. Returns false when that
+   * target is shared across execution contexts and therefore requires the global restart endpoint.
+   */
+  public boolean restartForNote(
+      InterpreterSetting setting, ExecutionContext executionContext) throws InterpreterException {
+    synchronized (setting) {
+      InterpreterSetting.RestartTarget target = setting.getRestartTarget(executionContext);
+      if (target.isSharedAcrossContexts()) {
+        return false;
+      }
+      restart(setting, target);
+      return true;
+    }
+  }
+
+  private void restart(InterpreterSetting setting, InterpreterSetting.RestartTarget target)
+      throws InterpreterException {
+    // Check if dependency in specified path is changed.
+    // If it did, overwrite old dependency jar with new one.
+    copyDependenciesFromLocalPath(setting);
+    setting.closeInterpreters(target);
   }
 
   @VisibleForTesting

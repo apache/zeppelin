@@ -17,19 +17,23 @@
 
 package org.apache.zeppelin.rest;
 
+import com.google.gson.JsonParseException;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.zeppelin.annotation.ZeppelinApi;
+import org.apache.zeppelin.common.Message;
+import org.apache.zeppelin.common.Message.OP;
 import org.apache.zeppelin.dep.Repository;
+import org.apache.zeppelin.interpreter.ExecutionContext;
 import org.apache.zeppelin.interpreter.InterpreterException;
 import org.apache.zeppelin.interpreter.InterpreterPropertyType;
 import org.apache.zeppelin.interpreter.InterpreterSetting;
 import org.apache.zeppelin.interpreter.InterpreterSettingManager;
 import org.apache.zeppelin.notebook.AuthorizationService;
-import org.apache.zeppelin.common.Message;
-import org.apache.zeppelin.common.Message.OP;
+import org.apache.zeppelin.notebook.Notebook;
 import org.apache.zeppelin.rest.message.InterpreterInstallationRequest;
 import org.apache.zeppelin.rest.message.NewInterpreterSettingRequest;
 import org.apache.zeppelin.rest.message.RestartInterpreterRequest;
@@ -57,6 +61,7 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.Response.Status;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -72,7 +77,7 @@ import java.util.Set;
 public class InterpreterRestApi extends AbstractRestApi {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(InterpreterRestApi.class);
-
+  private final Notebook notebook;
   private final AuthorizationService authorizationService;
   private final InterpreterService interpreterService;
   private final InterpreterSettingManager interpreterSettingManager;
@@ -80,12 +85,14 @@ public class InterpreterRestApi extends AbstractRestApi {
 
   @Inject
   public InterpreterRestApi(
+      Notebook notebook,
       AuthenticationService authenticationService,
       AuthorizationService authorizationService,
       InterpreterService interpreterService,
       InterpreterSettingManager interpreterSettingManager,
       NotebookServer notebookWsServer) {
     super(authenticationService);
+    this.notebook = notebook;
     this.authorizationService = authorizationService;
     this.interpreterService = interpreterService;
     this.interpreterSettingManager = interpreterSettingManager;
@@ -201,43 +208,87 @@ public class InterpreterRestApi extends AbstractRestApi {
   }
 
   /**
-   * Restart interpreter setting.
+   * Restart the interpreter target used by a note.
    */
   @PUT
   @Path("setting/restart/{settingId}")
   @ZeppelinApi
   public Response restartSetting(String message, @PathParam("settingId") String settingId) {
-    LOGGER.info("Restart interpreterSetting {}, msg={}, user={}", settingId, message, authenticationService.getPrincipal());
+    RestartInterpreterRequest request;
+    try {
+      request = GSON.fromJson(message, RestartInterpreterRequest.class);
+    } catch (JsonParseException e) {
+      return new JsonResponse<>(Status.BAD_REQUEST, "Invalid restart request").build();
+    }
+
+    if (request == null || StringUtils.isBlank(request.getNoteId())) {
+      return new JsonResponse<>(Status.BAD_REQUEST, "Note ID is required").build();
+    }
+    String noteId = request.getNoteId();
+    String user = authenticationService.getPrincipal();
+    Set<String> entities = new HashSet<>();
+    entities.add(user);
+    entities.addAll(authenticationService.getAssociatedRoles());
+    if (!authorizationService.hasRunPermission(entities, noteId)) {
+      return new JsonResponse<>(Status.FORBIDDEN, "No privilege to restart interpreter").build();
+    }
 
     InterpreterSetting setting = interpreterSettingManager.get(settingId);
-    try {
-      RestartInterpreterRequest request = GSON.fromJson(message, RestartInterpreterRequest.class);
-
-      String noteId = request == null ? null : request.getNoteId();
-      if (null == noteId) {
-        interpreterSettingManager.close(settingId);
-      } else {
-        Set<String> entities = new HashSet<>();
-        entities.add(authenticationService.getPrincipal());
-        entities.addAll(authenticationService.getAssociatedRoles());
-        if (authorizationService.hasRunPermission(entities, noteId) ||
-                authorizationService.hasWritePermission(entities, noteId) ||
-                authorizationService.isOwner(entities, noteId)) {
-          interpreterSettingManager.restart(settingId, authenticationService.getPrincipal(), noteId);
-        } else {
-          return new JsonResponse<>(Status.FORBIDDEN, "No privilege to restart interpreter")
-                  .build();
-        }
-      }
-    } catch (InterpreterException e) {
-      LOGGER.error("Exception in InterpreterRestApi while restartSetting ", e);
-      return new JsonResponse<>(Status.NOT_FOUND, e.getMessage(), ExceptionUtils.getStackTrace(e))
-          .build();
-    }
     if (setting == null) {
       return new JsonResponse<>(Status.NOT_FOUND, "", settingId).build();
     }
-    return new JsonResponse<>(Status.OK, "", setting).build();
+    try {
+      return notebook.processNote(noteId, note -> {
+        if (note == null) {
+          return new JsonResponse<>(Status.NOT_FOUND, "Note not found").build();
+        }
+        ExecutionContext context = note.getExecutionContext();
+        context.setUser(user);
+        List<String> userAndRoles = new ArrayList<>(entities);
+        synchronized (setting) {
+          if (!setting.isUserAuthorized(userAndRoles)
+              || !note.getBindedInterpreterSettings(userAndRoles).contains(setting)) {
+            return new JsonResponse<>(Status.FORBIDDEN, "No privilege to restart interpreter")
+                .build();
+          }
+          try {
+            if (!interpreterSettingManager.restartForNote(setting, context)) {
+              return new JsonResponse<>(Status.FORBIDDEN,
+                  "Shared interpreter targets must be restarted from the interpreter settings")
+                      .build();
+            }
+          } catch (InterpreterException e) {
+            throw new IOException(e);
+          }
+        }
+        LOGGER.info("Restart interpreterSetting {}, note={}, user={}", settingId, noteId, user);
+        return new JsonResponse<>(Status.OK).build();
+      });
+    } catch (IOException e) {
+      LOGGER.error("Unable to restart interpreter setting {}", settingId, e);
+      return new JsonResponse<>(Status.INTERNAL_SERVER_ERROR, "Unable to restart interpreter")
+          .build();
+    }
+  }
+
+  /**
+   * Restart all interpreter targets for a setting. Access is controlled by the Shiro URL rules
+   * for {@code /api/interpreter/**}.
+   */
+  @PUT
+  @Path("restart/{settingId}")
+  @ZeppelinApi
+  public Response restartSettingGlobally(@PathParam("settingId") String settingId) {
+    InterpreterSetting setting = interpreterSettingManager.get(settingId);
+    if (setting == null) {
+      return new JsonResponse<>(Status.NOT_FOUND, "", settingId).build();
+    }
+    LOGGER.info("Restart interpreterSetting {} globally, user={}", settingId,
+        authenticationService.getPrincipal());
+    synchronized (setting) {
+      setting.close();
+    }
+    return new JsonResponse<>(Status.OK).build();
   }
 
   /**

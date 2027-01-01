@@ -65,4 +65,28 @@ describe('Controller: Interpreter', function() {
       expect(window.setTimeout).toHaveBeenCalledWith(jasmine.any(Function), 3000);
     });
   });
+
+  it('should use the global interpreter restart endpoint from the settings page', function() {
+    const scope = $rootScope.$new();
+    spyOn(BootstrapDialog, 'confirm').and.callFake((options) => options.callback(true));
+
+    $httpBackend.expectGET('/interpreter/property/types').respond(200, {body: []});
+    const setting = {id: 'test-setting', name: 'test-setting'};
+    $httpBackend.expectGET('/interpreter/setting').respond(200, {body: [setting]});
+    $httpBackend.expectGET('/interpreter').respond(200, {body: []});
+    $httpBackend.expectGET('/interpreter/repository').respond(200, {body: []});
+
+    $controller('InterpreterCtrl', {
+      $scope: scope,
+      baseUrlSrv: baseUrlSrvMock,
+      $route: {current: {$$route: {originalPath: '/interpreter'}}},
+    });
+    $httpBackend.flush();
+
+    $httpBackend.expectPUT('/interpreter/restart/test-setting')
+      .respond(200, {status: 'OK'});
+    scope.restartInterpreterSetting('test-setting');
+    $httpBackend.flush();
+    expect(scope.interpreterSettings).toEqual([setting]);
+  });
 });
