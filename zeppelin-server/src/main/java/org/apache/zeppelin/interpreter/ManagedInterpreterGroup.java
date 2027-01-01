@@ -191,13 +191,16 @@ public class ManagedInterpreterGroup extends InterpreterGroup {
         }
       }
     }
+    RuntimeException closeFailure = null;
     try {
       close(interpreters);
-    } catch (RuntimeException | Error e) {
+    } catch (RuntimeException e) {
+      closeFailure = e;
+    } catch (Error e) {
       failRetirement(e);
       throw e;
     }
-    retireGroup();
+    retireGroup(closeFailure);
   }
 
   /**
@@ -227,38 +230,57 @@ public class ManagedInterpreterGroup extends InterpreterGroup {
         notifyAll();
       }
     }
-    Throwable closeFailure = null;
+    RuntimeException closeFailure = null;
     try {
       close(interpreters);
-    } catch (RuntimeException | Error e) {
+    } catch (RuntimeException e) {
       closeFailure = e;
+    } catch (Error e) {
+      synchronized (this) {
+        failedSessionClosures.add(sessionId);
+        if (retireGroup) {
+          retirementFailure = e;
+        }
+      }
+      throw e;
     } finally {
       synchronized (this) {
-        if (closeFailure != null) {
+        if (closeFailure != null && !retireGroup) {
+          // The process keeps serving the other sessions, so the state of this session in it is
+          // unknown.
           failedSessionClosures.add(sessionId);
-          if (retireGroup) {
-            retirementFailure = closeFailure;
-          }
         }
         closingSessions.remove(sessionId);
         notifyAll();
       }
     }
 
-    if (closeFailure != null) {
-      if (closeFailure instanceof RuntimeException) {
-        throw (RuntimeException) closeFailure;
-      }
-      throw (Error) closeFailure;
+    if (retireGroup) {
+      // The process of the final session is stopped next. Whether this group id may be used again
+      // is decided by that stop, not by the close request sent to a process that is going away.
+      retireGroup(closeFailure);
+      return;
     }
 
-    if (retireGroup) {
-      retireGroup();
+    if (closeFailure != null) {
+      throw closeFailure;
     }
   }
 
-  private void retireGroup() {
+  /**
+   * Stop the process of this group and remove the group from its setting.
+   *
+   * @param closeFailure failure of the preceding interpreter close, or {@code null}. An interpreter
+   *                     process that has already exited or cannot be reached cannot answer a close
+   *                     request. Such a failure is logged and does not keep this group id blocked,
+   *                     as long as the process is confirmed to be gone.
+   */
+  private void retireGroup(RuntimeException closeFailure) {
     LOGGER.info("Remove this InterpreterGroup: {} as all the sessions are closed", id);
+    if (closeFailure != null) {
+      LOGGER.warn("Fail to close the interpreters of interpreter group: {}. "
+          + "Continue to stop its interpreter process.", id, closeFailure);
+    }
     try {
       synchronized (this) {
         while (!closingSessions.isEmpty()) {
@@ -273,12 +295,23 @@ public class ManagedInterpreterGroup extends InterpreterGroup {
       if (processToStop != null) {
         if (processToStop instanceof RemoteInterpreterRunningProcess
             && ((RemoteInterpreterRunningProcess) processToStop).isStopManagedExternally()) {
+          if (closeFailure != null && processToStop.isRunning()) {
+            // Zeppelin does not stop this process and it still answers, so the sessions whose
+            // close failed may still exist in it. Keep the group retired.
+            synchronized (interpreterProcessCreationLock) {
+              remoteInterpreterProcess = processToStop;
+            }
+            throw new IllegalStateException(
+                "Failed to close the sessions of the running interpreter process for group: " + id,
+                closeFailure);
+          }
           // Make the reuse decision and active transition atomic with unregister. If unregister
           // wins, it sets detachExternallyManagedProcess while holding this monitor and this exact
-          // process wrapper is retired instead of being made active again.
+          // process wrapper is retired instead of being made active again. A process whose
+          // interpreters could not be closed is not reused either.
           synchronized (interpreterProcessCreationLock) {
             synchronized (this) {
-              if (!detachExternallyManagedProcess) {
+              if (!detachExternallyManagedProcess && closeFailure == null) {
                 remoteInterpreterProcess = processToStop;
                 retired = false;
                 retirementComplete = true;

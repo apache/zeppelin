@@ -525,20 +525,81 @@ class InterpreterSettingTest extends AbstractInterpreterTest{
 
   @Test
   void failedSessionCloseCannotReopenTheUnknownRemoteSession() throws Exception {
-    InterpreterSetting interpreterSetting = createSharedEchoSetting();
+    InterpreterSetting interpreterSetting = spy(createSharedEchoSetting());
+    RemoteInterpreterRunningProcess process = mock(RemoteInterpreterRunningProcess.class);
+    when(process.isStopManagedExternally()).thenReturn(true);
+    when(process.isRunning()).thenReturn(true);
+    doReturn(process).when(interpreterSetting)
+        .createInterpreterProcess(anyString(), anyString(), any(Properties.class));
     Interpreter original = interpreterSetting.getDefaultInterpreter("user1", note1Id);
     ManagedInterpreterGroup group = (ManagedInterpreterGroup) original.getInterpreterGroup();
-    List<Interpreter> session = group.getOrCreateSession("user1", "shared_session");
-    Interpreter failingInterpreter = spy(original);
-    doThrow(new InterpreterException("close failed")).when(failingInterpreter).close();
-    session.set(session.indexOf(original), failingInterpreter);
+    assertSame(process, group.getOrCreateInterpreterProcess("user1", new Properties()));
+    replaceWithInterpreterFailingToClose(group, original);
 
     assertThrows(IllegalStateException.class,
         () -> interpreterSetting.closeInterpreters("user1", note1Id));
 
     assertSame(group, interpreterSetting.getInterpreterGroup("user1", note1Id));
+    assertSame(process, group.getRemoteInterpreterProcess());
     assertThrows(IllegalStateException.class,
         () -> interpreterSetting.getDefaultInterpreter("user1", note1Id));
+    verify(process, never()).stop();
+    verify(process, never()).close();
+  }
+
+  @Test
+  void failedSessionCloseDoesNotBlockTheGroupOnceItsProcessHasStopped() throws Exception {
+    InterpreterSetting interpreterSetting = spy(createSharedEchoSetting());
+    RemoteInterpreterProcess process = mock(RemoteInterpreterProcess.class);
+    when(process.waitForTermination(anyLong())).thenReturn(true);
+    doReturn(process).when(interpreterSetting)
+        .createInterpreterProcess(anyString(), anyString(), any(Properties.class));
+    Interpreter original = interpreterSetting.getDefaultInterpreter("user1", note1Id);
+    ManagedInterpreterGroup group = (ManagedInterpreterGroup) original.getInterpreterGroup();
+    assertSame(process, group.getOrCreateInterpreterProcess("user1", new Properties()));
+    replaceWithInterpreterFailingToClose(group, original);
+
+    interpreterSetting.closeInterpreters("user1", note1Id);
+
+    verify(process).stop();
+    assertNull(interpreterSetting.getInterpreterGroup("user1", note1Id));
+    Interpreter replacement = interpreterSetting.getDefaultInterpreter("user1", note1Id);
+    assertNotSame(group, replacement.getInterpreterGroup());
+  }
+
+  @Test
+  void failedSessionCloseDetachesAnExternallyManagedProcessThatIsNotRunning() throws Exception {
+    InterpreterSetting interpreterSetting = spy(createSharedEchoSetting());
+    RemoteInterpreterRunningProcess process = mock(RemoteInterpreterRunningProcess.class);
+    when(process.isStopManagedExternally()).thenReturn(true);
+    when(process.isRunning()).thenReturn(false);
+    doReturn(process).when(interpreterSetting)
+        .createInterpreterProcess(anyString(), anyString(), any(Properties.class));
+    Interpreter original = interpreterSetting.getDefaultInterpreter("user1", note1Id);
+    ManagedInterpreterGroup group = (ManagedInterpreterGroup) original.getInterpreterGroup();
+    assertSame(process, group.getOrCreateInterpreterProcess("user1", new Properties()));
+    replaceWithInterpreterFailingToClose(group, original);
+
+    interpreterSetting.closeInterpreters("user1", note1Id);
+
+    assertNull(interpreterSetting.getInterpreterGroup("user1", note1Id));
+    assertNull(group.getRemoteInterpreterProcess());
+    verify(process, never()).stop();
+    verify(process).close();
+  }
+
+  @Test
+  void fullSettingCloseDoesNotBlockTheGroupAfterAFailedInterpreterClose() throws Exception {
+    InterpreterSetting interpreterSetting = createSharedEchoSetting();
+    Interpreter original = interpreterSetting.getDefaultInterpreter("user1", note1Id);
+    ManagedInterpreterGroup group = (ManagedInterpreterGroup) original.getInterpreterGroup();
+    replaceWithInterpreterFailingToClose(group, original);
+
+    interpreterSetting.close();
+
+    assertNull(interpreterSetting.getInterpreterGroup("user1", note1Id));
+    Interpreter replacement = interpreterSetting.getDefaultInterpreter("user1", note1Id);
+    assertNotSame(group, replacement.getInterpreterGroup());
   }
 
   @Test
@@ -563,24 +624,25 @@ class InterpreterSettingTest extends AbstractInterpreterTest{
 
   @Test
   void fullSettingCloseJoinsAndReportsAnExistingRetirementFailure() throws Exception {
-    InterpreterSetting interpreterSetting = createSharedEchoSetting();
-    Interpreter original = interpreterSetting.getDefaultInterpreter("user1", note1Id);
-    ManagedInterpreterGroup group = (ManagedInterpreterGroup) original.getInterpreterGroup();
-    List<Interpreter> session = group.getOrCreateSession("user1", "shared_session");
-    Interpreter failingInterpreter = spy(original);
-    CountDownLatch closeEntered = new CountDownLatch(1);
-    CountDownLatch releaseClose = new CountDownLatch(1);
-    doAnswer(invocation -> {
-      closeEntered.countDown();
-      assertTrue(releaseClose.await(5, TimeUnit.SECONDS));
-      throw new InterpreterException("close failed");
-    }).when(failingInterpreter).close();
-    session.set(session.indexOf(original), failingInterpreter);
+    InterpreterSetting interpreterSetting = spy(createSharedEchoSetting());
+    RemoteInterpreterProcess process = mock(RemoteInterpreterProcess.class);
+    CountDownLatch terminationWaitEntered = new CountDownLatch(1);
+    CountDownLatch releaseTermination = new CountDownLatch(1);
+    when(process.waitForTermination(anyLong())).thenAnswer(invocation -> {
+      terminationWaitEntered.countDown();
+      assertTrue(releaseTermination.await(5, TimeUnit.SECONDS));
+      return false;
+    });
+    doReturn(process).when(interpreterSetting)
+        .createInterpreterProcess(anyString(), anyString(), any(Properties.class));
+    ManagedInterpreterGroup group = (ManagedInterpreterGroup) interpreterSetting
+        .getDefaultInterpreter("user1", note1Id).getInterpreterGroup();
+    assertSame(process, group.getOrCreateInterpreterProcess("user1", new Properties()));
 
     AtomicReference<Throwable> sessionFailure = new AtomicReference<>();
     Thread sessionCloser = closeSession(
         interpreterSetting, "user1", "interpreter-session-closer", sessionFailure);
-    assertTrue(closeEntered.await(5, TimeUnit.SECONDS));
+    assertTrue(terminationWaitEntered.await(5, TimeUnit.SECONDS));
 
     AtomicReference<Throwable> settingFailure = new AtomicReference<>();
     Thread settingCloser = new Thread(() -> {
@@ -595,7 +657,7 @@ class InterpreterSettingTest extends AbstractInterpreterTest{
     settingCloser.join(TimeUnit.MILLISECONDS.toMillis(100));
     assertTrue(settingCloser.isAlive());
 
-    releaseClose.countDown();
+    releaseTermination.countDown();
     sessionCloser.join(TimeUnit.SECONDS.toMillis(5));
     settingCloser.join(TimeUnit.SECONDS.toMillis(5));
     assertFalse(sessionCloser.isAlive());
@@ -688,6 +750,15 @@ class InterpreterSettingTest extends AbstractInterpreterTest{
     assertNull(group.getRemoteInterpreterProcess());
     verify(process, never()).stop();
     verify(process).close();
+  }
+
+  private void replaceWithInterpreterFailingToClose(ManagedInterpreterGroup group,
+                                                    Interpreter original) throws Exception {
+    List<Interpreter> session = group.getOrCreateSession("user1", "shared_session");
+    Interpreter failingInterpreter = spy(original);
+    // A remote call to a process that has exited or cannot be reached fails this way.
+    doThrow(new RuntimeException("broken connection")).when(failingInterpreter).close();
+    session.set(session.indexOf(original), failingInterpreter);
   }
 
   private Thread closeSession(InterpreterSetting interpreterSetting, String user,
