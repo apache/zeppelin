@@ -21,17 +21,21 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -41,6 +45,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import jakarta.websocket.RemoteEndpoint;
+import jakarta.websocket.SendHandler;
+import jakarta.websocket.Session;
 import org.apache.zeppelin.common.Message;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.notebook.AuthorizationService;
@@ -356,6 +363,61 @@ class ConnectionManagerTest {
     assertEquals(1, manager.serializeCount.get());
     assertEquals(payloadSentTo(first), payloadSentTo(second));
     verify(sender, times(0)).send(anyString());
+  }
+
+  @Test
+  void noteScopedUnicastDoesNotResumeAfterSubscriptionRejoin() {
+    CountingConnectionManager manager = newCountingManager();
+    Session session = mock(Session.class);
+    RemoteEndpoint.Async asyncRemote = mock(RemoteEndpoint.Async.class);
+    when(session.getId()).thenReturn("session");
+    when(session.getAsyncRemote()).thenReturn(asyncRemote);
+    NotebookSocket socket = new NotebookSocket(session, Collections.emptyMap());
+    manager.addNoteConnection("note1", socket);
+    Long subscriptionGeneration =
+        manager.snapshotNoteSubscription("note1", socket);
+    // Adding a connection broadcasts the collaborative mode status, which is not under test.
+    clearInvocations(asyncRemote);
+
+    manager.unicastIfNoteSubscriptionCurrent(
+        "note1", socket, subscriptionGeneration,
+        new Message(Message.OP.ASSISTANT_EVENT).put("payload", "first"));
+
+    verify(asyncRemote).sendText(anyString(), any(SendHandler.class));
+    clearInvocations(asyncRemote);
+
+    manager.removeNoteConnection("note1", socket);
+    manager.addNoteConnection("note1", socket);
+    // Rejoining broadcasts the collaborative mode status, which is not under test.
+    clearInvocations(asyncRemote);
+    manager.unicastIfNoteSubscriptionCurrent(
+        "note1", socket, subscriptionGeneration,
+        new Message(Message.OP.ASSISTANT_EVENT).put("payload", "stale"));
+
+    verify(asyncRemote, never()).sendText(anyString(), any(SendHandler.class));
+  }
+
+  @Test
+  void userMulticastDropsPayloadPreparedForAnOlderTicket() throws IOException {
+    CountingConnectionManager manager = newCountingManager();
+    NotebookSocket socket = mock(NotebookSocket.class);
+    manager.addUserConnection("testUser", socket);
+    when(socket.getTicketGeneration()).thenReturn(1L);
+    Map<NotebookSocket, Long> ticketGenerations = Map.of(socket, 1L);
+
+    manager.multicastToUser(
+        "testUser", ticketGenerations,
+        new Message(Message.OP.NOTES_INFO).put("notes", "current"));
+
+    verify(socket).send(anyString());
+    clearInvocations(socket);
+    when(socket.getTicketGeneration()).thenReturn(2L);
+
+    manager.multicastToUser(
+        "testUser", ticketGenerations,
+        new Message(Message.OP.NOTES_INFO).put("notes", "stale"));
+
+    verify(socket, never()).send(anyString());
   }
 
   @Test

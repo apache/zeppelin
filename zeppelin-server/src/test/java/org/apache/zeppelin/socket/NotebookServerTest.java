@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEFAULTS;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.mock;
@@ -1644,8 +1645,12 @@ class NotebookServerTest extends AbstractTestRestApi {
   }
 
   private NotebookSocket createWebSocket() {
-    NotebookSocket sock = mock(NotebookSocket.class);
-    return sock;
+    return mock(NotebookSocket.class, invocation -> {
+      if ("acceptsTicket".equals(invocation.getMethod().getName())) {
+        return true;
+      }
+      return RETURNS_DEFAULTS.answer(invocation);
+    });
   }
 
   private Message authenticatedMessage(OP op, TicketContainer.Entry ticketEntry) {

@@ -35,6 +35,7 @@ describe('Factory: websocketEvents', function() {
         closeCallback = callback;
       },
       send: jasmine.createSpy('send'),
+      reconnect: jasmine.createSpy('reconnect'),
       socket: {readyState: 1},
     };
     ngToast = {info: jasmine.createSpy('info')};
@@ -103,6 +104,12 @@ describe('Factory: websocketEvents', function() {
     const consoleOutput = JSON.stringify(console.log.calls.allArgs());
     expect(consoleOutput).not.toContain(ticket);
     expect(consoleOutput).not.toContain(payloadSecret);
+  });
+
+  it('reconnects the underlying WebSocket on request', function() {
+    websocketEvents.reconnect();
+
+    expect(fakeWebsocket.reconnect).toHaveBeenCalled();
   });
 
   it('does not log the payload when receiving a message', function() {
