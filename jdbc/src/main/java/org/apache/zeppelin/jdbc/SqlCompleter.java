@@ -174,8 +174,9 @@ public class SqlCompleter {
     return res;
   }
 
-  private static void fillTableNames(String schema, DatabaseMetaData meta, Set<String> tables) {
-    try (ResultSet tbls = meta.getTables(schema, schema, "%",
+  private static void fillTableNames(String catalog, String schemaPattern, DatabaseMetaData meta,
+      Set<String> tables) {
+    try (ResultSet tbls = meta.getTables(catalog, schemaPattern, "%",
         new String[]{"TABLE", "VIEW", "ALIAS", "SYNONYM", "GLOBAL TEMPORARY", "LOCAL TEMPORARY"})) {
       while (tbls.next()) {
         String table = tbls.getString("TABLE_NAME");
@@ -187,17 +188,11 @@ public class SqlCompleter {
   }
 
   /**
-   * Fill two map with list of tables and list of columns.
-   *
-   * @param schema name of a scheme
-   * @param table name of a table
-   * @param meta meta metadata from connection to database
-   * @param columns function fills this set, for every table name adds set
-   *        of columns within the table; table name is in format schema_name.table_name
+   * Load the columns of a table using the JDBC catalog and metadata patterns.
    */
-  private static void fillColumnNames(String schema, String table, DatabaseMetaData meta,
-      Set<String> columns) {
-    try (ResultSet cols = meta.getColumns(schema, schema, table, "%")) {
+  private static void fillColumnNames(String catalog, String schemaPattern, String tablePattern,
+      DatabaseMetaData meta, Set<String> columns) {
+    try (ResultSet cols = meta.getColumns(catalog, schemaPattern, tablePattern, "%")) {
       while (cols.next()) {
         String column = cols.getString("COLUMN_NAME");
         columns.add(column);
@@ -205,6 +200,14 @@ public class SqlCompleter {
     } catch (Throwable t) {
       LOGGER.error("Failed to retrieve the column name", t);
     }
+  }
+
+  private static String literalMetadataPattern(String identifier, String escape) {
+    if (StringUtils.isEmpty(escape)) {
+      return identifier;
+    }
+    return identifier.replace(escape, escape + escape)
+        .replace("_", escape + "_").replace("%", escape + "%");
   }
 
   public static Set<String> getSqlKeywordsCompletions(DatabaseMetaData meta) throws IOException {
@@ -314,22 +317,30 @@ public class SqlCompleter {
           initSchemas(schemas);
         }
 
-        CachedCompleter tablesCompleter = tablesCompleters.get(cursorArgument.getSchema());
-        if (cursorArgument.needLoadTables() &&
-            (tablesCompleter == null || tablesCompleter.isExpired())) {
-          fillTableNames(cursorArgument.getSchema(), databaseMetaData, tables);
-          initTables(cursorArgument.getSchema(), tables);
-        }
-
-        String schemaTable =
-            String.format("%s.%s", cursorArgument.getSchema(), cursorArgument.getTable());
+        String qualifier = cursorArgument.getSchema();
+        String table = cursorArgument.getTable();
+        String schemaTable = String.format("%s.%s", qualifier, table);
+        CachedCompleter tablesCompleter = tablesCompleters.get(qualifier);
         CachedCompleter columnsCompleter = columnsCompleters.get(schemaTable);
 
-        if (cursorArgument.needLoadColumns() &&
-            (columnsCompleter == null || columnsCompleter.isExpired())) {
-          fillColumnNames(cursorArgument.getSchema(), cursorArgument.getTable(), databaseMetaData,
-              columns);
-          initColumns(schemaTable, columns);
+        boolean loadTables = cursorArgument.needLoadTables() &&
+            (tablesCompleter == null || tablesCompleter.isExpired());
+        boolean loadColumns = cursorArgument.needLoadColumns() &&
+            (columnsCompleter == null || columnsCompleter.isExpired());
+        if (loadTables || loadColumns) {
+          boolean usesSchemas = databaseMetaData.supportsSchemasInDataManipulation();
+          String catalog = usesSchemas ? c.getCatalog() : qualifier;
+          String escape = databaseMetaData.getSearchStringEscape();
+          String schemaPattern = usesSchemas ? literalMetadataPattern(qualifier, escape) : null;
+          if (loadTables) {
+            fillTableNames(catalog, schemaPattern, databaseMetaData, tables);
+            initTables(qualifier, tables);
+          }
+          if (loadColumns) {
+            fillColumnNames(catalog, schemaPattern, literalMetadataPattern(table, escape),
+                databaseMetaData, columns);
+            initColumns(schemaTable, columns);
+          }
         }
 
         LOGGER.info("Completer initialized with " + schemas.size() + " schemas, " +
