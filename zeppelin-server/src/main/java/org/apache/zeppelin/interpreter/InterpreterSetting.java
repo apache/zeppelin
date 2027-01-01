@@ -414,7 +414,7 @@ public class InterpreterSetting {
     return id + "-" + StringUtils.join(keys, "-");
   }
 
-  private String getInterpreterSessionId(ExecutionContext executionContext) {
+  String getInterpreterSessionId(ExecutionContext executionContext) {
     String key;
     if (option.isExistingProcess()) {
       key = Constants.EXISTING_PROCESS;
@@ -452,9 +452,16 @@ public class InterpreterSetting {
   }
 
   void removeInterpreterGroup(String groupId) {
+    removeInterpreterGroup(groupId, null);
+  }
+
+  void removeInterpreterGroup(String groupId, ManagedInterpreterGroup expected) {
     try {
       interpreterGroupWriteLock.lock();
-      this.interpreterGroups.remove(groupId);
+      // InterpreterGroup.equals compares IDs, which are reused across restarts.
+      if (expected == null || interpreterGroups.get(groupId) == expected) {
+        interpreterGroups.remove(groupId);
+      }
     } finally {
       interpreterGroupWriteLock.unlock();
     }
@@ -516,10 +523,9 @@ public class InterpreterSetting {
     ManagedInterpreterGroup interpreterGroup = getInterpreterGroup(executionContext);
     if (interpreterGroup != null) {
       String sessionId = getInterpreterSessionId(executionContext);
+      // The last session detaches its group before stopping the process. A new paragraph
+      // can already have registered a replacement by the time close returns.
       interpreterGroup.close(sessionId);
-      if (interpreterGroup.isEmpty()) {
-        interpreterGroups.remove(interpreterGroup.getId());
-      }
     }
   }
 

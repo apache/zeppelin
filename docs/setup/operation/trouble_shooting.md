@@ -23,3 +23,17 @@ limitations under the License.
 
 <div id="toc"></div>
 
+## Paragraphs stay pending after an interpreter restart
+
+A paragraph can stay in `PENDING` while a shared interpreter starts. Other paragraphs
+queued behind it may also wait. If this happens after a restart, check the Zeppelin
+server log for the interpreter group ID. A new process can register under the same ID
+while the previous process is still shutting down. This can happen when one note
+is deleted while another starts a paragraph using the same interpreter.
+
+If you see `Unable to register interpreter process` followed by `Ready timeout reached`,
+check the registration failure before increasing
+[`zeppelin.interpreter.connect.timeout`](./configuration.html). A longer timeout
+also makes queued paragraphs wait longer when registration fails.
+
+See [Interpreter Lifecycle Management](../../usage/interpreter/overview.html#interpreter-lifecycle-management).

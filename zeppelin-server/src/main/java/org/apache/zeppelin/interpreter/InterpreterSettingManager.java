@@ -1174,22 +1174,37 @@ public class InterpreterSettingManager implements NoteEventListener {
 
   @Override
   public void onNoteRemove(Note note, AuthenticationInfo subject) {
-    // stop all associated interpreters
     if (note.getParagraphs() != null) {
+      ExecutionContext context = note.getExecutionContext();
+      context.setUser(subject.getUser());
+      Set<String> closedSettings = new HashSet<>();
       for (Paragraph paragraph : note.getParagraphs()) {
-        try {
-          Interpreter interpreter = paragraph.getInterpreter();
-          if (interpreter != null) {
-            InterpreterSetting interpreterSetting =
-                    ((ManagedInterpreterGroup) interpreter.getInterpreterGroup()).getInterpreterSetting();
-            ExecutionContext executionContext = note.getExecutionContext();
-            executionContext.setUser(subject.getUser());
-            restart(interpreterSetting.getId(), executionContext);
-          }
-        } catch (InterpreterNotFoundException e) {
-
-        } catch (InterpreterException e) {
-          LOGGER.warn("Fail to stop interpreter setting", e);
+        Interpreter interpreter = paragraph.getInterpreter();
+        if (interpreter == null) {
+          continue;
+        }
+        ManagedInterpreterGroup cached = (ManagedInterpreterGroup) interpreter.getInterpreterGroup();
+        InterpreterSetting setting = cached.getInterpreterSetting();
+        ManagedInterpreterGroup current = setting.getInterpreterGroup(context);
+        if (current == null || closedSettings.contains(setting.getId())) {
+          continue;
+        }
+        // Completion can replace the group without updating the original paragraph.
+        // Only close resources in a replacement if they belong to the deleted note.
+        InterpreterOption option = setting.getOption();
+        String sessionId = setting.getInterpreterSessionId(context);
+        boolean noteOwnedGroup = option.perNoteIsolated() && !option.isExistingProcess();
+        boolean noteOwnedSession = option.perNoteScoped() && !option.isExistingProcess()
+            && current.get(sessionId) != null;
+        if (current != cached && !noteOwnedGroup && !noteOwnedSession) {
+          continue;
+        }
+        closedSettings.add(setting.getId());
+        copyDependenciesFromLocalPath(setting);
+        if (noteOwnedGroup) {
+          current.close();
+        } else {
+          current.close(sessionId);
         }
       }
     }
