@@ -18,13 +18,16 @@
 package org.apache.zeppelin.shell.terminal.websocket;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 import com.google.gson.reflect.TypeToken;
+import org.apache.zeppelin.shell.terminal.TerminalAuthorizationRegistry;
 import org.apache.zeppelin.shell.terminal.TerminalManager;
 import org.apache.zeppelin.shell.terminal.TerminalSession;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import jakarta.websocket.CloseReason;
+import jakarta.websocket.CloseReason.CloseCodes;
 import jakarta.websocket.EndpointConfig;
 import jakarta.websocket.OnClose;
 import jakarta.websocket.OnError;
@@ -33,122 +36,110 @@ import jakarta.websocket.OnOpen;
 import jakarta.websocket.Session;
 import jakarta.websocket.server.ServerEndpoint;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.List;
 import java.util.Map;
 
 @ServerEndpoint(value = "/")
 public class TerminalSocket {
+  public static final String AUTHORIZATION_REGISTRY_PROPERTY = "zeppelin.terminal.authorization";
+
   private static final Logger LOGGER = LoggerFactory.getLogger(TerminalSocket.class);
+  private static final Gson GSON = new Gson();
+  private static final long AUTHORIZATION_IDLE_TIMEOUT_MILLIS = 10_000;
+  private static final long TERMINAL_IDLE_TIMEOUT_MILLIS = 60 * 60 * 1000;
 
-  // Key under which TerminalThread publishes the per-server auth token
-  public static final String AUTH_TOKEN_PROPERTY = "zeppelin.terminal.auth.token";
-
-  private static final Gson gson = new Gson();
-
+  private final TerminalManager terminalManager = TerminalManager.getInstance();
+  private TerminalAuthorizationRegistry authorizationRegistry;
   private TerminalSession terminalSession;
-  private TerminalManager terminalManager = TerminalManager.getInstance();
   private Session webSocketSession;
-
   private String noteId;
   private String paragraphId;
-  private volatile boolean authorized = false;
 
   @OnOpen
-  public void onWebSocketConnect(Session sess, EndpointConfig config) {
-    // This endpoint hands out an OS shell: require the per-server secret that
-    // only reaches clients through the paragraph result (note ACLs). The
-    // Origin check is not authentication - any non-browser client forges it.
-    String expectedToken = (String) config.getUserProperties().get(AUTH_TOKEN_PROPERTY);
-    if (!isTokenValid(expectedToken, sess.getRequestParameterMap().get("token"))) {
-      LOGGER.warn("Rejecting terminal websocket connection without a valid auth token: {}",
-          sess.getId());
-      try {
-        sess.close(new CloseReason(CloseReason.CloseCodes.VIOLATED_POLICY,
-            "Missing or invalid terminal auth token"));
-      } catch (IOException e) {
-        LOGGER.error(e.getMessage(), e);
-      }
-      return;
-    }
-    authorized = true;
-    LOGGER.info("Socket Connected: {}", sess.getId());
-    this.webSocketSession = sess;
+  public void onWebSocketConnect(Session session, EndpointConfig config) {
+    webSocketSession = session;
+    authorizationRegistry = (TerminalAuthorizationRegistry)
+        config.getUserProperties().get(AUTHORIZATION_REGISTRY_PROPERTY);
+    session.setMaxIdleTimeout(AUTHORIZATION_IDLE_TIMEOUT_MILLIS);
   }
 
   @OnMessage
   public void onWebSocketText(String message) {
-    if (!authorized) {
-      LOGGER.warn("Ignoring message from unauthorized terminal websocket connection");
+    Map<String, String> fields;
+    try {
+      fields = GSON.fromJson(message, new TypeToken<Map<String, String>>() {}.getType());
+    } catch (JsonParseException e) {
+      closeConnection(CloseCodes.VIOLATED_POLICY);
       return;
     }
-    if (LOGGER.isDebugEnabled()) {
-      LOGGER.debug("Received TEXT message: {}", message);
+
+    String type = fields == null ? null : fields.get("type");
+    if (type == null) {
+      closeConnection(CloseCodes.VIOLATED_POLICY);
+      return;
+    }
+    if (terminalSession == null) {
+      authorize(type, fields);
+      return;
     }
 
-    Map<String, String> messageMap = getMessageMap(message);
-
-    if (messageMap.containsKey("type")) {
-      String type = messageMap.get("type");
-      switch (type) {
-        case "TERMINAL_READY":
-          this.noteId = messageMap.get("noteId");
-          this.paragraphId = messageMap.get("paragraphId");
-          if (terminalSession == null) {
-            try {
-              terminalSession = new TerminalSession(webSocketSession);
-              terminalManager.addTerminalSession(this, terminalSession);
-            } catch (IOException e) {
-              LOGGER.error(e.getMessage(), e);
-              break;
-            }
-          }
-          terminalManager.onWebSocketConnect(noteId, paragraphId);
-          break;
-        case "TERMINAL_COMMAND":
-          if (terminalSession != null) {
-            terminalSession.onCommand(messageMap.get("command"));
-          }
-          break;
-        case "TERMINAL_RESIZE":
-          if (terminalSession != null) {
-            terminalSession.onTerminalResize(messageMap.get("columns"), messageMap.get("rows"));
-          }
-          break;
-        default:
-          LOGGER.error("Unrecognized action: {}", message);
-      }
+    switch (type) {
+      case "TERMINAL_COMMAND":
+        terminalSession.onCommand(fields.get("command"));
+        break;
+      case "TERMINAL_RESIZE":
+        terminalSession.onTerminalResize(fields.get("columns"), fields.get("rows"));
+        break;
+      default:
+        closeConnection(CloseCodes.VIOLATED_POLICY);
     }
+  }
+
+  private void authorize(String type, Map<String, String> fields) {
+    String requestedNoteId = fields.get("noteId");
+    String requestedParagraphId = fields.get("paragraphId");
+    if (!"TERMINAL_READY".equals(type) || authorizationRegistry == null
+        || !authorizationRegistry.claim(
+            fields.get("challenge"), fields.get("proof"), requestedNoteId, requestedParagraphId)) {
+      closeConnection(CloseCodes.VIOLATED_POLICY);
+      return;
+    }
+    webSocketSession.setMaxIdleTimeout(TERMINAL_IDLE_TIMEOUT_MILLIS);
+    try {
+      terminalSession = new TerminalSession(webSocketSession);
+    } catch (IOException e) {
+      LOGGER.warn("Unable to start terminal session", e);
+      closeConnection(CloseCodes.UNEXPECTED_CONDITION);
+      return;
+    }
+    terminalManager.addTerminalSession(this, terminalSession);
+    noteId = requestedNoteId;
+    paragraphId = requestedParagraphId;
+    terminalManager.onWebSocketConnect(noteId, paragraphId);
   }
 
   @OnClose
   public void onWebSocketClose(CloseReason reason) {
-    LOGGER.info("Socket Closed: {}", reason);
-    if (authorized && terminalSession != null) {
+    if (terminalSession != null) {
       terminalManager.onWebSocketClose(this, noteId, paragraphId);
     }
   }
 
   @OnError
   public void onWebSocketError(Throwable cause) {
-    LOGGER.warn(cause.getMessage(), cause);
-    if (authorized && noteId != null && paragraphId != null) {
+    if (terminalSession != null) {
+      LOGGER.warn("Terminal WebSocket error", cause);
       terminalManager.onWebSocketError(this, noteId, paragraphId);
     }
   }
 
-  private static boolean isTokenValid(String expectedToken, List<String> suppliedTokens) {
-    if (expectedToken == null || expectedToken.isEmpty()
-        || suppliedTokens == null || suppliedTokens.isEmpty()) {
-      return false;
+  private void closeConnection(CloseCodes code) {
+    if (webSocketSession == null || !webSocketSession.isOpen()) {
+      return;
     }
-    return MessageDigest.isEqual(
-        expectedToken.getBytes(StandardCharsets.UTF_8),
-        suppliedTokens.get(0).getBytes(StandardCharsets.UTF_8));
-  }
-
-  private Map<String, String> getMessageMap(String message) {
-    return gson.fromJson(message, new TypeToken<Map<String, String>>(){}.getType());
+    try {
+      webSocketSession.close(new CloseReason(code, "Terminal session closed"));
+    } catch (IOException e) {
+      LOGGER.debug("Unable to close terminal WebSocket", e);
+    }
   }
 }

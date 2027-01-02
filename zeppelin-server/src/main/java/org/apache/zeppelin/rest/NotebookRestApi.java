@@ -17,6 +17,7 @@
 
 package org.apache.zeppelin.rest;
 
+import com.google.gson.JsonParseException;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -24,6 +25,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import jakarta.ws.rs.DELETE;
@@ -58,10 +60,12 @@ import org.apache.zeppelin.server.JsonResponse;
 import org.apache.zeppelin.service.AuthenticationService;
 import org.apache.zeppelin.service.JobManagerService;
 import org.apache.zeppelin.service.NotebookService;
+import org.apache.zeppelin.service.NoAuthenticationService;
 import org.apache.zeppelin.service.ServiceContext;
 import org.apache.zeppelin.service.exception.JobManagerForbiddenException;
 import org.apache.zeppelin.socket.NotebookServer;
 import org.apache.zeppelin.user.AuthenticationInfo;
+import org.apache.zeppelin.user.SessionProof;
 import org.quartz.CronExpression;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -76,6 +80,8 @@ import static org.apache.zeppelin.common.Message.MSG_ID_NOT_DEFINED;
 @Singleton
 public class NotebookRestApi extends AbstractRestApi {
   private static final Logger LOGGER = LoggerFactory.getLogger(NotebookRestApi.class);
+  private static final Pattern TERMINAL_CHALLENGE_PATTERN =
+      Pattern.compile("[A-Za-z0-9_-]{43}");
 
   private final ZeppelinConfiguration zConf;
   private final Notebook notebook;
@@ -124,6 +130,58 @@ public class NotebookRestApi extends AbstractRestApi {
     permissionsMap.put("writers", authorizationService.getWriters(noteId));
     permissionsMap.put("runners", authorizationService.getRunners(noteId));
     return new JsonResponse<>(Status.OK, "", permissionsMap).build();
+  }
+
+  /** Create an execution-bound proof for an active terminal challenge. */
+  @POST
+  @Path("{noteId}/paragraph/{paragraphId}/terminal-auth")
+  @ZeppelinApi
+  public Response createTerminalAuthorizationProof(
+      @PathParam("noteId") String noteId,
+      @PathParam("paragraphId") String paragraphId,
+      String message) throws IOException {
+    if (!(authenticationService instanceof NoAuthenticationService)
+        && !authenticationService.isAuthenticated()) {
+      throw new ForbiddenException("An authenticated session is required for terminal authorization");
+    }
+    TerminalAuthorizationRequest request;
+    try {
+      request = GSON.fromJson(message, TerminalAuthorizationRequest.class);
+    } catch (JsonParseException e) {
+      throw new BadRequestException("Invalid terminal authorization request");
+    }
+    if (request == null
+        || request.getChallenge() == null
+        || !TERMINAL_CHALLENGE_PATTERN.matcher(request.getChallenge()).matches()) {
+      throw new BadRequestException("Invalid terminal challenge");
+    }
+
+    return notebook.processNote(noteId, note -> {
+      checkIfNoteIsNotNull(note, noteId);
+      Paragraph paragraph = note.getParagraph(paragraphId);
+      checkIfUserCanRun(
+          noteId, "Insufficient privileges you cannot open a terminal for this note");
+      checkIfParagraphIsNotNull(paragraph, paragraphId);
+
+      String principal = authenticationService.getPrincipal();
+      Paragraph executionParagraph = paragraph;
+      if (note.isPersonalizedMode()) {
+        executionParagraph = paragraph.getUserParagraphMap().get(principal);
+      }
+      AuthenticationInfo executionAuth =
+          executionParagraph == null ? null : executionParagraph.getTerminalExecutionAuth();
+      if (executionAuth == null
+          || !StringUtils.equals(principal, executionAuth.getUser())
+          || StringUtils.isEmpty(executionAuth.getExecutionProofKey())) {
+        throw new ForbiddenException(
+            "Terminal authorization is unavailable for the current execution");
+      }
+      String proof = SessionProof.createTerminalProof(
+          executionAuth.getExecutionProofKey(), request.getChallenge(), noteId, paragraphId);
+      return Response.fromResponse(new JsonResponse<>(Status.OK, "", proof).build())
+          .header("Cache-Control", "no-store")
+          .build();
+    });
   }
 
   private String ownerPermissionError(Set<String> current, Set<String> allowed) {

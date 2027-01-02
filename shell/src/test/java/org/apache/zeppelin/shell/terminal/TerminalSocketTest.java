@@ -17,7 +17,7 @@
 
 package org.apache.zeppelin.shell.terminal;
 
-import java.util.ArrayList;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.List;
 import jakarta.websocket.CloseReason;
 import jakarta.websocket.Endpoint;
@@ -29,7 +29,7 @@ import org.slf4j.LoggerFactory;
 public class TerminalSocketTest extends Endpoint {
   private static final Logger LOGGER = LoggerFactory.getLogger(TerminalSocketTest.class);
 
-  public static final List<String> ReceivedMsg = new ArrayList<>();
+  public static final List<String> ReceivedMsg = new CopyOnWriteArrayList<>();
 
   @Override
   public void onOpen(Session session, EndpointConfig endpointConfig) {

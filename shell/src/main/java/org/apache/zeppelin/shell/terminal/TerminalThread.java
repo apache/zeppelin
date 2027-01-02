@@ -32,76 +32,103 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.URL;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 // Terminal service thread
 public class TerminalThread extends Thread {
   private static final Logger LOGGER = LoggerFactory.getLogger(TerminalThread.class);
 
-  private Server jettyServer = new Server();
+  private final Server jettyServer = new Server();
+  private final CompletableFuture<Void> started = new CompletableFuture<>();
+  private volatile boolean stopRequested;
 
-  private int port = 0;
-  private String allowedOrigin;
-  private String authToken;
+  private final int port;
+  private final String allowedOrigin;
+  private final TerminalAuthorizationRegistry authorizationRegistry =
+      new TerminalAuthorizationRegistry();
 
-  public TerminalThread(int port, String allowedOrigin, String authToken) {
+  public TerminalThread(int port, String allowedOrigin) {
     this.port = port;
     this.allowedOrigin = allowedOrigin;
-    this.authToken = authToken;
   }
 
   @Override
   public void run() {
-    ServerConnector connector = new ServerConnector(jettyServer);
-    connector.setPort(port);
-    jettyServer.addConnector(connector);
-
-    ServletContextHandler context = new ServletContextHandler(ServletContextHandler.SESSIONS);
-    context.setContextPath("/terminal/");
-
-    // We look for a file, as ClassLoader.getResource() is not
-    // designed to look for directories (we resolve the directory later)
-    ClassLoader clazz = TerminalThread.class.getClassLoader();
-    URL url = clazz.getResource("html");
-    if (url == null) {
-      throw new RuntimeException("Unable to find resource directory");
-    }
-
-    ResourceHandler resourceHandler = new ResourceHandler();
-    // Resolve file to directory
-    String webRootUri = url.toExternalForm();
-    LOGGER.info("WebRoot is " + webRootUri);
-    // debug
-    // webRootUri = "/home/hadoop/zeppelin-current/interpreter/sh";
-    resourceHandler.setResourceBase(webRootUri);
-
-    HandlerCollection handlers = new HandlerCollection(context, resourceHandler);
-    jettyServer.setHandler(handlers);
-
     try {
+      ServerConnector connector = new ServerConnector(jettyServer);
+      connector.setPort(port);
+      jettyServer.addConnector(connector);
+
+      ServletContextHandler context = new ServletContextHandler(ServletContextHandler.SESSIONS);
+      context.setContextPath("/terminal/");
+
+      // We look for a file, as ClassLoader.getResource() is not
+      // designed to look for directories (we resolve the directory later)
+      ClassLoader clazz = TerminalThread.class.getClassLoader();
+      URL url = clazz.getResource("html");
+      if (url == null) {
+        throw new RuntimeException("Unable to find resource directory");
+      }
+
+      ResourceHandler resourceHandler = new ResourceHandler();
+      // Resolve file to directory
+      String webRootUri = url.toExternalForm();
+      LOGGER.info("WebRoot is " + webRootUri);
+      // debug
+      // webRootUri = "/home/hadoop/zeppelin-current/interpreter/sh";
+      resourceHandler.setResourceBase(webRootUri);
+
+      HandlerCollection handlers = new HandlerCollection(context, resourceHandler);
+      jettyServer.setHandler(handlers);
+
       JakartaWebSocketServletContainerInitializer.configure(context,
           (servletContext, container) -> {
             ServerEndpointConfig endpointConfig =
                 ServerEndpointConfig.Builder.create(TerminalSocket.class, "/")
                     .configurator(new TerminalSessionConfigurator(allowedOrigin))
                     .build();
-            // TerminalSocket verifies this secret on every connection before
-            // exposing the shell; the Origin check alone is forgeable.
             endpointConfig.getUserProperties()
-                .put(TerminalSocket.AUTH_TOKEN_PROPERTY, authToken);
+                .put(TerminalSocket.AUTHORIZATION_REGISTRY_PROPERTY, authorizationRegistry);
             container.addEndpoint(endpointConfig);
           });
       jettyServer.start();
+      started.complete(null);
+      if (stopRequested) {
+        jettyServer.stop();
+      }
       jettyServer.join();
     } catch (Exception e) {
-      LOGGER.error(e.getMessage(), e);
+      started.completeExceptionally(e);
+      LOGGER.error("Unable to run terminal server", e);
     }
   }
 
+  public boolean awaitStartup() throws InterruptedException {
+    try {
+      started.get(60, TimeUnit.SECONDS);
+      return isRunning();
+    } catch (ExecutionException | TimeoutException e) {
+      LOGGER.warn("Terminal server did not start", e);
+      return false;
+    }
+  }
+
+  public TerminalAuthorizationRegistry getAuthorizationRegistry() {
+    return authorizationRegistry;
+  }
+
   public boolean isRunning() {
-    return jettyServer.isRunning();
+    return jettyServer.isStarted();
   }
 
   public void stopRunning() {
+    stopRequested = true;
+    if (!started.isDone()) {
+      return;
+    }
     try {
       jettyServer.stop();
     } catch (Exception e) {
