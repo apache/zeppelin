@@ -21,12 +21,15 @@ package org.apache.zeppelin.notebook.repo;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
 import org.apache.zeppelin.notebook.Note;
 import org.apache.zeppelin.notebook.NoteInfo;
+import org.apache.zeppelin.notebook.NoteManager;
 import org.apache.zeppelin.notebook.NoteParser;
 import org.apache.zeppelin.user.AuthenticationInfo;
 
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 public class InMemoryNotebookRepo extends AbstractNotebookRepo {
 
@@ -83,6 +86,61 @@ public class InMemoryNotebookRepo extends AbstractNotebookRepo {
     if (newFolderPath.startsWith("//")) {
       throw new RuntimeException(String.format("newFolderPath '%s' is started with '//'", newFolderPath));
     }
+  }
+
+  @Override
+  public void validateFolderContents(String folderPath, Set<String> noteIds) throws IOException {
+    String source = canonicalFolderPath(folderPath);
+    Set<String> storedIds = new HashSet<>();
+    for (Note note : notes.values()) {
+      if (isInFolder(note.getPath(), source)) {
+        storedIds.add(note.getId());
+      }
+    }
+    if (noteIds == null || !noteIds.containsAll(storedIds)) {
+      throw new IOException("Repository contents do not match the notebook folder: " + source);
+    }
+  }
+
+  @Override
+  public void validateFolderMove(String folderPath, String newFolderPath) throws IOException {
+    String source = canonicalFolderPath(folderPath);
+    String destination = canonicalFolderPath(newFolderPath);
+    Map<String, String> occupiedPaths = new HashMap<>();
+    for (Note note : notes.values()) {
+      occupiedPaths.put(note.getPath(), note.getId());
+    }
+    for (Note note : notes.values()) {
+      if (!isInFolder(note.getPath(), source)) {
+        continue;
+      }
+      String suffix = "/".equals(source)
+          ? note.getPath() : note.getPath().substring(source.length());
+      if (source.equals("/" + NoteManager.TRASH_FOLDER) && "/".equals(destination)) {
+        while (suffix.startsWith(source + "/")) {
+          suffix = suffix.substring(source.length());
+        }
+      }
+      String destinationPath = "/".equals(destination) ? suffix : destination + suffix;
+      String occupant = occupiedPaths.get(destinationPath);
+      if (occupant != null && !occupant.equals(note.getId())) {
+        throw new IOException("Destination note already exists: " + destinationPath);
+      }
+    }
+  }
+
+  private String canonicalFolderPath(String folderPath) throws IOException {
+    NotebookPathValidator.requireAbsoluteFolderPath(folderPath);
+    NotebookPathValidator.rejectTraversalSegments(folderPath);
+    String canonical = folderPath;
+    while (canonical.length() > 1 && canonical.endsWith("/")) {
+      canonical = canonical.substring(0, canonical.length() - 1);
+    }
+    return canonical;
+  }
+
+  private boolean isInFolder(String notePath, String folderPath) {
+    return "/".equals(folderPath) || notePath.startsWith(folderPath + "/");
   }
 
   @Override

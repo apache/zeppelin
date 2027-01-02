@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Notebook repository (persistence layer) abstraction.
@@ -94,6 +95,26 @@ public interface NotebookRepo extends Closeable {
    */
   void move(String folderPath, String newFolderPath,
             AuthenticationInfo subject) throws IOException;
+
+  /**
+   * Checks that a recursive repository operation stays within the logical folder's notes.
+   * Repositories that resolve filesystem aliases must check the resolved source scope.
+   */
+  default void validateFolderContents(String folderPath, Set<String> noteIds) throws IOException {
+    throw new IOException("Repository does not support recursive folder validation: "
+        + getClass().getName());
+  }
+
+  /**
+   * Validate a folder move without changing storage.
+   *
+   * Storage implementations that can resolve aliases not visible in the logical note tree
+   * should reject an occupied destination here.
+   */
+  default void validateFolderMove(String folderPath, String newFolderPath) throws IOException {
+    throw new IOException("Repository does not support recursive folder move validation: "
+        + getClass().getName());
+  }
 
   /**
    * Remove note with given id and notePath

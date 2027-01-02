@@ -37,6 +37,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
@@ -203,6 +204,20 @@ public class NotebookRepoSync implements NotebookRepoWithVersionControl {
                    AuthenticationInfo subject) throws IOException {
     for (NotebookRepo repo : repos) {
       repo.move(folderPath, newFolderPath, subject);
+    }
+  }
+
+  @Override
+  public void validateFolderContents(String folderPath, Set<String> noteIds) throws IOException {
+    for (NotebookRepo repo : repos) {
+      repo.validateFolderContents(folderPath, noteIds);
+    }
+  }
+
+  @Override
+  public void validateFolderMove(String folderPath, String newFolderPath) throws IOException {
+    for (NotebookRepo repo : repos) {
+      repo.validateFolderMove(folderPath, newFolderPath);
     }
   }
 
