@@ -308,9 +308,13 @@ public class NoteManager {
       Folder newFolder = getOrCreateFolder(tree, newFolderPath);
       newFolder.getParent().addFolder(newFolder.getName(), folder);
 
-      // update notesInfo
+      // update notesInfo and the path of cached notes, as moveNote does for a single note
       for (NoteInfo noteInfo : folder.getNoteInfoRecursively()) {
         tree.notesInfo.put(noteInfo.getId(), noteInfo.getPath());
+        Note cachedNote = noteCache.getNote(noteInfo.getId());
+        if (cachedNote != null) {
+          cachedNote.setPath(noteInfo.getPath());
+        }
       }
     }
   }
