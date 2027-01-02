@@ -243,7 +243,9 @@ public class SparkInterpreterLauncher extends StandardInterpreterLauncher {
     Properties sparkDefaultProperties = new Properties();
     File sparkDefaultFile = new File(sparkConfDir, "spark-defaults.conf");
     if (sparkDefaultFile.exists()) {
-      sparkDefaultProperties.load(new FileInputStream(sparkDefaultFile));
+      try (FileInputStream fis = new FileInputStream(sparkDefaultFile)) {
+        sparkDefaultProperties.load(fis);
+      }
       String driverExtraClassPath = sparkDefaultProperties.getProperty("spark.driver.extraClassPath");
       if (!StringUtils.isBlank(driverExtraClassPath)) {
         env.put("ZEPPELIN_INTP_CLASSPATH", driverExtraClassPath);
