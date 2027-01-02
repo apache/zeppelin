@@ -23,14 +23,26 @@ import org.apache.zeppelin.interpreter.InterpreterContext;
 import org.apache.zeppelin.interpreter.InterpreterException;
 import org.apache.zeppelin.interpreter.InterpreterResult;
 import org.apache.zeppelin.interpreter.LazyOpenInterpreter;
+import org.apache.zeppelin.interpreter.thrift.InterpreterRPCException;
 import org.apache.zeppelin.interpreter.thrift.RemoteInterpreterContext;
 import org.apache.zeppelin.interpreter.thrift.RemoteInterpreterResult;
+import org.apache.zeppelin.resource.ResourceId;
+import org.apache.zeppelin.resource.ResourceResponseDeserializer;
+import org.apache.zeppelin.resource.ResourceResponseErrors;
+import org.apache.zeppelin.tabledata.ColumnDef;
+import org.apache.zeppelin.tabledata.Row;
+import org.apache.zeppelin.tabledata.TableData;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.io.ObjectOutputStream;
+import java.io.Serializable;
+import java.nio.ByteBuffer;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
@@ -39,6 +51,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -64,6 +78,93 @@ class RemoteInterpreterServerTest {
 
     server.intpEventClient.onInterpreterOutputAppend("note", "paragraph", 0, "owner", "output");
     stopRemoteInterpreterServer(server, 10 * 10000);
+  }
+
+  @Test
+  void resourceResponsesSeparateNullFromGenericFailures() throws Exception {
+    RemoteInterpreterServer server = new RemoteInterpreterServer(
+        "localhost", RemoteInterpreterUtils.findRandomAvailablePortOnAllLocalInterfaces(),
+        ":", "groupId", true);
+    server.init(new HashMap<>());
+
+    InterpreterRPCException beforeCreateGet = assertThrows(InterpreterRPCException.class,
+        () -> server.resourceGet("note", "paragraph", "missing"));
+    assertEquals(ResourceResponseErrors.UNAVAILABLE_MESSAGE, beforeCreateGet.getErrorMessage());
+    InterpreterRPCException beforeCreateRemove = assertThrows(InterpreterRPCException.class,
+        () -> server.resourceRemove("note", "paragraph", "missing"));
+    assertEquals(ResourceResponseErrors.UNAVAILABLE_MESSAGE, beforeCreateRemove.getErrorMessage());
+    InterpreterRPCException beforeCreateInvoke = assertThrows(InterpreterRPCException.class,
+        () -> server.resourceInvokeMethod("note", "paragraph", "missing", "not-json"));
+    assertEquals(ResourceResponseErrors.UNAVAILABLE_MESSAGE, beforeCreateInvoke.getErrorMessage());
+
+    server.intpEventClient = mock(RemoteInterpreterEventClient.class);
+    Map<String, String> intpProperties = new HashMap<>();
+    intpProperties.put("zeppelin.interpreter.localRepo", "/tmp");
+    server.createInterpreter(
+        "groupId", "resourceSession", Test2Interpreter.class.getName(),
+        intpProperties, "resourceUser");
+
+    ByteBuffer missing = server.resourceGet("note", "paragraph", "missing");
+    assertTrue(missing.hasRemaining());
+    assertNull(ResourceResponseDeserializer.deserializeResourceResponse(missing));
+
+    server.getResourcePool().put("note", "paragraph", "nonserializable", new Object());
+    InterpreterRPCException unsupported = assertThrows(InterpreterRPCException.class,
+        () -> server.resourceGet("note", "paragraph", "nonserializable"));
+    assertEquals(ResourceResponseErrors.UNAVAILABLE_MESSAGE, unsupported.getErrorMessage());
+
+    server.getResourcePool().put(
+        "note", "paragraph", "serializationFailure", new SerializationFailure());
+    SerializationFailure.writeObjectCalled = false;
+    InterpreterRPCException serializationFailure = assertThrows(InterpreterRPCException.class,
+        () -> server.resourceGet("note", "paragraph", "serializationFailure"));
+    assertEquals(
+        ResourceResponseErrors.UNAVAILABLE_MESSAGE, serializationFailure.getErrorMessage());
+    assertFalse(SerializationFailure.writeObjectCalled);
+
+    server.getResourcePool().put(
+        "note", "paragraph", "runtimeSerializationFailure", new RuntimeSerializationFailure());
+    RuntimeSerializationFailure.writeObjectCalled = false;
+    InterpreterRPCException runtimeSerializationFailure = assertThrows(
+        InterpreterRPCException.class,
+        () -> server.resourceGet("note", "paragraph", "runtimeSerializationFailure"));
+    assertEquals(
+        ResourceResponseErrors.UNAVAILABLE_MESSAGE, runtimeSerializationFailure.getErrorMessage());
+    assertFalse(RuntimeSerializationFailure.writeObjectCalled);
+
+    Object deepSupportedValue = "leaf";
+    for (int depth = 0; depth < 64; depth++) {
+      deepSupportedValue = new Object[] {deepSupportedValue};
+    }
+    server.getResourcePool().put(
+        "note", "paragraph", "deepSupportedValue", deepSupportedValue);
+    InterpreterRPCException depthFailure = assertThrows(
+        InterpreterRPCException.class,
+        () -> server.resourceGet("note", "paragraph", "deepSupportedValue"));
+    assertEquals(ResourceResponseErrors.UNAVAILABLE_MESSAGE, depthFailure.getErrorMessage());
+
+    TrackingTableData.columnsCalled = false;
+    server.getResourcePool().put(
+        "note", "paragraph", "authorizedTable", new TrackingTableData());
+    InvokeResourceMethodEventMessage mismatchedTarget = new InvokeResourceMethodEventMessage(
+        ResourceId.fromJson("{\"resourcePoolId\":\"groupId\",\"name\":\"otherTable\","
+            + "\"noteId\":\"note\",\"paragraphId\":\"paragraph\"}"),
+        "columns", null, null, null);
+    InterpreterRPCException targetFailure = assertThrows(InterpreterRPCException.class,
+        () -> server.resourceInvokeMethod(
+            "note", "paragraph", "authorizedTable", mismatchedTarget.toJson()));
+    assertEquals(ResourceResponseErrors.UNAVAILABLE_MESSAGE, targetFailure.getErrorMessage());
+    assertFalse(TrackingTableData.columnsCalled);
+
+    server.getResourcePool().put("note", "paragraph", "reflectionFailure", new MethodFailure());
+    InvokeResourceMethodEventMessage invocation = new InvokeResourceMethodEventMessage(
+        ResourceId.fromJson("{\"resourcePoolId\":\"groupId\",\"name\":\"reflectionFailure\","
+            + "\"noteId\":\"note\",\"paragraphId\":\"paragraph\"}"),
+        "fail", new Class[0], new Object[0], null);
+    InterpreterRPCException reflectionFailure = assertThrows(InterpreterRPCException.class,
+        () -> server.resourceInvokeMethod(
+            "note", "paragraph", "reflectionFailure", invocation.toJson()));
+    assertEquals(ResourceResponseErrors.UNAVAILABLE_MESSAGE, reflectionFailure.getErrorMessage());
   }
 
   private void startRemoteInterpreterServer(RemoteInterpreterServer server, int timeout)
@@ -289,6 +390,51 @@ class RemoteInterpreterServerTest {
       closed.set(true);
     }
 
+  }
+
+  private static final class SerializationFailure implements Serializable {
+    private static final long serialVersionUID = 1L;
+
+    private static boolean writeObjectCalled;
+
+    private void writeObject(ObjectOutputStream output) throws IOException {
+      writeObjectCalled = true;
+      throw new IOException("local serialization detail");
+    }
+  }
+
+  private static final class MethodFailure implements Serializable {
+    private static final long serialVersionUID = 1L;
+
+    public Object fail() {
+      throw new IllegalStateException("local reflection detail");
+    }
+  }
+
+  private static final class RuntimeSerializationFailure implements Serializable {
+    private static final long serialVersionUID = 1L;
+
+    private static boolean writeObjectCalled;
+
+    private void writeObject(ObjectOutputStream output) {
+      writeObjectCalled = true;
+      throw new IllegalStateException("attacker-controlled runtime serialization detail");
+    }
+  }
+
+  private static final class TrackingTableData implements TableData {
+    private static boolean columnsCalled;
+
+    @Override
+    public ColumnDef[] columns() {
+      columnsCalled = true;
+      return new ColumnDef[] {new ColumnDef("value", ColumnDef.TYPE.STRING)};
+    }
+
+    @Override
+    public Iterator<Row> rows() {
+      return List.<Row>of().iterator();
+    }
   }
 
   public static class Test2Interpreter extends Interpreter {

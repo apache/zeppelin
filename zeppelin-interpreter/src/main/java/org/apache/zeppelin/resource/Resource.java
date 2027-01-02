@@ -35,7 +35,10 @@ import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 
 /**
- * Information and reference to the resource
+ * Information and reference to a local object or a remote resource handle.
+ * See {@link ResourcePool} for the process-boundary value contract.
+ * Remote {@code get} and {@code invokeMethod} operations throw
+ * {@link RemoteResourceResponseException} when their response is outside that contract.
  */
 public class Resource implements JsonSerializable, Serializable {
   private static final Logger LOGGER = LoggerFactory.getLogger(Resource.class);
@@ -84,7 +87,10 @@ public class Resource implements JsonSerializable, Serializable {
   }
 
   /**
-   * @return null when this is remote resource and not serializable.
+   * @return the original object for a local resource, a supported data-only value for a remote
+   *         resource, or null when the remote value is actually null
+   * @throws RemoteResourceResponseException when a remote value is not serializable, not a
+   *         supported remote response, or exceeds its limits
    */
   public Object get() {
     if (isLocal() || isSerializable()) {
@@ -94,10 +100,18 @@ public class Resource implements JsonSerializable, Serializable {
     }
   }
 
+  /**
+   * @return the local object cast to {@code clazz}; a remote handle has no local object and returns
+   *         null, so use {@link #get()} for a cross-process value
+   */
   public <T> T get(Class<T> clazz) {
     return Primitives.wrap(clazz).cast(r);
   }
 
+  /**
+   * @return whether the stored object implements {@link Serializable}; this does not mean that the
+   *         object is one of the data-only remote response types documented by {@link ResourcePool}
+   */
   public boolean isSerializable() {
     return serializable;
   }

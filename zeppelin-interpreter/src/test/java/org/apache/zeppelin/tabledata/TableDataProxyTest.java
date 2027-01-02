@@ -19,13 +19,20 @@ package org.apache.zeppelin.tabledata;
 import org.apache.zeppelin.interpreter.InterpreterResult;
 import org.apache.zeppelin.interpreter.InterpreterResultMessage;
 import org.apache.zeppelin.resource.LocalResourcePool;
+import org.apache.zeppelin.resource.RemoteResourceResponseException;
+import org.apache.zeppelin.resource.Resource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.util.Iterator;
+import java.util.NoSuchElementException;
 
 class TableDataProxyTest {
   private LocalResourcePool pool;
@@ -62,5 +69,25 @@ class TableDataProxyTest {
     assertEquals("200", row.get()[1]);
 
     assertFalse(it.hasNext());
+    assertThrows(NoSuchElementException.class, it::next);
+  }
+
+  @Test
+  void proxyIteratorRejectsANullHasNextResult() {
+    Resource rows = mock(Resource.class);
+    when(rows.invokeMethod("hasNext")).thenReturn(null);
+
+    ProxyRowIterator iterator = new ProxyRowIterator(rows);
+    assertThrows(RemoteResourceResponseException.class, iterator::hasNext);
+  }
+
+  @Test
+  void proxyIteratorPreservesANullRow() {
+    Resource rows = mock(Resource.class);
+    when(rows.invokeMethod("hasNext")).thenReturn(true);
+    when(rows.invokeMethod("next")).thenReturn(null);
+
+    ProxyRowIterator iterator = new ProxyRowIterator(rows);
+    assertNull(iterator.next());
   }
 }

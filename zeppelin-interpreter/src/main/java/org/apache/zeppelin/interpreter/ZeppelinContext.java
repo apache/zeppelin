@@ -1017,7 +1017,8 @@ public abstract class ZeppelinContext {
 
 
   /**
-   * Add object into resource pool
+   * Add an object to the resource pool. Any non-null object can be used in the local interpreter;
+   * cross-process reads support only the data-only types documented by {@link ResourcePool}.
    *
    * @param name
    * @param value
@@ -1033,7 +1034,9 @@ public abstract class ZeppelinContext {
    * Search local process first and then the other processes
    *
    * @param name
-   * @return null if resource not found
+   * @return the local object, a supported cross-process value, or null if the resource is absent
+   * @throws org.apache.zeppelin.resource.RemoteResourceResponseException when a cross-process
+   *         response type or size is unsupported
    */
   @ZeppelinApi
   public Object get(String name) {
@@ -1052,7 +1055,8 @@ public abstract class ZeppelinContext {
    *
    * @param name
    * @param clazz  The class of the returned value
-   * @return null if resource not found
+   * @return the local object cast to {@code clazz}, or null if the resource is absent or remote;
+   *         use {@link #get(String)} for a cross-process value
    */
   @ZeppelinApi
   public <T> T get(String name, Class<T> clazz) {
