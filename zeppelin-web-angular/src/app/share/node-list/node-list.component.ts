@@ -22,6 +22,8 @@ import {
   inject
 } from '@angular/core';
 import { NodeItem, TRASH_FOLDER_ID_TOKEN } from '@zeppelin/interfaces';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { debounce, distinctUntilChanged, of, Subject, timer } from 'rxjs';
 
 import { NzTreeNode, NzTreeNodeOptions } from 'ng-zorro-antd/tree';
 
@@ -40,6 +42,7 @@ import { NoteActionService } from './note-action.service';
 })
 export class NodeListComponent extends MessageListenersManager implements OnInit, OnDestroy {
   @Input() headerMode = false;
+  readonly searchInput$ = new Subject<string>();
   searchValue = '';
   nodes: NzTreeNodeOptions[] = [];
   activatedId?: string;
@@ -179,6 +182,17 @@ export class NodeListComponent extends MessageListenersManager implements OnInit
     private cdr: ChangeDetectorRef
   ) {
     super(messageService);
+    this.searchInput$
+      .pipe(
+        // Clearing the field should restore the tree immediately and cancel any pending search.
+        debounce(value => (value === '' ? of(0) : timer(150))),
+        distinctUntilChanged(),
+        takeUntilDestroyed()
+      )
+      .subscribe(value => {
+        this.searchValue = value;
+        this.cdr.markForCheck();
+      });
   }
 
   override ngOnDestroy() {
