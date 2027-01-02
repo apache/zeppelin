@@ -18,8 +18,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.apache.commons.lang3.StringUtils;
@@ -34,6 +36,7 @@ import java.sql.DatabaseMetaData;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -251,21 +254,39 @@ class SqlCompleterTest {
     when(connection.getMetaData()).thenReturn(metadata);
     when(connection.getCatalog()).thenReturn("default_catalog");
     when(metadata.getDriverName()).thenReturn("Catalog-only test driver");
-    when(metadata.supportsCatalogsInDataManipulation()).thenReturn(true);
-    when(metadata.getTables(eq("shop"), nullable(String.class), eq("%"), any(String[].class)))
+    when(metadata.getSearchStringEscape()).thenReturn("\\");
+    when(metadata.getTables(eq("shop"), isNull(), eq("%"), any(String[].class)))
         .thenReturn(tables);
     when(tables.next()).thenReturn(true, false);
-    when(tables.getString("TABLE_NAME")).thenReturn("orders");
-    when(metadata.getColumns(eq("shop"), nullable(String.class), eq("orders"), eq("%")))
+    when(tables.getString("TABLE_NAME")).thenReturn("customer_orders");
+    when(metadata.getColumns(eq("shop"), isNull(), eq("customer\\_orders"), eq("%")))
         .thenReturn(columns);
     when(columns.next()).thenReturn(true, false);
     when(columns.getString("COLUMN_NAME")).thenReturn("order_id");
 
     SqlCompleter completer = new SqlCompleter(0);
-    assertEquals(List.of(completion("orders", CompletionType.table)),
+    assertEquals(List.of(completion("customer_orders", CompletionType.table)),
         completeFromConnection(completer, connection, "select * from shop."));
     assertEquals(List.of(completion("order_id", CompletionType.column)),
-        completeFromConnection(completer, connection, "select shop.orders."));
+        completeFromConnection(completer, connection, "select shop.customer_orders."));
+  }
+
+  @Test
+  void testCompleteTablesWithoutSearchStringEscapeInCatalogOnlyDatabase() throws SQLException {
+    Connection connection = mock(Connection.class);
+    DatabaseMetaData metadata = mock(DatabaseMetaData.class);
+    ResultSet tables = mock(ResultSet.class);
+    when(connection.getMetaData()).thenReturn(metadata);
+    when(metadata.getDriverName()).thenReturn("Catalog-only test driver");
+    when(metadata.getSearchStringEscape()).thenThrow(new SQLFeatureNotSupportedException());
+    when(metadata.getTables(eq("shop"), isNull(), eq("%"), any(String[].class)))
+        .thenReturn(tables);
+    when(tables.next()).thenReturn(true, false);
+    when(tables.getString("TABLE_NAME")).thenReturn("orders");
+
+    assertEquals(List.of(completion("orders", CompletionType.table)),
+        completeFromConnection(new SqlCompleter(0), connection, "select * from shop."));
+    verify(metadata, never()).getSearchStringEscape();
   }
 
   private static List<InterpreterCompletion> completeFromConnection(SqlCompleter completer,

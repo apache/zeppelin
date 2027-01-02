@@ -330,7 +330,8 @@ public class SqlCompleter {
         if (loadTables || loadColumns) {
           boolean usesSchemas = databaseMetaData.supportsSchemasInDataManipulation();
           String catalog = usesSchemas ? c.getCatalog() : qualifier;
-          String escape = databaseMetaData.getSearchStringEscape();
+          String escape = usesSchemas || loadColumns
+              ? databaseMetaData.getSearchStringEscape() : null;
           String schemaPattern = usesSchemas ? literalMetadataPattern(qualifier, escape) : null;
           if (loadTables) {
             fillTableNames(catalog, schemaPattern, databaseMetaData, tables);
