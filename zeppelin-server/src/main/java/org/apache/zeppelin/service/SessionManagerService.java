@@ -18,27 +18,27 @@
 
 package org.apache.zeppelin.service;
 
+import org.apache.commons.lang3.StringUtils;
+import org.apache.zeppelin.common.SessionInfo;
 import org.apache.zeppelin.conf.ZeppelinConfiguration;
-import org.apache.zeppelin.interpreter.InterpreterGroup;
 import org.apache.zeppelin.interpreter.InterpreterSettingManager;
 import org.apache.zeppelin.interpreter.ManagedInterpreterGroup;
 import org.apache.zeppelin.interpreter.remote.RemoteInterpreterProcess;
-import org.apache.zeppelin.notebook.Note;
 import org.apache.zeppelin.notebook.Notebook;
-import org.apache.zeppelin.common.SessionInfo;
+import org.apache.zeppelin.rest.exception.ForbiddenException;
 import org.apache.zeppelin.scheduler.ExecutorFactory;
 import org.apache.zeppelin.user.AuthenticationInfo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  *
@@ -49,7 +49,7 @@ public class SessionManagerService {
   private static final Logger LOGGER = LoggerFactory.getLogger(SessionManagerService.class);
   private static final int RETRY = 3;
 
-  private final Map<String, SessionInfo> sessions = new ConcurrentHashMap<>();
+  private final Map<String, Session> sessions = new ConcurrentHashMap<>();
   private final InterpreterSettingManager interpreterSettingManager;
   private final Notebook notebook;
   private final ScheduledExecutorService sessionCheckerExecutor;
@@ -57,44 +57,66 @@ public class SessionManagerService {
 
   public SessionManagerService(Notebook notebook,
       InterpreterSettingManager interpreterSettingManager, ZeppelinConfiguration zConf) {
+    this(notebook, interpreterSettingManager, zConf,
+        ExecutorFactory.singleton().createOrGetScheduled("Session-Checker-Executor", 1));
+  }
+
+  SessionManagerService(Notebook notebook,
+      InterpreterSettingManager interpreterSettingManager, ZeppelinConfiguration zConf,
+      ScheduledExecutorService sessionCheckerExecutor) {
     this.notebook = notebook;
     this.interpreterSettingManager = interpreterSettingManager;
     this.zConf = zConf;
-    this.sessionCheckerExecutor = ExecutorFactory.singleton().createOrGetScheduled("Session-Checker-Executor", 1);
+    this.sessionCheckerExecutor = sessionCheckerExecutor;
     int sessionCheckerInterval =
         zConf.getInt(ZeppelinConfiguration.ConfVars.ZEPPELIN_SESSION_CHECK_INTERVAL);
-    this.sessionCheckerExecutor.scheduleAtFixedRate(() -> {
-      LOGGER.info("Start session check task");
-      Iterator<Map.Entry<String, SessionInfo>> iter = sessions.entrySet().iterator();
-      while(iter.hasNext()) {
-        Map.Entry<String, SessionInfo> entry = iter.next();
-        SessionInfo sessionInfo = null;
-        try {
-          sessionInfo = getSessionInfo(entry.getKey());
-          if (sessionInfo != null && sessionInfo.getState().equalsIgnoreCase("Stopped")) {
-            LOGGER.info("Session {} has been stopped, remove it and its associated note", entry.getKey());
-            try {
-              notebook.removeNote(sessionInfo.getNoteId(), AuthenticationInfo.ANONYMOUS);
-            } catch (IOException e) {
-              LOGGER.warn("Fail to remove session note: " + sessionInfo.getNoteId(), e);
-            }
-            iter.remove();
-          }
-        } catch (Exception e) {
-          LOGGER.warn("Fail to check session for session: " + entry.getKey(), e);
+    this.sessionCheckerExecutor.scheduleAtFixedRate(
+        this::checkSessions, sessionCheckerInterval, sessionCheckerInterval,
+        TimeUnit.MILLISECONDS);
+  }
+
+  void checkSessions() {
+    LOGGER.info("Start session check task");
+    for (Map.Entry<String, Session> entry : sessions.entrySet()) {
+      try {
+        if (entry.getValue().cleanupPending.get()) {
+          cleanupSession(entry.getKey(), entry.getValue());
+          continue;
         }
+        SessionInfo sessionInfo = getSessionInfo(entry.getKey());
+        if (sessionInfo != null
+            && SessionState.STOPPED.name().equalsIgnoreCase(sessionInfo.getState())) {
+          LOGGER.info("Session {} has been stopped, remove it and its associated note",
+              entry.getKey());
+          cleanupSession(entry.getKey(), entry.getValue());
+        }
+      } catch (Exception e) {
+        LOGGER.warn("Fail to check session for session: " + entry.getKey(), e);
       }
-    }, sessionCheckerInterval, sessionCheckerInterval, TimeUnit.MILLISECONDS);
+    }
   }
 
   /**
-   * Create a new session, including allocate new session Id and create dedicated note for this session.
+   * Create a new anonymous session.
    *
    * @param interpreter
    * @return
    * @throws Exception
    */
   public synchronized SessionInfo createSession(String interpreter) throws Exception {
+    return createSession(interpreter, AuthenticationInfo.ANONYMOUS);
+  }
+
+  /**
+   * Create a new session and its dedicated note as the authenticated subject.
+   *
+   * @param interpreter interpreter name
+   * @param subject authenticated creator
+   * @return session information
+   * @throws Exception when the session or note cannot be created
+   */
+  public synchronized SessionInfo createSession(String interpreter, AuthenticationInfo subject)
+      throws Exception {
     String sessionId = null;
     int i = 0;
     while (i < RETRY) {
@@ -107,17 +129,34 @@ public class SessionManagerService {
          }
        } else {
          break;
-       }
+      }
     }
 
     if (sessionId == null) {
       throw new Exception("Unable to generate session id");
     }
 
-    String sessionNoteId = notebook.createNote(buildNotePath(interpreter, sessionId), AuthenticationInfo.ANONYMOUS);
+    String creator = snapshotCreator(subject);
+    String sessionNoteId = notebook.createNote(
+        buildNotePath(interpreter, sessionId), creatorSubject(creator));
     SessionInfo sessionInfo = new SessionInfo(sessionId, sessionNoteId, interpreter);
-    sessions.put(sessionId, sessionInfo);
+    sessions.put(sessionId, new Session(sessionInfo, sessionNoteId, creator));
     return sessionInfo;
+  }
+
+  private String snapshotCreator(AuthenticationInfo subject) {
+    if (AuthenticationInfo.isAnonymous(subject)) {
+      return AuthenticationInfo.ANONYMOUS.getUser();
+    }
+    String creator = subject.getUser();
+    if (zConf.isUsernameForceLowerCase()) {
+      creator = creator.toLowerCase(Locale.getDefault());
+    }
+    return creator;
+  }
+
+  private AuthenticationInfo creatorSubject(String creator) {
+    return new AuthenticationInfo(creator);
   }
 
   private String buildNotePath(String interpreter, String sessionId) {
@@ -132,20 +171,59 @@ public class SessionManagerService {
    * @param sessionId
    */
   public void stopSession(String sessionId) throws Exception {
-    SessionInfo sessionInfo = this.sessions.remove(sessionId);
-    if (sessionInfo == null) {
+    stopSession(sessionId, AuthenticationInfo.ANONYMOUS);
+  }
+
+  /**
+   * Remove and stop a session after authorizing the request caller.
+   *
+   * @param sessionId session to stop
+   * @param caller authenticated request caller
+   */
+  public void stopSession(String sessionId, AuthenticationInfo caller) throws Exception {
+    Session session = this.sessions.get(sessionId);
+    if (session == null) {
       throw new Exception("No such session: " + sessionId);
     }
-    // stop the associated interpreter process
-    ManagedInterpreterGroup interpreterGroup = this.interpreterSettingManager.getInterpreterGroupById(sessionId);
-    if (interpreterGroup == null) {
-      LOGGER.info("No interpreterGroup for session: {}", sessionId);
-      return;
+    if (!canStopSession(session, caller)) {
+      throw new ForbiddenException("Insufficient privileges to stop session: " + sessionId);
     }
-    interpreterGroup.getInterpreterSetting().closeInterpreters(sessionId);
+    session.cleanupPending.set(true);
+    if (!cleanupSession(sessionId, session) && sessions.get(sessionId) == session) {
+      throw new Exception("Session is already stopping: " + sessionId);
+    }
+  }
 
-    // remove associated session note
-    notebook.removeNote(sessionInfo.getNoteId(), AuthenticationInfo.ANONYMOUS);
+  private boolean canStopSession(Session session, AuthenticationInfo caller) {
+    if (session.creator.equals(snapshotCreator(caller))) {
+      return true;
+    }
+    String ownerRole = zConf.getString(ZeppelinConfiguration.ConfVars.ZEPPELIN_OWNER_ROLE);
+    return StringUtils.isNotBlank(ownerRole)
+        && caller != null
+        && caller.getUsersAndRoles().contains(ownerRole);
+  }
+
+  private boolean cleanupSession(String sessionId, Session session) throws Exception {
+    session.cleanupPending.set(true);
+    if (!session.cleanupInProgress.compareAndSet(false, true)) {
+      return false;
+    }
+    try {
+      ManagedInterpreterGroup interpreterGroup =
+          this.interpreterSettingManager.getInterpreterGroupById(sessionId);
+      if (interpreterGroup == null) {
+        LOGGER.info("No interpreterGroup for session: {}", sessionId);
+      } else {
+        interpreterGroup.getInterpreterSetting().closeInterpreters(sessionId);
+      }
+
+      notebook.removeNote(session.noteId, creatorSubject(session.creator));
+      sessions.remove(sessionId, session);
+      return true;
+    } finally {
+      session.cleanupInProgress.set(false);
+    }
   }
 
   /**
@@ -157,11 +235,12 @@ public class SessionManagerService {
    * @throws Exception
    */
   public SessionInfo getSessionInfo(String sessionId) throws Exception {
-    SessionInfo sessionInfo = sessions.get(sessionId);
-    if (sessionInfo == null) {
+    Session session = sessions.get(sessionId);
+    if (session == null) {
       LOGGER.warn("No such session: {}", sessionId);
       return null;
     }
+    SessionInfo sessionInfo = session.info;
     ManagedInterpreterGroup interpreterGroup = this.interpreterSettingManager.getInterpreterGroupById(sessionId);
     if (interpreterGroup != null) {
       RemoteInterpreterProcess remoteInterpreterProcess =
@@ -241,5 +320,19 @@ public class SessionManagerService {
     READY,
     RUNNING,
     STOPPED
+  }
+
+  private static final class Session {
+    private final SessionInfo info;
+    private final String noteId;
+    private final String creator;
+    private final AtomicBoolean cleanupPending = new AtomicBoolean();
+    private final AtomicBoolean cleanupInProgress = new AtomicBoolean();
+
+    private Session(SessionInfo info, String noteId, String creator) {
+      this.info = info;
+      this.noteId = noteId;
+      this.creator = creator;
+    }
   }
 }
