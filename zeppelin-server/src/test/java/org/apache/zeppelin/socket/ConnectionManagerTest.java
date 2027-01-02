@@ -21,9 +21,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -33,6 +36,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -69,6 +73,40 @@ class ConnectionManagerTest {
     assertEquals(1, manager.userSocketMap.size());
     manager.removeUserConnection("TestUser", socket);
     assertEquals(0, manager.userSocketMap.size());
+  }
+
+  @Test
+  void noteBroadcastSkipsSocketsWithoutCurrentReadPermission() throws Exception {
+    AuthorizationService authService = mock(AuthorizationService.class);
+    when(authService.getRoles(anyString())).thenReturn(new HashSet<>());
+    when(authService.runIfReader(eq("note"), any(), any())).thenAnswer(call -> {
+      Set<String> userAndRoles = call.getArgument(1);
+      if (!userAndRoles.contains("reader")) {
+        return false;
+      }
+      AuthorizationService.AuthorizedOperation operation = call.getArgument(2);
+      operation.run();
+      return true;
+    });
+    ConnectionManager manager = new ConnectionManager(authService, ZeppelinConfiguration.load());
+    NotebookSocket reader = mock(NotebookSocket.class);
+    NotebookSocket revoked = mock(NotebookSocket.class);
+    NotebookSocket sender = mock(NotebookSocket.class);
+    when(reader.getUser()).thenReturn("reader");
+    when(revoked.getUser()).thenReturn("revoked");
+    manager.addNoteConnection("note", reader);
+    manager.addNoteConnection("note", revoked);
+    clearInvocations(reader, revoked);
+
+    manager.broadcastToReadersExcept("note", new Message(Message.OP.ANGULAR_OBJECT_UPDATE), sender);
+
+    verify(reader).send(anyString());
+    verify(revoked, never()).send(anyString());
+
+    clearInvocations(reader, revoked);
+    manager.broadcastToReadersExcept("note", new Message(Message.OP.NOTE), null);
+    verify(reader).send(anyString());
+    verify(revoked, never()).send(anyString());
   }
 
   @Test

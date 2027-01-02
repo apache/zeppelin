@@ -78,8 +78,8 @@ class NoteManagerMutationSerializationTest {
   }
 
   /**
-   * Given a moveNote parked inside notebookRepo.move (monitor held), when another thread calls
-   * removeFolder, then it must wait for the monitor and only finish after the move resumes.
+   * Given a moveNote parked inside notebookRepo.move (lifecycle mutation held), when another
+   * thread calls removeFolder, then it must wait and only finish after the move resumes.
    */
   @Test
   void testRemoveFolderWaitsForInFlightMoveNote() throws Exception {
@@ -96,8 +96,8 @@ class NoteManagerMutationSerializationTest {
   }
 
   /**
-   * Given a moveNote parked inside notebookRepo.move (monitor held), when another thread calls
-   * addNote, then it must wait for the monitor and only finish after the move resumes.
+   * Given a moveNote parked inside notebookRepo.move (lifecycle mutation held), when another
+   * thread calls addNote, then it must wait and only finish after the move resumes.
    */
   @Test
   void testAddNoteWaitsForInFlightMoveNote() throws Exception {
@@ -145,7 +145,7 @@ class NoteManagerMutationSerializationTest {
     other.start();
 
     try {
-      awaitBlockedOnMonitor(other);
+      awaitBlockedOnMutationBoundary(other);
     } finally {
       notebookRepo.release();
     }
@@ -156,20 +156,20 @@ class NoteManagerMutationSerializationTest {
     return errors;
   }
 
-  private static void awaitBlockedOnMonitor(Thread thread) throws InterruptedException {
+  private static void awaitBlockedOnMutationBoundary(Thread thread) throws InterruptedException {
     long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(BLOCKED_TIMEOUT_MILLIS);
     while (System.nanoTime() < deadline) {
       Thread.State state = thread.getState();
-      if (state == Thread.State.BLOCKED) {
+      if (state == Thread.State.BLOCKED || state == Thread.State.WAITING) {
         return;
       }
       if (state == Thread.State.TERMINATED) {
-        fail("The mutation completed while moveNote held the NoteManager monitor; "
+        fail("The mutation completed while moveNote held the lifecycle mutation boundary; "
             + "it is not serialized with moveNote");
       }
       Thread.sleep(10);
     }
-    fail("The mutation neither blocked on the NoteManager monitor nor finished");
+    fail("The mutation neither waited on the lifecycle mutation boundary nor finished");
   }
 
   private Note newNote(String notePath) {

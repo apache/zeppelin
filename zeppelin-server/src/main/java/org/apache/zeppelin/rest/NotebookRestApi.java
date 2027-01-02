@@ -118,11 +118,11 @@ public class NotebookRestApi extends AbstractRestApi {
     checkIfUserIsAnon(getBlockNotAuthenticatedUserErrorMsg());
     checkIfUserCanRead(noteId,
             "Insufficient privileges you cannot get the list of permissions for this note");
-    HashMap<String, Set<String>> permissionsMap = new HashMap<>();
-    permissionsMap.put("owners", authorizationService.getOwners(noteId));
-    permissionsMap.put("readers", authorizationService.getReaders(noteId));
-    permissionsMap.put("writers", authorizationService.getWriters(noteId));
-    permissionsMap.put("runners", authorizationService.getRunners(noteId));
+    Map<String, Set<String>> permissionsMap = authorizationService.getPermissionsIfReader(
+        noteId, getServiceContext().getUserAndRoles());
+    if (permissionsMap == null) {
+      throw new ForbiddenException("Insufficient privileges");
+    }
     return new JsonResponse<>(Status.OK, "", permissionsMap).build();
   }
 
@@ -301,10 +301,7 @@ public class NotebookRestApi extends AbstractRestApi {
           }
         }
 
-        authorizationService.setReaders(noteId, readers);
-        authorizationService.setRunners(noteId, runners);
-        authorizationService.setWriters(noteId, writers);
-        authorizationService.setOwners(noteId, owners);
+        authorizationService.setPermissions(noteId, owners, readers, runners, writers);
         LOGGER.debug("After set permissions {} {} {} {}", authorizationService.getOwners(noteId),
                 authorizationService.getReaders(noteId), authorizationService.getRunners(noteId),
                 authorizationService.getWriters(noteId));

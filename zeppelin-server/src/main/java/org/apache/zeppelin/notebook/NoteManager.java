@@ -19,6 +19,7 @@
 package org.apache.zeppelin.notebook;
 
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
@@ -27,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
@@ -58,6 +60,7 @@ import io.micrometer.core.instrument.Tags;
 @Singleton
 public class NoteManager {
   private static final Logger LOGGER = LoggerFactory.getLogger(NoteManager.class);
+  private static final int NOTE_LIFECYCLE_LOCK_STRIPES = 64;
   public static final String TRASH_FOLDER = "~Trash";
   private NotebookRepo notebookRepo;
   private NoteCache noteCache;
@@ -69,6 +72,13 @@ public class NoteManager {
    * operations never observe a tree and a mapping that belong to different generations.
    */
   private volatile NoteTree noteTree;
+  private final ReentrantReadWriteLock noteTreeLifecycleLock =
+      new ReentrantReadWriteLock(true);
+  private final ReentrantReadWriteLock[] noteLifecycleLocks = createNoteLifecycleLocks();
+  // Exact-id locks keep ordinary processing and persistence bound to one note incarnation
+  // without making unrelated note ids that share a lifecycle stripe block each other.
+  private final Map<String, ReentrantReadWriteLock> noteIncarnationLocks =
+      new ConcurrentHashMap<>();
 
   @Inject
   public NoteManager(NotebookRepo notebookRepo, ZeppelinConfiguration zConf) throws IOException {
@@ -105,6 +115,36 @@ public class NoteManager {
     return this.noteTree.notesInfo;
   }
 
+  private static ReentrantReadWriteLock[] createNoteLifecycleLocks() {
+    ReentrantReadWriteLock[] locks = new ReentrantReadWriteLock[NOTE_LIFECYCLE_LOCK_STRIPES];
+    for (int i = 0; i < locks.length; i++) {
+      locks[i] = new ReentrantReadWriteLock(true);
+    }
+    return locks;
+  }
+
+  private ReentrantReadWriteLock.WriteLock getNoteLifecycleWriteLock(String noteId) {
+    int hash = noteId == null ? 0 : noteId.hashCode();
+    return noteLifecycleLocks[Math.floorMod(hash, noteLifecycleLocks.length)].writeLock();
+  }
+
+  private ReentrantReadWriteLock.ReadLock getNoteLifecycleReadLock(String noteId) {
+    int hash = noteId == null ? 0 : noteId.hashCode();
+    return noteLifecycleLocks[Math.floorMod(hash, noteLifecycleLocks.length)].readLock();
+  }
+
+  private ReentrantReadWriteLock getNoteIncarnationLock(String noteId) {
+    return noteIncarnationLocks.computeIfAbsent(noteId, ignored -> new ReentrantReadWriteLock(true));
+  }
+
+  private void lockAllNoteLifecycles() {
+    noteTreeLifecycleLock.writeLock().lock();
+  }
+
+  private void unlockAllNoteLifecycles() {
+    noteTreeLifecycleLock.writeLock().unlock();
+  }
+
 
   /**
    * Rebuild the notebook metadata from the NotebookRepo. The new tree is built completely
@@ -114,7 +154,25 @@ public class NoteManager {
    * @throws IOException
    */
   public void reloadNotes() throws IOException {
-    this.noteTree = buildNoteTree();
+    lockAllNoteLifecycles();
+    try {
+      NoteTree previousTree = this.noteTree;
+      NoteTree reloadedTree = buildNoteTree();
+      synchronized (this) {
+        for (Map.Entry<String, String> entry : previousTree.notesInfo.entrySet()) {
+          String noteId = entry.getKey();
+          Note cachedNote = noteCache.getNote(noteId);
+          if (!reloadedTree.notesInfo.containsKey(noteId)) {
+            noteCache.removeNote(noteId);
+          } else if (cachedNote != null) {
+            cachedNote.setPath(reloadedTree.notesInfo.get(noteId));
+          }
+        }
+        this.noteTree = reloadedTree;
+      }
+    } finally {
+      unlockAllNoteLifecycles();
+    }
   }
 
   /**
@@ -184,21 +242,66 @@ public class NoteManager {
    * @throws IOException
    */
   public void saveNote(Note note, AuthenticationInfo subject) throws IOException {
-    if (note.isRemoved()) {
-      LOGGER.warn("Try to save note: {} when it is removed", note.getId());
-    } else {
+    ReentrantReadWriteLock.ReadLock incarnationLock =
+        getNoteIncarnationLock(note.getId()).readLock();
+    incarnationLock.lock();
+    ReentrantReadWriteLock.ReadLock treeLifecycleLock = noteTreeLifecycleLock.readLock();
+    treeLifecycleLock.lock();
+    try {
       synchronized (this) {
+        if (note.isRemoved()
+            || (this.noteTree.notesInfo.containsKey(note.getId())
+                && !noteCache.isCurrentIncarnation(note))) {
+          LOGGER.warn("Try to save note: {} when it is not the current incarnation", note.getId());
+        } else {
+          addOrUpdateNoteNode(this.noteTree, new NoteInfo(note), false);
+          noteCache.putNote(note);
+          this.notebookRepo.save(note, subject);
+        }
+      }
+    } finally {
+      treeLifecycleLock.unlock();
+      incarnationLock.unlock();
+    }
+  }
+
+  public void replaceNote(Note note, AuthenticationInfo subject) throws IOException {
+    ReentrantReadWriteLock.WriteLock incarnationLock =
+        getNoteIncarnationLock(note.getId()).writeLock();
+    incarnationLock.lock();
+    ReentrantReadWriteLock.ReadLock treeLifecycleLock = noteTreeLifecycleLock.readLock();
+    treeLifecycleLock.lock();
+    ReentrantReadWriteLock.WriteLock lifecycleLock = getNoteLifecycleWriteLock(note.getId());
+    lifecycleLock.lock();
+    try {
+      synchronized (this) {
+        if (!this.noteTree.notesInfo.containsKey(note.getId())) {
+          throw new IOException("No metadata found for this note: " + note.getId());
+        }
         addOrUpdateNoteNode(this.noteTree, new NoteInfo(note), false);
         noteCache.putNote(note);
         this.notebookRepo.save(note, subject);
       }
+    } finally {
+      lifecycleLock.unlock();
+      treeLifecycleLock.unlock();
+      incarnationLock.unlock();
     }
   }
 
   public void addNote(Note note, AuthenticationInfo subject) throws IOException {
-    synchronized (this) {
-      addOrUpdateNoteNode(this.noteTree, new NoteInfo(note), true);
-      noteCache.putNote(note);
+    ReentrantReadWriteLock.ReadLock treeLifecycleLock = noteTreeLifecycleLock.readLock();
+    treeLifecycleLock.lock();
+    ReentrantReadWriteLock.WriteLock lifecycleLock = getNoteLifecycleWriteLock(note.getId());
+    lifecycleLock.lock();
+    try {
+      synchronized (this) {
+        addOrUpdateNoteNode(this.noteTree, new NoteInfo(note), true);
+        noteCache.putNote(note);
+      }
+    } finally {
+      lifecycleLock.unlock();
+      treeLifecycleLock.unlock();
     }
   }
 
@@ -220,13 +323,29 @@ public class NoteManager {
    * @throws IOException
    */
   public void removeNote(String noteId, AuthenticationInfo subject) throws IOException {
-    synchronized (this) {
-      NoteTree tree = this.noteTree;
-      String notePath = tree.notesInfo.remove(noteId);
-      Folder folder = getOrCreateFolder(tree, getFolderName(notePath));
-      folder.removeNote(getNoteName(notePath));
-      noteCache.removeNote(noteId);
-      this.notebookRepo.remove(noteId, notePath, subject);
+    ReentrantReadWriteLock.WriteLock incarnationLock =
+        getNoteIncarnationLock(noteId).writeLock();
+    incarnationLock.lock();
+    ReentrantReadWriteLock.ReadLock treeLifecycleLock = noteTreeLifecycleLock.readLock();
+    treeLifecycleLock.lock();
+    ReentrantReadWriteLock.WriteLock lifecycleLock = getNoteLifecycleWriteLock(noteId);
+    lifecycleLock.lock();
+    try {
+      synchronized (this) {
+        NoteTree tree = this.noteTree;
+        String notePath = tree.notesInfo.remove(noteId);
+        Folder folder = getOrCreateFolder(tree, getFolderName(notePath));
+        folder.removeNote(getNoteName(notePath));
+        Note removedNote = noteCache.removeNote(noteId);
+        if (removedNote != null) {
+          removedNote.setRemoved(true);
+        }
+        this.notebookRepo.remove(noteId, notePath, subject);
+      }
+    } finally {
+      lifecycleLock.unlock();
+      treeLifecycleLock.unlock();
+      incarnationLock.unlock();
     }
   }
 
@@ -238,36 +357,45 @@ public class NoteManager {
     }
 
     String notePath;
-    synchronized (this) {
-      NoteTree tree = this.noteTree;
-      if (!isNotePathAvailable(tree, newNotePath)) {
-        throw new NotePathAlreadyExistsException("Note '" + newNotePath + "' existed");
-      }
+    ReentrantReadWriteLock.ReadLock treeLifecycleLock = noteTreeLifecycleLock.readLock();
+    treeLifecycleLock.lock();
+    ReentrantReadWriteLock.WriteLock lifecycleLock = getNoteLifecycleWriteLock(noteId);
+    lifecycleLock.lock();
+    try {
+      synchronized (this) {
+        NoteTree tree = this.noteTree;
+        if (!isNotePathAvailable(tree, newNotePath)) {
+          throw new NotePathAlreadyExistsException("Note '" + newNotePath + "' existed");
+        }
 
-      // move the old NoteNode from notePath to newNotePath
-      notePath = tree.notesInfo.get(noteId);
-      NoteNode noteNode = getNoteNode(tree, notePath);
-      noteNode.getParent().removeNote(getNoteName(notePath));
-      noteNode.setNotePath(newNotePath);
-      String newParent = getFolderName(newNotePath);
-      Folder newFolder = getOrCreateFolder(tree, newParent);
-      newFolder.addNoteNode(noteNode);
+        // move the old NoteNode from notePath to newNotePath
+        notePath = tree.notesInfo.get(noteId);
+        NoteNode noteNode = getNoteNode(tree, notePath);
+        noteNode.getParent().removeNote(getNoteName(notePath));
+        noteNode.setNotePath(newNotePath);
+        String newParent = getFolderName(newNotePath);
+        Folder newFolder = getOrCreateFolder(tree, newParent);
+        newFolder.addNoteNode(noteNode);
 
-      // update noteInfo mapping
-      tree.notesInfo.put(noteId, newNotePath);
+        // update noteInfo mapping
+        tree.notesInfo.put(noteId, newNotePath);
 
-      // update notebookrepo
-      this.notebookRepo.move(noteId, notePath, newNotePath, subject);
+        // update notebookrepo
+        this.notebookRepo.move(noteId, notePath, newNotePath, subject);
 
-      // Update path of the note. Access the cache directly to avoid the readLock and the
-      // disk load that processNote would add while we hold this monitor. The reverse edge
-      // via noteCache.putNote() -> LRU eviction is safe: NoteCache only ever tryLock()s.
-      if (!StringUtils.equals(notePath, newNotePath)) {
-        Note cachedNote = noteCache.getNote(noteId);
-        if (cachedNote != null) {
-          cachedNote.setPath(newNotePath);
+        // Update path of the note. Access the cache directly to avoid the readLock and the
+        // disk load that processNote would add while we hold this monitor. The reverse edge
+        // via noteCache.putNote() -> LRU eviction is safe: NoteCache only ever tryLock()s.
+        if (!StringUtils.equals(notePath, newNotePath)) {
+          Note cachedNote = noteCache.getNote(noteId);
+          if (cachedNote != null) {
+            cachedNote.setPath(newNotePath);
+          }
         }
       }
+    } finally {
+      lifecycleLock.unlock();
+      treeLifecycleLock.unlock();
     }
 
     // save note if note name is changed, because we need to update the note field in note json.
@@ -280,14 +408,26 @@ public class NoteManager {
           if (note == null) {
             return null;
           }
-          // newNotePath was fixed at method entry, so re-read the current path and save
-          // it under the same monitor to keep a concurrent move out of the gap.
-          synchronized (this) {
-            String currentPath = this.noteTree.notesInfo.get(noteId);
-            if (currentPath != null) {
-              note.setPath(currentPath);
-              saveNote(note, subject);
+          ReentrantReadWriteLock.ReadLock saveLifecycleLock =
+              getNoteLifecycleReadLock(noteId);
+          ReentrantReadWriteLock.ReadLock saveTreeLifecycleLock =
+              noteTreeLifecycleLock.readLock();
+          saveTreeLifecycleLock.lock();
+          saveLifecycleLock.lock();
+          try {
+            // Re-read and save the current path while holding the same lifecycle admission
+            // that saveNote uses. This keeps concurrent moves out without taking the monitor
+            // before the lifecycle lock.
+            synchronized (this) {
+              String currentPath = this.noteTree.notesInfo.get(noteId);
+              if (currentPath != null) {
+                note.setPath(currentPath);
+                saveNote(note, subject);
+              }
             }
+          } finally {
+            saveLifecycleLock.unlock();
+            saveTreeLifecycleLock.unlock();
           }
           return null;
         });
@@ -297,21 +437,30 @@ public class NoteManager {
   public void moveFolder(String folderPath,
                          String newFolderPath,
                          AuthenticationInfo subject) throws IOException {
-    synchronized (this) {
-      // update notebookrepo
-      this.notebookRepo.move(folderPath, newFolderPath, subject);
+    lockAllNoteLifecycles();
+    try {
+      synchronized (this) {
+        // update notebookrepo
+        this.notebookRepo.move(folderPath, newFolderPath, subject);
 
-      // update filesystem tree
-      NoteTree tree = this.noteTree;
-      Folder folder = getFolder(tree, folderPath);
-      folder.getParent().removeFolder(folder.getName(), subject);
-      Folder newFolder = getOrCreateFolder(tree, newFolderPath);
-      newFolder.getParent().addFolder(newFolder.getName(), folder);
+        // update filesystem tree
+        NoteTree tree = this.noteTree;
+        Folder folder = getFolder(tree, folderPath);
+        folder.getParent().removeFolder(folder.getName(), subject);
+        Folder newFolder = getOrCreateFolder(tree, newFolderPath);
+        newFolder.getParent().addFolder(newFolder.getName(), folder);
 
-      // update notesInfo
-      for (NoteInfo noteInfo : folder.getNoteInfoRecursively()) {
-        tree.notesInfo.put(noteInfo.getId(), noteInfo.getPath());
+        // update notesInfo
+        for (NoteInfo noteInfo : folder.getNoteInfoRecursively()) {
+          tree.notesInfo.put(noteInfo.getId(), noteInfo.getPath());
+          Note cachedNote = noteCache.getNote(noteInfo.getId());
+          if (cachedNote != null) {
+            cachedNote.setPath(noteInfo.getPath());
+          }
+        }
       }
+    } finally {
+      unlockAllNoteLifecycles();
     }
   }
 
@@ -335,23 +484,30 @@ public class NoteManager {
    * @throws IOException
    */
   public List<NoteInfo> removeFolder(String folderPath, AuthenticationInfo subject) throws IOException {
+    lockAllNoteLifecycles();
+    try {
+      synchronized (this) {
+        // update notebookrepo
+        this.notebookRepo.remove(folderPath, subject);
 
-    synchronized (this) {
-      // update notebookrepo
-      this.notebookRepo.remove(folderPath, subject);
+        // update filesystem tree
+        NoteTree tree = this.noteTree;
+        Folder folder = getFolder(tree, folderPath);
+        List<NoteInfo> noteInfos = folder.getParent().removeFolder(folder.getName(), subject);
 
-      // update filesystem tree
-      NoteTree tree = this.noteTree;
-      Folder folder = getFolder(tree, folderPath);
-      List<NoteInfo> noteInfos = folder.getParent().removeFolder(folder.getName(), subject);
+        // update notesInfo and evict the deleted notes from the cache, mirroring removeNote
+        for (NoteInfo noteInfo : noteInfos) {
+          tree.notesInfo.remove(noteInfo.getId());
+          Note removedNote = this.noteCache.removeNote(noteInfo.getId());
+          if (removedNote != null) {
+            removedNote.setRemoved(true);
+          }
+        }
 
-      // update notesInfo and evict the deleted notes from the cache, mirroring removeNote
-      for (NoteInfo noteInfo : noteInfos) {
-        tree.notesInfo.remove(noteInfo.getId());
-        this.noteCache.removeNote(noteInfo.getId());
+        return noteInfos;
       }
-
-      return noteInfos;
+    } finally {
+      unlockAllNoteLifecycles();
     }
   }
 
@@ -366,15 +522,106 @@ public class NoteManager {
    */
   public <T> T processNote(String noteId, boolean reload, NoteProcessor<T> noteProcessor)
       throws IOException {
-    // Read the tree once, so that the mapping lookup below and the tree traversal that
-    // follows it are both resolved against the same generation of the metadata.
-    NoteTree tree = this.noteTree;
-    if (tree == null || noteId == null || !tree.notesInfo.containsKey(noteId)) {
+    return processNote(noteId, reload, false, noteProcessor);
+  }
+
+  /**
+   * Process a note from a callback made while a paragraph job is changing state.
+   *
+   * <p>The callback is part of the running job's completion path. It may therefore join the
+   * current read generation even if a reload is already queued behind that job. Ordinary readers
+   * must continue through {@link #processNote(String, boolean, NoteProcessor)} so a queued reload
+   * cannot be starved by unrelated traffic.
+   */
+  <T> T processNoteFromJobCallback(String noteId, Note expectedNote,
+                                   NoteProcessor<T> noteProcessor) throws IOException {
+    if (expectedNote == null || !expectedNote.getId().equals(noteId)
+        || !noteCache.isCurrentIncarnation(expectedNote)) {
       return noteProcessor.process(null);
     }
-    String notePath = tree.notesInfo.get(noteId);
-    NoteNode noteNode = getNoteNode(tree, notePath);
-    return noteNode.loadAndProcessNote(reload, noteProcessor);
+    return processNote(noteId, false, true,
+        note -> noteProcessor.process(note == expectedNote ? note : null));
+  }
+
+  private <T> T processNote(String noteId, boolean reload, boolean jobCallback,
+                            NoteProcessor<T> noteProcessor) throws IOException {
+    NoteTree initialTree = this.noteTree;
+    if (initialTree == null || noteId == null || !initialTree.notesInfo.containsKey(noteId)) {
+      return noteProcessor.process(null);
+    }
+    ReentrantReadWriteLock incarnationLock = getNoteIncarnationLock(noteId);
+    Lock lock = reload ? incarnationLock.writeLock() : incarnationLock.readLock();
+    ReentrantReadWriteLock.ReadLock treeLifecycleLock = null;
+    ReentrantReadWriteLock.ReadLock lifecycleLock = null;
+    if (jobCallback && incarnationLock.getReadLockCount() > 0
+        && !incarnationLock.isWriteLocked()) {
+      // ReadLock.tryLock deliberately ignores the fair queue. A blocking paragraph run already
+      // holds this incarnation stable, so its scheduler/status callback must be able to join that
+      // read generation even when a reload writer is queued behind the run. This exception is
+      // deliberately available only to the explicit job-callback entry point; unrelated readers
+      // retain the fair lock ordering. If the generation is not already read-locked, preserve
+      // normal fair ordering.
+      if (!lock.tryLock()) {
+        lock.lock();
+      }
+    } else {
+      lock.lock();
+    }
+    if (reload) {
+      treeLifecycleLock = noteTreeLifecycleLock.readLock();
+      treeLifecycleLock.lock();
+      lifecycleLock = getNoteLifecycleReadLock(noteId);
+      lifecycleLock.lock();
+    }
+    try {
+      NoteTree tree = this.noteTree;
+      if (tree == null || !tree.notesInfo.containsKey(noteId)) {
+        return noteProcessor.process(null);
+      }
+      String notePath = tree.notesInfo.get(noteId);
+      NoteNode noteNode = getNoteNode(tree, notePath);
+      return noteNode.loadAndProcessNote(reload, noteProcessor);
+    } finally {
+      if (lifecycleLock != null) {
+        lifecycleLock.unlock();
+      }
+      if (treeLifecycleLock != null) {
+        treeLifecycleLock.unlock();
+      }
+      lock.unlock();
+    }
+  }
+
+  /**
+   * Process the current incarnation of a note while excluding reload, removal, moves and other
+   * lifecycle-sensitive mutations of the same note.
+   */
+  public <T> T processNoteExclusive(String noteId, NoteProcessor<T> noteProcessor)
+      throws IOException {
+    NoteTree initialTree = this.noteTree;
+    if (initialTree == null || noteId == null || !initialTree.notesInfo.containsKey(noteId)) {
+      return noteProcessor.process(null);
+    }
+    ReentrantReadWriteLock.WriteLock incarnationLock =
+        getNoteIncarnationLock(noteId).writeLock();
+    incarnationLock.lock();
+    ReentrantReadWriteLock.ReadLock treeLifecycleLock = noteTreeLifecycleLock.readLock();
+    treeLifecycleLock.lock();
+    ReentrantReadWriteLock.WriteLock lifecycleLock = getNoteLifecycleWriteLock(noteId);
+    lifecycleLock.lock();
+    try {
+      NoteTree tree = this.noteTree;
+      if (tree == null || noteId == null || !tree.notesInfo.containsKey(noteId)) {
+        return noteProcessor.process(null);
+      }
+      String notePath = tree.notesInfo.get(noteId);
+      NoteNode noteNode = getNoteNode(tree, notePath);
+      return noteNode.loadAndProcessNoteExclusive(noteProcessor);
+    } finally {
+      lifecycleLock.unlock();
+      treeLifecycleLock.unlock();
+      incarnationLock.unlock();
+    }
   }
 
   /**
@@ -700,6 +947,7 @@ public class NoteManager {
       synchronized (this) {
         note = noteCache.getNote(noteInfo.getId());
         if (note == null || reload) {
+          Note previousNote = note;
           note = notebookRepo.get(noteInfo.getId(), noteInfo.getPath(), AuthenticationInfo.ANONYMOUS);
           if (parent.toString().equals("/")) {
             note.setPath("/" + note.getName());
@@ -707,6 +955,9 @@ public class NoteManager {
             note.setPath(parent.toString() + "/" + note.getName());
           }
           note.setCronSupported(zConf);
+          if (previousNote != null && previousNote != note) {
+            previousNote.setRemoved(true);
+          }
           noteCache.putNote(note);
         }
       }
@@ -716,6 +967,27 @@ public class NoteManager {
         return noteProcessor.process(note);
       } finally {
         note.getLock().readLock().unlock();
+      }
+    }
+
+    public synchronized <T> T loadAndProcessNoteExclusive(NoteProcessor<T> noteProcessor)
+        throws IOException {
+      Note note = noteCache.getNote(noteInfo.getId());
+      if (note == null) {
+        note = notebookRepo.get(noteInfo.getId(), noteInfo.getPath(), AuthenticationInfo.ANONYMOUS);
+        if (parent.toString().equals("/")) {
+          note.setPath("/" + note.getName());
+        } else {
+          note.setPath(parent.toString() + "/" + note.getName());
+        }
+        note.setCronSupported(zConf);
+        noteCache.putNote(note);
+      }
+      note.getLock().writeLock().lock();
+      try {
+        return noteProcessor.process(note);
+      } finally {
+        note.getLock().writeLock().unlock();
       }
     }
 
@@ -774,6 +1046,8 @@ public class NoteManager {
 
     private final int threshold;
     private final Map<String, Note> lruCache;
+    private final Map<String, WeakReference<Note>> currentIncarnations =
+        new ConcurrentHashMap<>();
     private final Counter cacheHit;
     private final Counter cacheMiss;
 
@@ -801,11 +1075,31 @@ public class NoteManager {
     }
 
     public void putNote(Note note) {
+      WeakReference<Note> previousReference =
+          currentIncarnations.put(note.getId(), new WeakReference<>(note));
+      Note previousNote = previousReference == null ? null : previousReference.get();
+      if (previousNote != null && previousNote != note) {
+        previousNote.setRemoved(true);
+      }
       lruCache.put(note.getId(), note);
     }
 
     public Note removeNote(String noteId) {
-      return lruCache.remove(noteId);
+      Note removedNote = lruCache.remove(noteId);
+      WeakReference<Note> currentReference = currentIncarnations.remove(noteId);
+      Note currentNote = currentReference == null ? null : currentReference.get();
+      if (removedNote != null) {
+        removedNote.setRemoved(true);
+      }
+      if (currentNote != null) {
+        currentNote.setRemoved(true);
+      }
+      return removedNote;
+    }
+
+    public boolean isCurrentIncarnation(Note note) {
+      WeakReference<Note> currentReference = currentIncarnations.get(note.getId());
+      return currentReference != null && currentReference.get() == note;
     }
 
     private class LRUCache extends LinkedHashMap<String, Note> {
