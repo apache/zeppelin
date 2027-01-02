@@ -16,6 +16,13 @@ package org.apache.zeppelin.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,7 +31,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -188,6 +201,104 @@ class SqlCompleterTest {
     sqlCompleter.initColumns("prod_emart.financial_account", prodEmartFinancialAccountColumns);
 
     tester = new CompleterTester(sqlCompleter);
+  }
+
+  @Test
+  void testCompleteTablesInH2Schema() throws SQLException {
+    String jdbcUrl = "jdbc:h2:mem:completion-tables";
+    try (Connection database = DriverManager.getConnection(jdbcUrl);
+        Statement statement = database.createStatement()) {
+      statement.execute("CREATE TABLE PUBLIC.CUSTOMER_ORDERS (ORDER_NUMBER INT)");
+      statement.execute("CREATE SCHEMA SALES_US");
+      statement.execute("CREATE SCHEMA SALESXUS");
+      statement.execute("CREATE TABLE SALES_US.REGIONAL_ORDERS (ORDER_NUMBER INT)");
+      statement.execute("CREATE TABLE SALESXUS.OTHER_ORDERS (ORDER_NUMBER INT)");
+
+      SqlCompleter completer = new SqlCompleter(0);
+      assertEquals(List.of(completion("CUSTOMER_ORDERS", CompletionType.table)),
+          completeFromConnection(completer, DriverManager.getConnection(jdbcUrl),
+              "select * from PUBLIC."));
+      assertEquals(List.of(completion("REGIONAL_ORDERS", CompletionType.table)),
+          completeFromConnection(completer, DriverManager.getConnection(jdbcUrl),
+              "select * from SALES_US."));
+    }
+  }
+
+  @Test
+  void testCompleteColumnsInH2Schema() throws SQLException {
+    String jdbcUrl = "jdbc:h2:mem:completion-columns";
+    try (Connection database = DriverManager.getConnection(jdbcUrl);
+        Statement statement = database.createStatement()) {
+      statement.execute("CREATE TABLE PUBLIC.CUSTOMER_ORDERS (ORDER_NUMBER INT)");
+      statement.execute("CREATE TABLE PUBLIC.CUSTOMERXORDERS (OTHER_COLUMN INT)");
+
+      assertEquals(List.of(completion("ORDER_NUMBER", CompletionType.column)),
+          completeFromConnection(new SqlCompleter(0), DriverManager.getConnection(jdbcUrl),
+              "select PUBLIC.CUSTOMER_ORDERS."));
+    }
+  }
+
+  @Test
+  void testCompleteUnqualifiedH2Schema() throws SQLException {
+    String jdbcUrl = "jdbc:h2:mem:completion-schema";
+    assertTrue(completeFromConnection(new SqlCompleter(0), DriverManager.getConnection(jdbcUrl),
+        "PUB").contains(completion("PUBLIC", CompletionType.schema)));
+  }
+
+  @Test
+  void testCompleteTablesAndColumnsInCatalogOnlyDatabase() throws SQLException {
+    Connection connection = mock(Connection.class);
+    DatabaseMetaData metadata = mock(DatabaseMetaData.class);
+    ResultSet tables = mock(ResultSet.class);
+    ResultSet columns = mock(ResultSet.class);
+    when(connection.getMetaData()).thenReturn(metadata);
+    when(connection.getCatalog()).thenReturn("default_catalog");
+    when(metadata.getDriverName()).thenReturn("Catalog-only test driver");
+    when(metadata.getSearchStringEscape()).thenReturn("\\");
+    when(metadata.getTables(eq("shop"), isNull(), eq("%"), any(String[].class)))
+        .thenReturn(tables);
+    when(tables.next()).thenReturn(true, false);
+    when(tables.getString("TABLE_NAME")).thenReturn("customer_orders");
+    when(metadata.getColumns(eq("shop"), isNull(), eq("customer\\_orders"), eq("%")))
+        .thenReturn(columns);
+    when(columns.next()).thenReturn(true, false);
+    when(columns.getString("COLUMN_NAME")).thenReturn("order_id");
+
+    SqlCompleter completer = new SqlCompleter(0);
+    assertEquals(List.of(completion("customer_orders", CompletionType.table)),
+        completeFromConnection(completer, connection, "select * from shop."));
+    assertEquals(List.of(completion("order_id", CompletionType.column)),
+        completeFromConnection(completer, connection, "select shop.customer_orders."));
+  }
+
+  @Test
+  void testCompleteTablesWithoutSearchStringEscapeInCatalogOnlyDatabase() throws SQLException {
+    Connection connection = mock(Connection.class);
+    DatabaseMetaData metadata = mock(DatabaseMetaData.class);
+    ResultSet tables = mock(ResultSet.class);
+    when(connection.getMetaData()).thenReturn(metadata);
+    when(metadata.getDriverName()).thenReturn("Catalog-only test driver");
+    when(metadata.getSearchStringEscape()).thenThrow(new SQLFeatureNotSupportedException());
+    when(metadata.getTables(eq("shop"), isNull(), eq("%"), any(String[].class)))
+        .thenReturn(tables);
+    when(tables.next()).thenReturn(true, false);
+    when(tables.getString("TABLE_NAME")).thenReturn("orders");
+
+    assertEquals(List.of(completion("orders", CompletionType.table)),
+        completeFromConnection(new SqlCompleter(0), connection, "select * from shop."));
+    verify(metadata, never()).getSearchStringEscape();
+  }
+
+  private static List<InterpreterCompletion> completeFromConnection(SqlCompleter completer,
+      Connection connection, String sql) {
+    List<InterpreterCompletion> candidates = new ArrayList<>();
+    completer.createOrUpdateFromConnection(connection, "", sql, sql.length());
+    completer.complete(sql, sql.length(), candidates);
+    return candidates;
+  }
+
+  private static InterpreterCompletion completion(String value, CompletionType type) {
+    return new InterpreterCompletion(value, value, type.name());
   }
 
   @Test
